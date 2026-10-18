@@ -41,7 +41,7 @@ import { selectQueriesToRun } from '../automotive-query-generation/intelligence.
 import { analyzedTextFor, prefilter } from '../intent-detection/nlu.ts';
 import { upsertLeadFromSignal } from '../lead-deduplication/index.ts';
 import { GroupEvaluator, groupDealerIds, type DealerSignalResult } from './evaluate.ts';
-import { SCREEN_ROLE_ACTOR, areaLabel, inTargetArea, screenCandidates, type TargetArea } from './llm-screen.ts';
+import { SCREEN_ROLE_ACTOR, areaLabel, inTargetArea, screenCandidates, threadContext, type ScreenItem, type TargetArea, type ThreadComment } from './buyer-screen.ts';
 
 export { GroupEvaluator, groupDealerIds, type DealerSignalResult } from './evaluate.ts';
 
@@ -146,19 +146,19 @@ export interface IngestSummary {
   /** texts without an author id (cannot be attributed to a person) */
   skipped_anonymous: number;
   rejected_by_policy: number;
-  /** who made the final buyer call: the LLM screen (when available) or the rules alone */
-  screened_by: 'llm' | 'rules';
-  /** candidates the LLM classified */
-  llm_screened: number;
-  /** candidates the LLM classified as owner / dealer / advice / chatter */
-  llm_rejected: number;
-  /** candidates left without a valid LLM verdict (call failed or output invalid): never leads */
-  llm_unscreened: number;
+  /** who made the final buyer call: the decision model (when available) or the rules alone */
+  screened_by: 'model' | 'rules';
+  /** candidates the decision model judged */
+  screen_checked: number;
+  /** candidates the model judged not to be shopping (owner / dealer / advice / chatter) */
+  screen_rejected: number;
+  /** candidates left without a verdict (call failed or answer malformed): never leads */
+  screen_unscreened: number;
   /** buyers outside the goal's area */
   out_of_area: number;
   /** texts published before `fresh_since` (stored, not evaluated) */
   stale_skipped: number;
-  llm_model: string | null;
+  screen_model: string | null;
 }
 
 export interface DiscoveryBlock {
@@ -461,15 +461,15 @@ export async function ingestPublicContent(ctx: AppContext, input: IngestInput): 
     skipped_managed: 0,
     skipped_anonymous: 0,
     rejected_by_policy: 0,
-    screened_by: ctx.llm.status().status === 'AVAILABLE' ? 'llm' : 'rules',
-    llm_screened: 0,
-    llm_rejected: 0,
-    llm_unscreened: 0,
+    screened_by: ctx.decision.status().status === 'AVAILABLE' ? 'model' : 'rules',
+    screen_checked: 0,
+    screen_rejected: 0,
+    screen_unscreened: 0,
     out_of_area: 0,
     stale_skipped: 0,
-    llm_model: null,
+    screen_model: null,
   };
-  const llmOn = summary.screened_by === 'llm';
+  const screenOn = summary.screened_by === 'model';
   const area = req.area ?? null;
   const freshSince = req.fresh_since ?? null;
   const brands = dealer.brands.map((b) => getBrandInfo(b)?.brand_zh ?? b);
@@ -507,6 +507,19 @@ export async function ingestPublicContent(ctx: AppContext, input: IngestInput): 
     }
     const comments = flattenComments(note.comments);
     const commentText = new Map(comments.map((c) => [c.platform_comment_id, c.content]));
+    // the thread as a reader sees it: who each comment answers and what the same person said elsewhere under the note
+    const thread: ThreadComment[] = comments.map((c) => ({
+      id: c.platform_comment_id,
+      parent_id: c.parent_comment_id ?? null,
+      author_id: c.author.platform_user_id ?? null,
+      content: c.content,
+      at: c.published_at ?? null,
+    }));
+    const threadOf = (item: TextItem): Pick<ScreenItem, 'reply_speaker' | 'is_note_author' | 'other_by_author'> | Record<string, never> => {
+      if (item.source_type === 'post') return { is_note_author: true };
+      const mine = item.comment ? thread.find((t) => t.id === item.comment!.platform_comment_id) : undefined;
+      return mine ? threadContext(post.author_platform_user_id, thread, mine) : {};
+    };
     ctx.db.tx(() => {
       for (const c of comments) {
         const context: SignalContext = { source_type: 'comment', ...postContext, ip_location: c.ip_location, author_nickname: c.author.nickname };
@@ -587,10 +600,10 @@ export async function ingestPublicContent(ctx: AppContext, input: IngestInput): 
       candidates.push({ item, best, actor: actor.actor_type });
     }
 
-    // The rules only nominate: with an LLM, a candidate is a buyer only if the LLM screen says so (llm-screen.ts).
+    // The rules only nominate: with a decision model, a candidate is a buyer only if the screen says so (buyer-screen.ts).
     noteScreen.candidates = candidates.length;
     const screen =
-      llmOn && candidates.length > 0
+      screenOn && candidates.length > 0
         ? await screenCandidates(
             ctx,
             { title: post.title, content: post.content },
@@ -601,12 +614,13 @@ export async function ingestPublicContent(ctx: AppContext, input: IngestInput): 
               author_nickname: c.item.author.nickname ?? null,
               ip_location: c.item.context.ip_location ?? null,
               reply_to: c.item.reply_to,
+              ...threadOf(c.item),
             })),
             brands,
           )
         : null;
     if (screen) {
-      summary.llm_model = screen.model ?? summary.llm_model;
+      summary.screen_model = screen.model ?? summary.screen_model;
       noteScreen.failures = screen.failures.slice(0, 3);
     }
 
@@ -616,25 +630,25 @@ export async function ingestPublicContent(ctx: AppContext, input: IngestInput): 
       let actorType: ActorType = cand.actor;
       let detection = best.detection;
       let stated: string | null = null;
-      if (llmOn) {
+      if (screenOn) {
         const verdict = screen?.verdicts.get(`i${idx}`);
         if (!verdict) {
-          summary.llm_unscreened++;
+          summary.screen_unscreened++;
           noteScreen.unscreened++;
           summary.by_actor_type.UNKNOWN++;
           noteActors.UNKNOWN++;
           continue;
         }
-        summary.llm_screened++;
+        summary.screen_checked++;
         actorType = SCREEN_ROLE_ACTOR[verdict.role];
         if (verdict.role !== 'buyer') {
-          summary.llm_rejected++;
+          summary.screen_rejected++;
           noteScreen.rejected[verdict.role] = (noteScreen.rejected[verdict.role] ?? 0) + 1;
           summary.by_actor_type[actorType]++;
           noteActors[actorType]++;
           continue;
         }
-        detection = { ...detection, evidence: [...detection.evidence, { code: 'llm_screen', label: `大模型复核：${verdict.reason}`, quote: verdict.quote }] };
+        detection = { ...detection, evidence: [...detection.evidence, { code: 'llm_screen', label: `AI 复核：${verdict.reason}`, quote: verdict.quote }] };
         stated = verdict.location;
       }
       summary.by_actor_type[actorType]++;

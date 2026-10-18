@@ -19,7 +19,7 @@ must update this file and every caller.
 | Transactions | `ctx.db.tx(() => …)` wraps **synchronous** work only. Never `await` inside. Do provider/LLM calls first, then persist in a tx. |
 | Time | Always `ctx.clock.now()` / `ctx.clock.iso()` — never `new Date()` / `Date.now()` in business logic (tests use `ManualClock`). Dealer-local dates via `src/core/time.ts` (`localDateKey`, `startOfLocalDay`, tz = `dealer.settings.timezone`). |
 | IDs | `newId(prefix)` — prefixes: `grp dlr kn veh inv ofr acc per hlth plan post q run ppost pcmt lead sig lsc asg out conv msg appt cvn trn sup scfg goal wf step sch dec evt cap rb eng rpt usr demo`. |
-| Context | Every skill function takes `ctx: AppContext` first (`src/app/context.ts`): `db, clock, audit, xhs, llm, skills, log, runId`. No globals. |
+| Context | Every skill function takes `ctx: AppContext` first (`src/app/context.ts`): `db, clock, audit, xhs, llm, decision, skills, log, runId`. No globals. |
 | Validation | `src/core/validate.ts` (`v.object`, …) for skill inputs, API bodies, fixture imports. |
 | Errors | `NotFoundError`, `ValidationError`, `PolicyError(code, msg)` from `src/core/errors.ts`. |
 | Audit | Important AI decisions → `ctx.audit.decision({...})` (agent, skill, decision_type, subject, inputs, evidence, output, confidence, engine). State changes → `ctx.audit.event({...})`. |
@@ -516,14 +516,32 @@ export class OpenRouterLlmProvider implements LlmProvider { constructor(opts: {a
 export function createLlmProvider(env: Record<string, string | undefined>): LlmProvider
 // LLM_PROVIDER=openrouter|anthropic|none; unset → OPENROUTER_API_KEY, else ANTHROPIC_API_KEY, else disabled.
 // OpenRouter JSON = strict json_schema + provider.require_parameters; both providers re-validate the ORIGINAL schema.
-// lead-discovery/llm-screen.ts — lead screening (purpose 'lead_screening'): rules nominate candidates, the LLM
-//   classifies each author buyer | owner | dealer | advice | chatter with a verbatim quote (re-anchored; Xiaohongshu
-//   emoji codes may be skipped) and the post / replied-to comment as context. With an LLM, only 'buyer' becomes a lead;
-//   invalid / failed verdicts leave the candidate unscreened (no lead). Buyers outside the goal area
+// providers/decision — decision models (typed questions → probabilities, no prose) for lead screening:
+export interface DecisionProvider { name; status(): DecisionStatus; evaluate(req: DecisionRequest): Promise<DecisionResult> }
+//   DecisionRequest {purpose, state: unknown, questions: Record<string, {type:'boolean', instructions, criteria?:{true,false}}
+//   | {type:'choice', instructions, criteria: Record<option, string>}>}; DecisionResult {ok:true, model, answers,
+//   input_tokens} | {ok:false, reason}. Every answer is checked against its question (key, type, 0..1, offered option);
+//   one bad answer fails the call. VercelDecisionProvider posts to {AI_GATEWAY_BASE_URL}/evaluate (Vercel AI Gateway;
+//   its chat endpoint rejects decision models); retries 408/429/5xx only.
+export function createDecisionProvider(env): DecisionProvider
+// DECISION_PROVIDER=vercel|none; unset → AI_GATEWAY_API_KEY set ⇒ vercel, else disabled. DECISION_MODEL default
+// 'typesafe-ai/jev'. AppContext.decision (createAppContext default: DisabledDecisionProvider).
+// lead-discovery/buyer-screen.ts — lead screening (purpose 'lead_screening'): rules nominate candidates, the decision
+//   model gets one request per candidate: `state` is a transcript string (transcript(note, item, brands): note title and
+//   opening, 【被回复的评论】 with who wrote it, 「要判断的这条」 with the author's role and IP 属地, 【同一个人在这篇笔记下的
+//   其他评论】), `questions` is one choice `who` (buyer | owner | dealer | advice | chatter | unclear, the labelling guide's
+//   own words). BUYER_THRESHOLD (0.6) on P(buyer) decides; the likeliest other option (unclear → chatter) only names why a
+//   non-buyer is not one. The question and the transcript must call the judged text the same name (JUDGED). Thread facts
+//   come from threadContext(noteAuthorId, comments, current) → ScreenItem.reply_speaker / is_note_author /
+//   other_by_author. Against one human's labels on 388 comments: P 0.88 / R 0.84 at 0.6, 0.92 / 0.80 at 0.7, AUC 0.958 (see
+//   buyer-screen.ts; the fixture's own labels are AI-written, not human). Verdict {role, location (findLocation on the
+//   text), quote (verbatim excerpt), reason, probability}. With a decision model, only 'buyer' becomes a lead; failed /
+//   malformed calls leave the candidate unscreened (no lead, never a rules fallback); without one the rules decide.
+//   Evidence code stays 'llm_screen' (label 「AI 复核：…」). Buyers outside the goal area
 //   (targetAreaFor: GoalSpec.nationwide → anywhere; else goal place, else store area; stated place > IP province) and
 //   texts older than LEAD_FRESH_DAYS (7) never become leads.
 // lead-discovery/rescreen.ts — rescreenLeads(ctx, {dealer_id, limit?, apply_area?}) → {checked, kept, closed,
-//   closed_by_role, unscreened, failures}: re-screens open pre-LLM leads and closes non-buyers (LOST 'llm_screen').
+//   closed_by_role, unscreened, failures}: re-screens open never-screened leads and closes non-buyers (LOST 'llm_screen').
 ```
 
 ### Foundation helpers (already implemented — import, do not re-implement)

@@ -49,6 +49,6 @@ describe('lead inbox: closed leads are out of the way but never gone', () => {
   it('the closed lead still carries its Chinese lost reason', () => {
     const { ctx, dealerId, lost } = setup();
     const card = leadInbox(ctx, query(dealerId, { open_only: false })).find((c) => c.lead_id === lost);
-    assert.equal(card?.next_action, '已流失：大模型复核：不是本地在市买家');
+    assert.equal(card?.next_action, '已流失：AI 复核：不是本地在市买家');
   });
 });

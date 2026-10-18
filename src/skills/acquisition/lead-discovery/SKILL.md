@@ -51,14 +51,15 @@ operator workflow, not here.
   (`notes_skipped_seller`) and reads the most-commented notes first, up to `max_posts`.
 - Freshness: the search asks for notes of the last `LEAD_FRESH_DAYS` (7) days; older comments are stored but counted as
   `stale_skipped`, never evaluated.
-- Screening (`llm-screen.ts`): candidates that pass the rules go to the LLM with the post and the comment they reply to;
-  only `buyer` verdicts (verbatim quote, stored as `llm_screen` evidence) become leads; `screen` stats per note are in the
-  `lead_prefilter` decision. Without an LLM the rules decide (`screened_by: 'rules'`). Area: `targetAreaFor(goal)`.
+- Screening (`buyer-screen.ts`): each candidate that passes the rules goes to the decision model (`ctx.decision`, Jev)
+  as a transcript of the thread (note, the comment it answers and who wrote it, the person's other comments); P(personally shopping) ≥ `BUYER_THRESHOLD` (0.6) is a buyer (verbatim
+  excerpt stored as `llm_screen` evidence, label 「AI 复核：购车意向 N%」); `screen` stats per note are in the
+  `lead_prefilter` decision. Without a decision model the rules decide (`screened_by: 'rules'`). Area: `targetAreaFor(goal)`.
 - Progress: `runDiscovery(ctx, input, onProgress)` reports query i/n, phase and note j/m (workflow step `progress`).
 - Maintenance `rescreenLeads(ctx, {dealer_id, limit?, apply_area?})` (`rescreen.ts`, `POST /api/leads/rescreen`):
-  re-screens open leads made before the LLM screen and closes the non-buyers through the CRM (LOST reason
+  re-screens open leads that were never screened and closes the non-buyers through the CRM (LOST reason
   `llm_screen`, assignment released, outreach cancelled, audit `lead.rescreened`). Leads at CONTACTED or deeper, and
-  leads whose screen fails, are left untouched; without an LLM it changes nothing.
+  leads whose screen fails, are left untouched; without a decision model it changes nothing.
 - One provider call per note when the provider has `getNoteWithComments`; notes fetched within `REFETCH_AFTER_MS` (12 h)
   are skipped and counted as `notes_skipped_recent` (a batch whose notes were all read recently still SUCCEEDS).
 - Prefilter first: rejected texts never reach intent detection. Only `classifyActor` = BUYER with best score ≥ the best

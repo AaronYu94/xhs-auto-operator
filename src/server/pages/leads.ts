@@ -14,7 +14,7 @@ import {
 import { getBrandInfo } from '../../domain/automotive-lexicon.ts';
 import { avatarHtml as avatar } from './components.ts';
 import { DM_SEND_UNKNOWN_MARK } from '../../providers/xhs/dm-send.ts';
-import { SCREEN_ROLE_LABEL, type ScreenRole } from '../../skills/acquisition/lead-discovery/llm-screen.ts';
+import { SCREEN_ROLE_LABEL, type ScreenRole } from '../../skills/acquisition/lead-discovery/buyer-screen.ts';
 import { lostReasonText } from '../../skills/operations/crm/index.ts';
 import { UNKNOWN_MODEL_LABEL, getLeadDetail, type LeadDetail } from '../../skills/operations/analytics/index.ts';
 import { listOutreachQueue, type OutreachQueueItem } from '../../skills/sales/outreach/index.ts';
@@ -56,14 +56,14 @@ const SOURCE_LABEL: Record<string, string> = { post: '发布笔记', comment: '�
 const TIMEFRAME_LABEL: Record<string, string> = { this_week: '本周', soon: '近期', this_month: '本月内', within_3_months: '三个月内', later: '较晚/观望' };
 
 /**
- * 「大模型复核」 is how the pipeline names itself in stored reasons and evidence labels. A salesperson reads what
+ * 「AI 复核」 (older rows: 「大模型复核」) is how the pipeline names itself in stored reasons and evidence labels. A salesperson reads what
  * actually happened: the AI read the person's own words. The stored text is untouched — this only rewrites the display.
  */
 function sayHuman(text: string | null | undefined): string {
   return String(text ?? '')
-    .replace(/大模型复核（不是本地在市买家）[：:]\s*/g, 'AI 看过他的原话：')
-    .replace(/大模型复核[：:]\s*/g, 'AI 看过他的原话：')
-    .replace(/大模型复核/g, 'AI 看过原话')
+    .replace(/(?:大模型|AI )复核（不是本地在市买家）[：:]\s*/g, 'AI 看过他的原话：')
+    .replace(/(?:大模型|AI )复核[：:]\s*/g, 'AI 看过他的原话：')
+    .replace(/(?:大模型|AI )复核/g, 'AI 看过原话')
     // 「阈值」 is a word from the scoring config, not from a showroom: the number stays, the sentence changes.
     .replace(/线索分\s*(\d+)（[^）]*）达到(候选|合格)阈值\s*(\d+)/g, (_m, score, kind, cut) => `意向 ${score} 分，超过 ${cut} 分就算${kind}`)
     .replace(/达到(候选|合格)阈值\s*[（(]?≥?\s*(\d+)\s*[)）]?/g, (_m, kind, cut) => `超过 ${cut} 分就算${kind}`)

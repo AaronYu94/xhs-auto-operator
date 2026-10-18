@@ -2,7 +2,7 @@
  * Re-screen leads that were created before the LLM screen existed (or while no LLM was configured).
  *
  * The rules alone nominate roughly three non-buyers per buyer on real Xiaohongshu comment threads (owners who already
- * ordered, salespeople in the comments, people advising others). This runs the same screen (llm-screen.ts) over the
+ * ordered, salespeople in the comments, people advising others). This runs the same screen (buyer-screen.ts) over the
  * stored signals of open leads and closes the ones that are not buyers, through the normal CRM path: LOST with a
  * reason, owning account released, undelivered outreach cancelled. Nothing is deleted, leads a human already worked
  * (CONTACTED or deeper, WON / LOST) are never touched, and a lead whose screen fails is left exactly as it is.
@@ -12,7 +12,7 @@ import type { Lead } from '../../../core/types.ts';
 import { getDealer } from '../../operations/dealer-brain/index.ts';
 import { STAGE_INDEX, transitionLead } from '../../operations/crm/index.ts';
 import { getActiveAssignment, releaseAssignment } from '../account-assignment/index.ts';
-import { SCREEN_ROLE_LABEL, areaLabel, inTargetArea, screenCandidates, type ScreenItem, type ScreenRole } from './llm-screen.ts';
+import { SCREEN_ROLE_LABEL, areaLabel, inTargetArea, screenCandidates, threadContext, type ScreenItem, type ScreenRole, type ThreadComment } from './buyer-screen.ts';
 import { targetAreaFor } from './index.ts';
 
 const ACTOR = 'agent:lead-hunting-agent';
@@ -41,13 +41,29 @@ interface Candidate {
   items: (ScreenItem & { post_title: string; post_content: string; lead_id: string })[];
 }
 
-/** Open leads (before CONTACTED) whose signals were never screened by an LLM. */
+/** The whole thread of a stored note, read once per note while one run goes through its leads. */
+function threadOfPost(ctx: AppContext, cache: Map<string, ThreadComment[]>, postId: string): ThreadComment[] {
+  let thread = cache.get(postId);
+  if (!thread) {
+    thread = ctx.db
+      .all<{ platform_comment_id: string; parent_comment_id: string | null; author_platform_user_id: string | null; content: string; published_at: string | null }>(
+        'SELECT platform_comment_id, parent_comment_id, author_platform_user_id, content, published_at FROM public_comments WHERE public_post_id = ?',
+        postId,
+      )
+      .map((c) => ({ id: c.platform_comment_id, parent_id: c.parent_comment_id, author_id: c.author_platform_user_id, content: c.content, at: c.published_at }));
+    cache.set(postId, thread);
+  }
+  return thread;
+}
+
+/** Open leads (before CONTACTED) whose signals were never screened. */
 function candidates(ctx: AppContext, dealerId: string, limit: number): Candidate[] {
   const leads = ctx.db
     .table('leads')
     .findMany({ dealer_id: dealerId }, { orderBy: 'score DESC, created_at ASC' })
     .filter((l) => l.stage !== 'WON' && l.stage !== 'LOST' && STAGE_INDEX[l.stage] < STAGE_INDEX.CONTACTED);
   const out: Candidate[] = [];
+  const threads = new Map<string, ThreadComment[]>();
   for (const lead of leads) {
     if (out.length >= limit) break;
     const signals = ctx.db.table('lead_signals').findMany({ lead_id: lead.id }, { orderBy: 'signal_at DESC, id ASC' });
@@ -68,6 +84,16 @@ function candidates(ctx: AppContext, dealerId: string, limit: number): Candidate
         author_nickname: lead.username,
         ip_location: comment?.ip_location ?? post?.ip_location ?? null,
         reply_to: parent,
+        // the same thread a reader sees, from what was stored when the note was read
+        ...(!comment || !post
+          ? s.source_type === 'post'
+            ? { is_note_author: true }
+            : {}
+          : (() => {
+              const thread = threadOfPost(ctx, threads, post.id);
+              const mine = thread.find((t) => t.id === comment.platform_comment_id);
+              return mine ? threadContext(post.author_platform_user_id, thread, mine) : {};
+            })()),
         post_title: post?.title ?? '',
         post_content: post?.content ?? '',
       });
@@ -87,20 +113,20 @@ function markScreened(ctx: AppContext, items: Candidate['items'], verdicts: Map<
       const id = item.id.slice(item.id.indexOf('#') + 1);
       const signal = signals.findMany({ lead_id: item.lead_id }, { orderBy: 'signal_at DESC, id ASC' })[Number(id)];
       if (!signal || signal.evidence.some((e) => e.code === 'llm_screen')) continue;
-      signals.update(signal.id, { evidence: [...signal.evidence, { code: 'llm_screen', label: `大模型复核：${v.reason}`, quote: v.quote }] });
+      signals.update(signal.id, { evidence: [...signal.evidence, { code: 'llm_screen', label: `AI 复核：${v.reason}`, quote: v.quote }] });
     }
   });
 }
 
 /**
- * Re-screen and close non-buyers. Without an LLM nothing is closed (the rules made these leads in the first place).
+ * Re-screen and close non-buyers. Without a decision model nothing is closed (the rules made these leads in the first place).
  */
 export async function rescreenLeads(ctx: AppContext, input: RescreenInput): Promise<RescreenSummary> {
   const dealer = getDealer(ctx, input.dealer_id);
   const limit = Number.isInteger(input.limit) && (input.limit ?? 0) > 0 ? (input.limit as number) : 200;
   const summary: RescreenSummary = { checked: 0, kept: 0, closed: 0, closed_by_role: {}, unscreened: 0, failures: [] };
-  if (ctx.llm.status().status !== 'AVAILABLE') {
-    summary.failures.push(`LLM 不可用，未做任何改动：${ctx.llm.status().reason}`);
+  if (ctx.decision.status().status !== 'AVAILABLE') {
+    summary.failures.push(`AI 复核不可用，未做任何改动：${ctx.decision.status().reason}`);
     return summary;
   }
   const area = input.apply_area === false ? null : targetAreaFor(ctx, dealer, null);
@@ -126,7 +152,7 @@ export async function rescreenLeads(ctx: AppContext, input: RescreenInput): Prom
     }
     const key: ScreenRole | 'out_of_area' = buyer ? 'out_of_area' : verdicts[0].role;
     const detail = buyer ? (where?.detail ?? '') : `${SCREEN_ROLE_LABEL[verdicts[0].role]}：“${verdicts[0].quote}”`;
-    const reason = `大模型复核（不是本地在市买家）：${detail}`;
+    const reason = `AI 复核（不是本地在市买家）：${detail}`;
     ctx.audit.event({ actor: ACTOR, action: 'lead.rescreened', entity_type: 'lead', entity_id: lead.id, details: { role: key, reason, target_area: areaLabel(area) } });
     transitionLead(ctx, lead.id, 'LOST', { reason: RESCREEN_LOST_REASON, actor: ACTOR });
     if (getActiveAssignment(ctx, lead.id)) releaseAssignment(ctx, lead.id, reason, ACTOR);

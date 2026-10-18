@@ -35,7 +35,7 @@ import { xhsProfileUrl } from '../../../providers/xhs/mcp-provider.ts';
 import type { XhsNotificationItem, XhsUnreadCounts } from '../../../providers/xhs/types.ts';
 import { detectIntentRules } from '../../acquisition/intent-detection/nlu.ts';
 import { upsertLeadFromSignal } from '../../acquisition/lead-deduplication/index.ts';
-import { SCREEN_ROLE_ACTOR, screenCandidates } from '../../acquisition/lead-discovery/llm-screen.ts';
+import { SCREEN_ROLE_ACTOR, screenCandidates } from '../../acquisition/lead-discovery/buyer-screen.ts';
 import { getDealer, getDealerProfile } from '../dealer-brain/index.ts';
 import { defineSkill } from '../../registry.ts';
 
@@ -215,17 +215,17 @@ function storeNotifications(ctx: AppContext, account: XhsAccount, tab: Notificat
 }
 
 /**
- * Turn buyer comments on our own notes into leads, through the same screen the discovery pipeline uses: with an LLM
- * configured only a screened `buyer` becomes a lead, and a failed screen leaves the notification unscreened — never a
- * rules fallback. Without an LLM the rules decide, exactly as discovery does.
+ * Turn buyer comments on our own notes into leads, through the same screen the discovery pipeline uses: with a
+ * decision model configured only a screened `buyer` becomes a lead, and a failed screen leaves the notification
+ * unscreened — never a rules fallback. Without one the rules decide, exactly as discovery does.
  */
 async function leadsFromComments(ctx: AppContext, account: XhsAccount, candidates: LeadCandidate[]): Promise<number> {
   if (candidates.length === 0) return 0;
   const dealer = getDealer(ctx, account.dealer_id);
   const profile = getDealerProfile(ctx, dealer.id);
-  const llmOn = ctx.llm.status().status === 'AVAILABLE';
+  const screenOn = ctx.decision.status().status === 'AVAILABLE';
   const noteTitle = candidates[0].row.note_title ?? '';
-  const screen = llmOn
+  const screen = screenOn
     ? await screenCandidates(
         ctx,
         { title: noteTitle, content: '' },
@@ -251,12 +251,12 @@ async function leadsFromComments(ctx: AppContext, account: XhsAccount, candidate
     );
     let actorType: ActorType = classifyActor(detection).actor_type;
     let enriched = detection;
-    if (llmOn) {
+    if (screenOn) {
       const verdict = screen?.verdicts.get(`n${idx}`);
       if (!verdict) continue; // unscreened is never a lead
       actorType = SCREEN_ROLE_ACTOR[verdict.role];
       if (verdict.role !== 'buyer') continue;
-      enriched = { ...detection, evidence: [...detection.evidence, { code: 'llm_screen', label: `大模型复核：${verdict.reason}`, quote: verdict.quote }] };
+      enriched = { ...detection, evidence: [...detection.evidence, { code: 'llm_screen', label: `AI 复核：${verdict.reason}`, quote: verdict.quote }] };
     } else if (actorType !== 'BUYER') {
       continue;
     }

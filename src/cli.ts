@@ -42,7 +42,7 @@ const USAGE = `AI 汽车运营官 — 小红书获客与运营系统
   serve                                  启动控制台与 API（SCHEDULER_ENABLED=true 时同时运行排班）
   scheduler                              只运行排班（无 HTTP）
   migrate                                执行数据库迁移
-  doctor [--offline] [--json]            检查配置、数据库、小红书数据源、账号登录与大模型状态
+  doctor [--offline] [--json]            检查配置、数据库、小红书数据源、账号登录、大模型与线索筛选模型状态
   dealer import <file> [--dry-run] [--inventory-mode snapshot|merge] [--persona-mode seed|overwrite]
   dealer export <dealer_id|group_id> [--out file]
   seed-demo                              导入虚构演示门店（生产环境禁止）
@@ -293,6 +293,8 @@ async function doctor(p: Parsed): Promise<void> {
       }
       const llm = rt.ctx.llm.status();
       checks.push({ name: 'llm', status: llm.status === 'AVAILABLE' ? 'ok' : 'warn', detail: `${llm.provider} ${llm.status}: ${llm.reason}` });
+      const decision = rt.ctx.decision.status();
+      checks.push({ name: 'decision', status: decision.status === 'AVAILABLE' ? 'ok' : 'warn', detail: `${decision.provider} ${decision.status}: ${decision.reason}（线索筛选）` });
       checks.push({ name: 'console.auth', status: cfg.auth.console_password ? 'ok' : cfg.app_env === 'production' ? 'fail' : 'warn', detail: cfg.auth.console_password ? '已设置控制台密码' : '未设置 CONSOLE_PASSWORD' });
       checks.push({ name: 'juguang.webhook', status: cfg.juguang.webhook_token ? 'ok' : 'warn', detail: cfg.juguang.webhook_token ? `已启用${cfg.juguang.default_dealer_id ? '' : '（未设置 JUGUANG_DEFAULT_DEALER_ID）'}` : '未启用（JUGUANG_WEBHOOK_TOKEN）' });
     });

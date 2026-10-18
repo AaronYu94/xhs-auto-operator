@@ -1,16 +1,17 @@
 /**
- * Live evaluation of the LLM lead screen against hand-labelled real comments (test/live/fixtures/lead-screen-labeled.json).
- * Skipped unless LIVE_LLM_EVAL=1 and an OpenRouter / Anthropic key is configured (it spends real tokens):
+ * Live evaluation of the buyer screen (decision model) against AI-labelled real comments (not human-checked)
+ * (test/live/fixtures/lead-screen-labeled.json). Skipped unless LIVE_DECISION_EVAL=1 and a Vercel AI Gateway key is
+ * set (it spends real tokens, about $0.01 per run):
  *
- *   LIVE_LLM_EVAL=1 OPENROUTER_API_KEY=… LLM_PROVIDER=openrouter node --test test/live/lead-screen-live.test.ts
+ *   LIVE_DECISION_EVAL=1 AI_GATEWAY_API_KEY=… node --test test/live/lead-screen-live.test.ts
  *
  * Reports precision / recall of the 'buyer' verdict and the confusion matrix; fails below the thresholds.
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
-import { createLlmProvider } from '../../src/providers/llm/index.ts';
-import { screenCandidates, type ScreenItem } from '../../src/skills/acquisition/lead-discovery/llm-screen.ts';
+import { createDecisionProvider } from '../../src/providers/decision/index.ts';
+import { screenCandidates, type ScreenItem } from '../../src/skills/acquisition/lead-discovery/buyer-screen.ts';
 import { createTestContext } from '../helpers/context.ts';
 
 interface Row {
@@ -25,14 +26,14 @@ interface Row {
 
 const MIN_PRECISION = 0.85;
 const MIN_RECALL = 0.8;
-const enabled = process.env.LIVE_LLM_EVAL === '1';
+const enabled = process.env.LIVE_DECISION_EVAL === '1';
 
-describe('live: LLM lead screen on labelled real comments', { skip: enabled ? false : 'set LIVE_LLM_EVAL=1 (spends tokens)' }, () => {
+describe('live: buyer screen on labelled real comments', { skip: enabled ? false : 'set LIVE_DECISION_EVAL=1 (spends tokens)' }, () => {
   it(`buyer precision ≥ ${MIN_PRECISION} and recall ≥ ${MIN_RECALL}`, { timeout: 900_000 }, async () => {
     const { rows } = JSON.parse(readFileSync(new URL('./fixtures/lead-screen-labeled.json', import.meta.url), 'utf8')) as { rows: Row[] };
     const ctx = createTestContext();
-    ctx.llm = createLlmProvider(process.env);
-    assert.equal(ctx.llm.status().status, 'AVAILABLE', ctx.llm.status().reason);
+    ctx.decision = createDecisionProvider(process.env);
+    assert.equal(ctx.decision.status().status, 'AVAILABLE', ctx.decision.status().reason);
 
     // one request per note, like discovery
     const byNote = new Map<string, number[]>();

@@ -39,6 +39,8 @@ export interface AppConfig {
   xhs_default_token: string | null;
   /** LLM environment passed to createLlmProvider (LLM_PROVIDER, OPENROUTER_API_KEY / ANTHROPIC_API_KEY, LLM_MODEL, …) */
   llm_env: Record<string, string | undefined>;
+  /** decision-model environment passed to createDecisionProvider (DECISION_PROVIDER, AI_GATEWAY_API_KEY, DECISION_MODEL, AI_GATEWAY_BASE_URL) */
+  decision_env: Record<string, string | undefined>;
   auth: { console_password: string | null; session_secret: string | null; cookie_secure: boolean };
   scheduler: { enabled: boolean; interval_ms: number };
   juguang: { webhook_token: string | null; default_dealer_id: string | null };
@@ -139,6 +141,18 @@ export function loadConfig(env: Env): AppConfig {
     ANTHROPIC_REFUSAL_FALLBACKS: env.ANTHROPIC_REFUSAL_FALLBACKS,
   };
 
+  // ── decision model (lead screening) ────────────────────────────────────────
+  const decisionProvider = blankToNull(env.DECISION_PROVIDER)?.toLowerCase() ?? null;
+  if (decisionProvider && !(['vercel', 'none'] as const).includes(decisionProvider as 'none')) {
+    problems.push(`DECISION_PROVIDER: 只能是 vercel 或 none（当前 ${decisionProvider}）`);
+  }
+  const decision_env: Record<string, string | undefined> = {
+    DECISION_PROVIDER: env.DECISION_PROVIDER,
+    AI_GATEWAY_API_KEY: env.AI_GATEWAY_API_KEY,
+    DECISION_MODEL: env.DECISION_MODEL,
+    AI_GATEWAY_BASE_URL: env.AI_GATEWAY_BASE_URL,
+  };
+
   // ── console auth ────────────────────────────────────────────────────────────
   const console_password = env.CONSOLE_PASSWORD !== undefined && env.CONSOLE_PASSWORD.length > 0 ? env.CONSOLE_PASSWORD : null;
   const session_secret = env.SESSION_SECRET !== undefined && env.SESSION_SECRET.length > 0 ? env.SESSION_SECRET : null;
@@ -192,6 +206,7 @@ export function loadConfig(env: Env): AppConfig {
     xhs,
     xhs_default_token: blankToNull(env.XHS_MCP_TOKEN),
     llm_env,
+    decision_env,
     auth: { console_password, session_secret, cookie_secure },
     scheduler,
     juguang,

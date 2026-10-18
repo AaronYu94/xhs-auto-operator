@@ -4,6 +4,7 @@ import { SystemClock } from '../core/clock.ts';
 import type { Logger } from '../core/logger.ts';
 import { silentLogger } from '../core/logger.ts';
 import { Db } from '../db/database.ts';
+import { DisabledDecisionProvider, type DecisionProvider } from '../providers/decision/types.ts';
 import { DisabledLlmProvider, type LlmProvider } from '../providers/llm/types.ts';
 import type { XhsProvider } from '../providers/xhs/types.ts';
 import { UnavailableXhsProvider } from '../providers/xhs/unavailable.ts';
@@ -19,6 +20,8 @@ export interface AppContext {
   audit: AuditLog;
   xhs: XhsProvider;
   llm: LlmProvider;
+  /** typed decisions with probabilities (lead screening); unavailable → the rules decide */
+  decision: DecisionProvider;
   skills: SkillRegistry;
   log: Logger;
   /** workflow run currently executing (decisions/audit are stamped with it) */
@@ -31,6 +34,7 @@ export interface CreateContextOptions {
   clock?: Clock;
   xhs?: XhsProvider;
   llm?: LlmProvider;
+  decision?: DecisionProvider;
   skills?: SkillRegistry;
   log?: Logger;
 }
@@ -44,6 +48,7 @@ export function createAppContext(opts: CreateContextOptions = {}): AppContext {
     audit: new AuditLog(db),
     xhs: opts.xhs ?? new UnavailableXhsProvider(clock),
     llm: opts.llm ?? new DisabledLlmProvider(),
+    decision: opts.decision ?? new DisabledDecisionProvider(),
     skills: opts.skills ?? new SkillRegistry(),
     log: opts.log ?? silentLogger,
     runId: null,

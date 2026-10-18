@@ -19,6 +19,7 @@ import { AutomotiveOperator } from '../operator/operator.ts';
 import { Scheduler } from '../operator/scheduler.ts';
 import { WorkflowEngine, describeError } from '../operator/workflow-engine.ts';
 import { buildWorkflows, missingScheduledWorkflows } from '../operator/workflows.ts';
+import { createDecisionProvider, type DecisionProvider } from '../providers/decision/index.ts';
 import { createLlmProvider, type LlmProvider } from '../providers/llm/index.ts';
 import { createXhsProvider, type McpEndpointConfig, type XhsProvider, type XhsProviderConfig } from '../providers/xhs/index.ts';
 import { registerAllSkills } from '../skills/index.ts';
@@ -45,6 +46,7 @@ export interface CreateRuntimeOptions {
   clock?: Clock;
   xhs?: XhsProvider;
   llm?: LlmProvider;
+  decision?: DecisionProvider;
   logger?: Logger;
   db?: Db;
 }
@@ -89,8 +91,9 @@ export async function createRuntime(config: AppConfig, opts: CreateRuntimeOption
   try {
     const xhs = opts.xhs ?? buildXhsProvider(config, db, clock);
     const llm = opts.llm ?? createLlmProvider(config.llm_env);
+    const decision = opts.decision ?? createDecisionProvider(config.decision_env);
     const skills = registerAllSkills(new SkillRegistry());
-    const ctx = createAppContext({ db, clock, xhs, llm, skills, log });
+    const ctx = createAppContext({ db, clock, xhs, llm, decision, skills, log });
 
     const workflows = buildWorkflows();
     const missing = missingScheduledWorkflows(workflows);
@@ -138,6 +141,7 @@ export async function createRuntime(config: AppConfig, opts: CreateRuntimeOption
       database_path: config.database_path,
       xhs_provider: { name: xhs.name, mode: xhs.mode },
       llm: llm.status(),
+      decision: decision.status(),
       skills: skills.list().length,
       workflows: engine.list().map((w) => w.name),
       dealers: dealerCount,

@@ -630,7 +630,7 @@ function appointmentAction(ctx: AppContext, lead: Lead): string {
  */
 export const LOST_REASON_LABEL: Readonly<Record<string, string>> = {
   industry_account: '车商/销售账号，不是买家',
-  llm_screen: '大模型复核：不是本地在市买家',
+  llm_screen: 'AI 复核：不是本地在市买家',
 };
 
 export function lostReasonText(reason: string | null | undefined): string {

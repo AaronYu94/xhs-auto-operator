@@ -1,5 +1,5 @@
 {
- "_comment": "Real public Xiaohongshu comments/notes that the RULES nominated as buyer candidates in a live run for an XPeng dealer (2026-09, queries 小鹏落地价 / 小鹏值得买吗 / 小鹏哪款值得买 / 小鹏求推荐). Hand-labelled: buyer = author still shopping (not bought/ordered); owner = bought or ordered; dealer = sales/store/trader; advice = answering others; chatter = anything else; unsure = excluded from metrics. No nicknames or user ids are kept.",
+ "_comment": "Real public Xiaohongshu comments/notes that the RULES nominated as buyer candidates in a live run for an XPeng dealer (2026-09, queries 小鹏落地价 / 小鹏值得买吗 / 小鹏哪款值得买 / 小鹏求推荐). Labelled by an AI assistant and NOT checked by a person (a person later labelled these same comments independently and disagreed on many; see the buyer-screen.ts header): buyer = author still shopping (not bought/ordered); owner = bought or ordered; dealer = sales/store/trader; advice = answering others; chatter = anything else; unsure = excluded from metrics. No nicknames or user ids are kept.",
  "rows": [
   {
    "label": "dealer",
