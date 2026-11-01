@@ -492,6 +492,8 @@ export interface LayoutInput {
   authEnabled: boolean;
   provider: { name: string; mode: string };
   exceptions: number;
+  /** per-entry counts of work waiting there (sidebar badges) */
+  navCounts?: Record<string, number>;
   banners: Banner[];
   /** trusted HTML for the H1 */
   h1: string;
@@ -572,7 +574,8 @@ export function layout(i: LayoutInput): string {
   const nav = NAV_GROUPS.map((g) => `<div class="nav-group"><span class="nav-group-label">${esc(g.label)}</span>${g.items
     .map((t) => {
       const on = t.key === current;
-      const badge = t.key === 'attention' && i.exceptions ? `<span class="nav-badge">${esc(i.exceptions)}</span>` : '';
+      const n = i.navCounts?.[t.key] ?? 0;
+      const badge = n > 0 ? `<span class="nav-badge">${esc(n)}</span>` : '';
       return `<a class="nav-item${on ? ' active' : ''}" href="${esc(href(t.path, dealerParam))}${t.hash ? `#${t.hash}` : ''}"${on ? ' aria-current="page"' : ''} title="${esc(t.label)}"><span class="nav-glyph"><svg class="st-icon" viewBox="0 0 24 24" aria-hidden="true">${NAV_ICON[t.icon as keyof typeof NAV_ICON] ?? ''}</svg></span><span class="nav-label">${esc(t.label)}</span>${badge}</a>`;
     })
     .join('')}</div>`).join('');

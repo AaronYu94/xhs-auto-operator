@@ -1,4 +1,4 @@
-import { workQueueCount } from '../work-queue.ts';
+import { workQueueCount, navCounts } from '../work-queue.ts';
 import { isRecentCheck } from './connection-state.ts';
 /** Shared page plumbing: dealer resolution, capability snapshots, honest banners and the page wrapper. */
 import type { AppContext } from '../../app/context.ts';
@@ -194,6 +194,7 @@ export function renderPage(env: PageEnv, rc: RequestContext, p: PageInput): Repl
       authEnabled: env.options.auth_enabled,
       provider: { name: env.runtime.ctx.xhs.name, mode: env.runtime.ctx.xhs.mode },
       exceptions: p.exceptions ?? pendingCount(env.runtime.ctx, p.dealer?.id ?? null),
+      navCounts: navCounts(env.runtime.ctx, p.dealer?.id ?? null),
       banners: [...honestBanners(env, p.dealer, p.active), ...setupBanners(env, p), ...(p.extraBanners ?? [])],
       theme: themeFromRequest(rc),
       railCollapsed: railFromRequest(rc),

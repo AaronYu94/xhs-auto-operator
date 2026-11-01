@@ -1,5 +1,5 @@
 /**
- * What 待我处理 needs to settle an item without opening it: the draft itself, what the customer said, who sends it and
+ * What 对话 needs to settle an unsent DM without opening the lead: the draft itself, what the customer said, who sends it and
  * whether this account can send from here. Read-only; every action still goes through the item's own API, with the
  * same guards as on the item's page (approve / mark-sent / send re-check everything server-side).
  */
@@ -9,7 +9,6 @@ import { DM_SEND_UNKNOWN_MARK } from '../providers/xhs/dm-send.ts';
 import { scrubInternals } from './humanize.ts';
 import { isRecentCheck } from './pages/connection-state.ts';
 import { latestCapability } from './pages/shell.ts';
-import type { WorkCategory } from './work-queue.ts';
 
 export type InlineItem =
   | {
@@ -74,9 +73,4 @@ export function inlineFor(ctx: AppContext, categoryId: string, itemId: string): 
   }
   if (categoryId === 'appointments') return { kind: 'appointment', id: itemId, detail: null };
   return null;
-}
-
-/** The queue with each item's inline payload, for the workspace (the plain queue stays light for counts). */
-export function withInline(ctx: AppContext, queue: WorkCategory[]) {
-  return queue.map((c) => ({ ...c, items: c.items.map((i) => ({ ...i, inline: inlineFor(ctx, c.id, i.id) })) }));
 }

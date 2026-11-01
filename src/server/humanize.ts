@@ -14,7 +14,9 @@ import type { CapabilityStatus, XhsCapability } from '../core/types.ts';
 
 /** Ids this system generates (ARCHITECTURE §1 prefixes) plus the instance names of the account sessions. */
 const INTERNAL_ID_RE =
-  /\b(?:wrk|wtask|wgr|lead|veh|acc|dlr|grp|post|plan|ppost|pcmt|sig|score|asgn|out|conv|msg|appt|conv|run|step|goal|dec|evt|cap|brief|reply|rep|ntf|inv|off|know|sch|cfg|sq|sr|dnc|trans)_[0-9a-z]{6,}\b/gi;
+  /\b(?:(?:offer|inventory|vehicle|lead|post|account)\s+)?(?:wrk|wtask|wgr|lead|veh|acc|dlr|grp|post|plan|ppost|pcmt|sig|score|asg|asgn|out|conv|cvn|msg|appt|run|step|goal|dec|evt|cap|brief|reply|rep|rpt|ntf|inv|off|ofr|know|sch|scfg|cfg|sq|sr|dnc|trans|trn|bind|cimg|cjob|create|eng|hlth|lsc|per|q|rb|ref|sup|usr|voice|wf)_[0-9a-z]{6,}\b/gi;
+/** The pre-send guard codes (ARCHITECTURE §6) that prefix a blocked reason: the sentence after them is the store's. */
+const GUARD_RE = /\b(?:ownership|negative_feedback|duplicate|previous_contact|account_health|rate_limit|factual_verification|platform_rules|approval_policy|provider_capability)\s*[:：]\s*/g;
 const XHS_INSTANCE_RE = /\bxhs[_-][0-9a-z]{6,}\b/gi;
 /** Tool and component names of the integration layer. */
 const TOOL_RE =
@@ -37,6 +39,7 @@ export function scrubInternals(raw: string | null | undefined): string {
   t = t.replace(ENV_RE, '');
   t = t.replace(STATUS_RE, '');
   t = t.replace(XHS_INSTANCE_RE, '');
+  t = t.replace(GUARD_RE, '');
   t = t.replace(INTERNAL_ID_RE, '');
   // leftovers from the removals: doubled separators and stray brackets
   t = t.replace(/[（(]\s*[)）]/g, ' ').replace(/\s*[:：]\s*(?=[,，。;；]|$)/g, '');

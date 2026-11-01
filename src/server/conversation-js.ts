@@ -3,6 +3,63 @@ export const CONVERSATION_JS = String.raw`
 (() => {
   const page = document.querySelector('.cv');
   if (!page) return;
+  // In 待你审核, a finished person leaves the list: go straight to the next one instead of reloading this one.
+  const next = () => { if (page.dataset.next) location.href = page.dataset.next; else location.reload(); };
+  function toast(msg, kind) { let t = document.getElementById('toast'); if (!t) { t = document.createElement('div'); t.id = 'toast'; t.setAttribute('role', 'status'); document.body.append(t); } t.textContent = msg; t.className = 'toast show ' + (kind || 'ok'); }
+  async function copy(text) { try { await navigator.clipboard.writeText(text); return true; } catch { return false; } }
+  async function call(url, body) {
+    const r = await fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-console-request': '1' }, body: JSON.stringify(body || {}) });
+    let j = null; try { j = await r.json(); } catch {}
+    if (r.status === 401) { location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search); throw new Error('请先登录'); }
+    if (!r.ok) throw new Error(j && j.error && j.error.message ? j.error.message : '没有办成（' + r.status + '），文字已保留，稍后再试。');
+    return j;
+  }
+  page.addEventListener('click', async event => {
+    const button = event.target.closest('[data-outreach-action]');
+    if (!button || button.disabled) return;
+    const box = button.closest('[data-outreach]');
+    const input = box.querySelector('textarea');
+    const feedback = box.querySelector('.cv-reply-feedback');
+    const action = button.dataset.outreachAction;
+    if (button.dataset.confirm && button.dataset.armed !== '1') {
+      button.dataset.armed = '1'; button.dataset.label = button.textContent; button.textContent = button.dataset.confirm;
+      setTimeout(() => { if (button.dataset.armed === '1') { button.dataset.armed = ''; button.textContent = button.dataset.label; } }, 4000);
+      return;
+    }
+    button.dataset.armed = '';
+    if (action === 'copy') { toast(await copy(input.value) ? '已复制，去小红书粘贴发送，发完点「我已在小红书发送」' : '复制没有成功，请手动选择文字复制'); return; }
+    const buttons = [...box.querySelectorAll('button')]; buttons.forEach(b => b.disabled = true); feedback.hidden = true;
+    const label = button.dataset.label || button.textContent; button.textContent = action === 'approve' ? '正在核验…' : action === 'send' ? '正在发送…' : '正在登记…';
+    try {
+      if (action === 'approve') {
+        const r = await call(button.dataset.url, { message: input.value.trim() || undefined });
+        if (!r || !r.outreach || r.outreach.status !== 'APPROVED') throw new Error('没通过发送前检查，已拦下，没有复制。打开这位客户的线索页看原因并重新生成。');
+        toast(await copy(input.value) ? '已通过并复制。去小红书粘贴发送，发完点「我已在小红书发送」。' : '已通过。复制没有成功，请手动复制。');
+        location.reload(); return;
+      }
+      if (action === 'send') {
+        const r = await call(button.dataset.url);
+        const st = r && r.outreach && r.outreach.status;
+        if (st === 'BLOCKED') throw new Error('没通过发送前检查，没有发出。打开线索页看原因。');
+        toast(st === 'SENT' ? '已发出，平台已确认' : '已提交，平台还没确认，结果出来前不会重发');
+      } else if (action === 'mark-sent') { await call(button.dataset.url); toast('已登记为人工发送'); }
+      else if (action === 'cancel') { await call(button.dataset.url, { reason: '运营在对话页取消' }); toast('已取消'); }
+      next();
+    } catch (error) {
+      feedback.textContent = error.message; feedback.hidden = false; feedback.focus();
+      buttons.forEach(b => b.disabled = false); button.textContent = label;
+    }
+  });
+  // j / k (or ↓ / ↑) move between people while reviewing, the way a mail client moves between messages.
+  if (page.dataset.review) document.addEventListener('keydown', event => {
+    if (event.metaKey || event.ctrlKey || event.altKey || (event.target instanceof Element && event.target.closest('textarea,input,select'))) return;
+    const step = event.key === 'j' || event.key === 'ArrowDown' ? 1 : event.key === 'k' || event.key === 'ArrowUp' ? -1 : 0;
+    if (!step) return;
+    const rows = [...page.querySelectorAll('[data-conversation-person]')];
+    const at = rows.findIndex(r => r.classList.contains('is-open'));
+    const to = rows[at + step];
+    if (to) { event.preventDefault(); location.href = to.href; }
+  });
   const accountSelect = page.querySelector('.im-compose-new select[name=account_id]');
   accountSelect?.addEventListener('change', () => {
     const note = page.querySelector('span[data-inbound-consequence]');
@@ -75,7 +132,7 @@ export const CONVERSATION_JS = String.raw`
       if (!response.ok) { uncertain = response.status >= 500; throw new Error(uncertain ? '请求未正常完成，发送结果待确认。请刷新记录并在小红书核对后再操作。' : failureCopy[result?.error?.code] || '操作未完成，文字已保留。请检查内容或账号状态后再试。'); }
       // A 200 with a draft is NOT a confirmed send. Re-render the audit-derived outcome.
       if (!result?.message || !['draft','sent','sent_manually'].includes(result.message.status)) { uncertain = true; throw new Error('尚未确认操作结果，请先刷新记录核对。'); }
-      location.reload();
+      next();
     } catch (error) {
       if (error instanceof TypeError) uncertain = true;
       feedback.textContent = error instanceof TypeError ? '连接中断，发送结果待确认。请先刷新记录，并在小红书核对，避免重复发送。' : error.message;

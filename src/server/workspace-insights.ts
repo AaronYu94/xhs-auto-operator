@@ -91,8 +91,11 @@ export function responseSpeed(ctx: AppContext, dealerId: string): SpeedView {
   const deltas = firsts.map((r) => Date.parse(r.first_sent) - Date.parse(r.created_at)).filter((d) => Number.isFinite(d) && d >= 0).sort((a, b) => a - b);
   const median = deltas.length === 0 ? null : deltas.length % 2 ? deltas[(deltas.length - 1) / 2]! : (deltas[deltas.length / 2 - 1]! + deltas[deltas.length / 2]!) / 2;
   const cutoff = new Date(nowMs - WAIT_HOURS * 3600000).toISOString();
-  const waiting = ctx.db.all<{ id: string; username: string; created_at: string; stage: LeadStage }>(
-    `SELECT l.id, l.username, l.created_at, l.stage FROM leads l
+  // "written and waiting for review" means a draft someone can approve now, not a draft the guards blocked.
+  const waiting = ctx.db.all<{ id: string; username: string; created_at: string; drafted: number }>(
+    `SELECT l.id, l.username, l.created_at,
+            EXISTS (SELECT 1 FROM outreach r WHERE r.lead_id = l.id AND r.status = 'READY_FOR_REVIEW') AS drafted
+       FROM leads l
      WHERE l.dealer_id = ? AND l.suppressed = 0 AND l.stage IN (${WAITING_STAGES.map(() => '?').join(',')}) AND l.created_at < ?
        AND NOT EXISTS (SELECT 1 FROM outreach o WHERE o.lead_id = l.id AND ${SENT})
      ORDER BY l.score DESC, l.created_at ASC`,
@@ -106,12 +109,12 @@ export function responseSpeed(ctx: AppContext, dealerId: string): SpeedView {
     median_ms: median,
     measured: deltas.length,
     waiting: waiting.length,
-    waiting_drafted: waiting.filter((w) => w.stage === 'OUTREACH_READY').length,
+    waiting_drafted: waiting.filter((w) => w.drafted).length,
     examples: waiting.slice(0, 3).map((w) => ({
       id: w.id,
       username: w.username,
       waited_ms: nowMs - Date.parse(w.created_at),
-      drafted: w.stage === 'OUTREACH_READY',
+      drafted: Boolean(w.drafted),
       href: '/leads/' + encodeURIComponent(w.id) + q,
     })),
   };

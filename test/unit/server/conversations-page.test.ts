@@ -332,3 +332,28 @@ it('lead detail delegates draft handling to guarded conversation workbench', () 
   assert.match(render(ctx, dealer, { lead: person.leadId }), /勿扰 · 已停止联系/);
   assert.doesNotMatch(String(leadDetailPage(env, rc).html), /data-api="\/api\/leads\/[^"]+\/inbound"/);
 });
+
+describe('对话 · 待你审核', () => {
+  it('opens on the DMs waiting for review, the first one open, with the next one ready', () => {
+    const ctx = createTestContext();
+    try {
+      const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+      const draft = (user: string) => {
+        const lead = seedLead(ctx, { dealer_id: dealerId, platform_user_id: user, stage: 'OUTREACH_READY' });
+        const a = assignLead(ctx, lead.id, { actor: 'test' }).assignment!;
+        return seedOutreach(ctx, { lead_id: lead.id, account_id: a.account_id, assignment_id: a.id, status: 'READY_FOR_REVIEW' });
+      };
+      const first = draft('u-review-first');
+      ctx.clock.advance({ minutes: 5 });
+      draft('u-review-second');
+      const html = render(ctx, dealerId);
+      assert.match(html, /aria-current="page" href="[^"]*filter=review[^"]*">待你审核 <span>2<\/span>/, 'lands on 待你审核');
+      assert.match(html, new RegExp(`data-outreach="${first.id}"`), 'the oldest waiting DM is open');
+      assert.match(html, /data-next="[^"]*lead=[^"]*filter=review/, 'finishing it opens the next person');
+      assert.match(html, /通过并复制/);
+      assert.match(html, /不发了/);
+      const all = render(ctx, dealerId, { filter: 'all' });
+      assert.doesNotMatch(all, /data-outreach=/, 'nothing opens by itself outside 待你审核');
+    } finally { ctx.db.close(); }
+  });
+});

@@ -6,7 +6,7 @@ import { roviSummary, ROVI_JS, ROVI_SCRIPT } from '../../../src/server/rovi.ts';
 import { layout } from '../../../src/server/render.ts';
 import { workQueueCount } from '../../../src/server/work-queue.ts';
 
-it('Rovi counts the same queue as 待我处理 and links a lone item straight to it', () => {
+it('Rovi counts the same queue and sends waiting messages to 对话 · 待你审核', () => {
   const ctx = createTestContext();
   try {
     loadDealerFixture(ctx);
@@ -18,11 +18,11 @@ it('Rovi counts the same queue as 待我处理 and links a lone item straight to
     const one = roviSummary(ctx, account.dealer_id);
     assert.equal(one.pending_total, workQueueCount(ctx, account.dealer_id));
     assert.equal(one.queue.length, 1);
-    assert.match(one.queue[0]!.href, /^\/leads\/.+dealer=/);
+    assert.match(one.queue[0]!.href, /^\/conversations\?filter=review&dealer=/);
     const second = seedLead(ctx, { dealer_id: account.dealer_id, platform_user_id: 'rovi-two' });
     const secondAssignment = seedAssignment(ctx, { lead_id: second.id, account_id: account.id });
     seedOutreach(ctx, { lead_id: second.id, account_id: account.id, assignment_id: secondAssignment.id, status: 'READY_FOR_REVIEW' });
-    assert.match(roviSummary(ctx, account.dealer_id).queue[0]!.href, /^\/workspace\?dealer=.+#attention$/);
+    assert.match(roviSummary(ctx, account.dealer_id).queue[0]!.href, /^\/conversations\?filter=review&dealer=/);
   } finally { ctx.db.close(); }
 });
 

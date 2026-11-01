@@ -1,3 +1,4 @@
+import { scrubInternals } from './humanize.ts';
 /**
  * Minimal HTTP plumbing for the operator console and JSON API (zero dependencies):
  * a method + path router with `:param` segments, bounded body reading, JSON parsing,
@@ -193,7 +194,8 @@ export function toErrorReply(err: unknown): ErrorReply {
   if (err instanceof AppError) {
     return {
       internal: err.status >= 500,
-      reply: { status: err.status, json: { error: { code: err.code, message: err.message, details: err.details } } },
+      // The message reaches a page: it is said in the store's words, never with guard codes or our own ids.
+      reply: { status: err.status, json: { error: { code: err.code, message: scrubInternals(err.message) || err.message, details: err.details } } },
     };
   }
   return {

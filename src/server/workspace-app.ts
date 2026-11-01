@@ -4,7 +4,6 @@ import { TOKENS_CSS } from './tokens.ts';
 import { SHELL_CSS } from './shell-css.ts';
 import { workspaceOperations } from './workspace-operations.ts';
 import { workQueue } from './work-queue.ts';
-import { withInline } from './work-queue-inline.ts';
 import { workspaceFunnel, responseSpeed } from './workspace-insights.ts';
 /** Live workspace UI. Reads existing domain tables; all mutations stay in established guarded flows. */
 import { readFileSync, existsSync } from 'node:fs';
@@ -34,7 +33,7 @@ export function workspaceData(ctx: AppContext, dealerId: string, schedulerEnable
     dealer: { id: dealer.id, name: dealer.name, city: dealer.city, address: dealer.address },
     dealers: ctx.db.table('dealers').findMany().map(d => ({ id: d.id, name: d.name })),
     insights: { funnel: workspaceFunnel(ctx, dealerId), speed: responseSpeed(ctx, dealerId) },
-    queue: withInline(ctx, workQueue(ctx, dealerId)), accounts, pending_total: pendingCount(ctx, dealerId),
+    queue: workQueue(ctx, dealerId), accounts, pending_total: pendingCount(ctx, dealerId),
     vehicles: ctx.db.table('vehicles').findMany({ group_id: dealer.group_id }).filter(v => !v.archived_at).map(v => ({ id:v.id, model_zh:v.model_zh, brand_zh:v.brand_zh, trim:v.trim, model_year:v.model_year })),
     posts: ctx.db.all('SELECT id, account_id, title, body, topic, model, images, status, created_at, updated_at FROM posts WHERE dealer_id = ? ORDER BY CASE WHEN status = \'IN_REVIEW\' THEN 0 ELSE 1 END, updated_at DESC LIMIT 200', dealerId).map(p => ({ ...p, images: undefined, image_count: (() => { try { const images = JSON.parse(String(p.images ?? '[]')); return Array.isArray(images) ? images.length : 0; } catch { return 0; } })() })),
     post_counts: ctx.db.all('SELECT status, COUNT(*) AS count FROM posts WHERE dealer_id = ? GROUP BY status', dealerId),
