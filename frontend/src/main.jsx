@@ -47,6 +47,28 @@ function duration(ms) {
   const seconds = Math.max(0, Math.round(ms / 1000));
   return seconds < 60 ? `${seconds} 秒` : seconds < 3600 ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : `${Math.floor(seconds / 3600)} 小时 ${Math.floor(seconds % 3600 / 60)} 分`;
 }
+/** 1 小时内按分钟，两天内按小时（一位小数），更久按天。 */
+function span(ms){const m=ms/60000;if(m<60)return Math.max(1,Math.round(m))+' 分钟';const h=m/60;if(h<48)return (Math.round(h*10)/10)+' 小时';return Math.round(h/24)+' 天'}
+/** The funnel and response speed of the last 30 days, both from real rows (workspace-insights.ts). */
+function Insights({data}){
+  if(!data)return null;
+  const {funnel,speed}=data;const top=funnel.steps[0]?.count||0;
+  return <section className='ops-insights' aria-label='近 30 天获客与跟进速度'>
+    <div className='ins-funnel'>
+      <div className='ops-section-heading'><h2>近 {funnel.days} 天获客</h2><a className='ops-text-link' href={business('/leads')}>全部线索<ArrowUpRight size={14}/></a></div>
+      {top===0?<p className='ins-empty'>近 {funnel.days} 天还没有发现客户。在右上角 Rovi 里点「找新客户」，找到的人会从这里一步步往下走。</p>:<>
+        <ol className='ins-steps'>{funnel.steps.map((s,i)=><li key={s.key}><span className='ins-label'>{s.label}</span><span className='ins-bar' aria-hidden='true'><i style={{width:(s.count?Math.max(1.5,s.count/top*100):0)+'%'}}/></span><span className='ins-n'>{s.count}</span><span className='ins-ratio'>{i>0&&s.ratio!=null?Math.round(s.ratio*100)+'%':''}</span></li>)}</ol>
+        {funnel.drop&&<p className='ins-note'><Rovi tiny className='rv-tag-pet'/><span>流失最多在「{funnel.drop.from} → {funnel.drop.to}」：{funnel.drop.before} 位里有 {funnel.drop.after} 位走到下一步。</span></p>}
+      </>}
+    </div>
+    <div className='ins-speed'>
+      <div className='ops-section-heading'><h2>跟进速度</h2></div>
+      <div className='ins-metric'><b>{speed.median_ms==null?'暂无':span(speed.median_ms)}</b><span>{speed.median_ms==null?`近 ${speed.days} 天还没有发出的私信`:`从发现到发出第一条私信，${speed.measured} 位客户的中位数`}</span></div>
+      <div className='ins-metric'><b className={speed.waiting?'is-warn':''}>{speed.waiting}</b><span>位客户超过 24 小时还没联系{speed.waiting_drafted?`，其中 ${speed.waiting_drafted} 位的私信已写好，等你审核`:''}</span></div>
+      {speed.examples.length>0&&<ul className='ins-wait'>{speed.examples.map(e=><li key={e.id}><a href={e.href}>{e.username}</a><span>等了 {span(e.waited_ms)}{e.drafted?' · 私信待审核':''}</span></li>)}</ul>}
+    </div>
+  </section>;
+}
 function OperationsWorkspace({openCategory,history=false}) {
   const operations = d.operations;
   const allAttention = operations?.attention ?? [];
@@ -76,6 +98,7 @@ function OperationsWorkspace({openCategory,history=false}) {
       {queues.length>0&&<div className='ops-queue-list'>{[{title:'客户跟进',ids:['handoff','appointments','replies','outreach','send']},{title:'内容审核与发布',ids:['content','publish']}].map(group=>{const groupQueues=queues.filter(category=>group.ids.includes(category.id));return groupQueues.length>0&&<div className='ops-queue-group' key={group.title}><h3>{group.title}</h3>{groupQueues.map(category=>{const Icon=queueIcons[category.id]||Inbox;const item=category.count===1?category.items[0]:null;const body=<><Icon size={17}/><span className='ops-queue-name'>{category.title}{!item&&<b>{category.count}</b>}</span><span className='ops-queue-preview'>{item?<><strong>{item.title}</strong><small>{[item.account_name,item.detail].filter(Boolean).join(' · ')||'所属账号未记录'}</small></>:category.items.slice(0,2).map(row=>row.title).join('、')||category.description}</span><span className='ops-row-action'>{item?queueActions[category.id]||'查看事项':`查看 ${category.count} 项`}<ArrowUpRight size={14}/></span></>;return item?<a className='ops-queue-row' key={category.id} href={item.href}>{body}</a>:<button className='ops-queue-row' key={category.id} onClick={()=>openCategory(category.id)}>{body}</button>})}</div>})}</div>}
       {history&&historical.length>0&&<a className='ops-text-link' href='#history'>{historical.length} 项历史执行需检查<ArrowUpRight size={14}/></a>}
     </section>}
+    {!history&&<Insights data={d.insights}/>}
     <div className='ops-body'>
       <section className='ops-progress' aria-labelledby='ops-progress-title'>
         <div className='ops-section-heading'><h2 id='ops-progress-title'>{history?'执行历史':'当前工作'}</h2><span className='ops-heading-links'>{!history&&<a className='ops-text-link' href={business('/operations')}>经营目标<ArrowUpRight size={14}/></a>}<a className='ops-text-link' href={history?business('/system'):'#history'}>{history?'查看全部执行记录':'运行记录'}<ArrowUpRight size={14}/></a></span></div>
