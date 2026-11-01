@@ -88,11 +88,8 @@ export function honestBanners(env: PageEnv, dealer: Dealer | null, active: TabKe
   const { ctx, config } = env.runtime;
   const out: Banner[] = [];
   const dealerParam = dealer ? { dealer: dealer.id } : {};
+  // Demo data is announced once, as the 演示数据 tag in the topbar (providerModePill).
   if (ctx.xhs.mode === 'simulation') {
-    out.push({
-      tone: 'violet',
-      html: `<b>演示数据</b>：这里的线索、笔记和评论都是假的，<b>不是真实客户</b>。${hint('这是用来试功能和演示的一套样例内容。正式使用时系统不会出现这种数据。')}`,
-    });
   } else if (ctx.xhs.mode === 'none' || ctx.xhs.mode === 'manual') {
     out.push({
       tone: 'red',

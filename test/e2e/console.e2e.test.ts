@@ -177,7 +177,7 @@ describe('console e2e (simulation provider, real runtime)', { timeout: 240_000 }
       assert.match(detail, /模拟数据/);
       assert.match(detail, /已由人发出/);
       const overview = await page(c, `/operations?dealer=${HZ_DEALER_ID}`);
-      assert.match(overview, /模拟数据模式/);
+      assert.match(overview, /演示数据/);
       assert.doesNotMatch(overview, /发送成功/);
       await page(c, `/system/runs/${goal.run.id}?dealer=${HZ_DEALER_ID}`);
       const health = await fetch(`${c.url}/healthz`);

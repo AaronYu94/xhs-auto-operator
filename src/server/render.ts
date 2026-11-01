@@ -2,6 +2,7 @@ import { GLOBAL_TASK_SCRIPT } from './global-task-progress.ts';
 import { ROVI_SCRIPT } from './rovi.ts';
 import { ROVI_DEFS, roviSvg, type RoviState } from './rovi-art.ts';
 import { NAV_ICON } from './navigation-icons.ts';
+import { NAV_GROUPS, NAV_ACTIVE } from './nav-model.ts';
 /**
  * Server-side rendering helpers for the operator console: escaping, Chinese labels, status pills per
  * docs/UI_DESIGN.md §4, KPI cards, tables and the page layout (top bar, dealer switcher, tabs, honest banners).
@@ -467,15 +468,7 @@ export const TABS = [
 ] as const;
 export type TabKey = (typeof TABS)[number]['key'];
 
-/**
- * The nav is grouped the way the day is: what you work in, what the work reads from, and what you only open when
- * something is wrong. Nine flat icons are unmemorable; three short labelled groups are scannable.
- */
-export const NAV_GROUPS: { label: string; keys: readonly TabKey[] }[] = [
-  { label: '每天', keys: ['overview', 'workers', 'leads', 'conversations', 'content'] },
-  { label: '门店资料', keys: ['vehicles', 'accounts', 'setup'] },
-  { label: '回看', keys: ['intel', 'system'] },
-];
+// Navigation groups live in nav-model.ts, shared with the React workspace.
 
 export interface Banner {
   placement?: 'connection';
@@ -512,7 +505,7 @@ export interface LayoutInput {
 export function providerModePill(provider: { name: string; mode: string }): string {
   // What the badge means for the store — the integration's own name belongs in the logs, not in the header.
   if (provider.mode === 'live') return '';
-  if (provider.mode === 'simulation') return '<span class="mode-pill mode-simulation" title="演示语料，不是真实的小红书数据">模拟数据模式</span>';
+  if (provider.mode === 'simulation') return '<span class="mode-pill mode-simulation" title="这里的线索、笔记和评论都是演示用的样例，不是真实客户">演示数据</span>';
   return '<span class="mode-pill mode-none" title="还没有连接小红书账号">未连接小红书</span>';
 }
 
@@ -569,18 +562,14 @@ export type Theme = 'light' | 'dark';
 
 export function layout(i: LayoutInput): string {
   const dealerParam = i.dealerId ? { dealer: i.dealerId } : {};
-  const byKey = new Map(TABS.map((t) => [t.key as TabKey, t]));
-  const navItem = (key:TabKey, label?:string) => {
-    const t=byKey.get(key)!;
-    const current=key===i.active ? ' aria-current="page"' : '';
-    return `<a class="nav-item${key===i.active?' active':''}" href="${esc(href(key==='overview'?'/operations':t.path,dealerParam))}"${current} title="${esc(label??t.label)}"><span class="nav-glyph">${navIcon(key)}</span><span class="nav-label">${esc(label??t.label)}</span></a>`;
-  };
-  const nav = `<div class="nav-group"><span class="nav-group-label">日常工作</span>
-    <a class="nav-item" href="${esc(href('/workspace',dealerParam))}#workspace"><span class="nav-glyph">${navIcon('overview')}</span><span class="nav-label">工作台</span></a>
-    <a class="nav-item" href="${esc(href('/workspace',dealerParam))}#attention"><span class="nav-glyph">${navIcon('content')}</span><span class="nav-label">待我处理</span>${i.exceptions?`<span class="nav-badge">${esc(i.exceptions)}</span>`:''}</a>
-    <a class="nav-item" href="${esc(href('/workspace',dealerParam))}#history"><span class="nav-glyph">${navIcon('system')}</span><span class="nav-label">工作记录</span></a></div>
-    <details class="nav-business" data-nav-section="resources" open><summary>管理与资源 ${ICON.chevron}</summary><div class="nav-group">${navItem('overview','经营目标')}${navItem('leads','客户线索')}${navItem('conversations','客户对话')}${navItem('content','内容管理')}${navItem('vehicles','车型资料')}${navItem('accounts','账号与门店')}${navItem('workers','执行分工')}</div></details>
-    <details class="nav-business" data-nav-section="settings" open><summary>设置与记录 ${ICON.chevron}</summary><div class="nav-group">${navItem('setup','门店设置')}${navItem('intel','研究情报')}${navItem('system','系统记录')}</div></details>`;
+  const current = i.active ? NAV_ACTIVE[i.active] : undefined;
+  const nav = NAV_GROUPS.map((g) => `<div class="nav-group"><span class="nav-group-label">${esc(g.label)}</span>${g.items
+    .map((t) => {
+      const on = t.key === current;
+      const badge = t.key === 'attention' && i.exceptions ? `<span class="nav-badge">${esc(i.exceptions)}</span>` : '';
+      return `<a class="nav-item${on ? ' active' : ''}" href="${esc(href(t.path, dealerParam))}${t.hash ? `#${t.hash}` : ''}"${on ? ' aria-current="page"' : ''} title="${esc(t.label)}"><span class="nav-glyph"><svg class="st-icon" viewBox="0 0 24 24" aria-hidden="true">${NAV_ICON[t.icon as keyof typeof NAV_ICON] ?? ''}</svg></span><span class="nav-label">${esc(t.label)}</span>${badge}</a>`;
+    })
+    .join('')}</div>`).join('');
   const dealerSelect =
     i.dealers.length > 0
       ? `<label class="store-pill"><select class="store-select" data-dealer-switch aria-label="切换门店">${i.dealers
@@ -591,11 +580,6 @@ export function layout(i: LayoutInput): string {
   const banners = i.banners.filter(b => b.placement !== 'connection').map((b) => `<div class="banner banner-${b.tone}">${b.html}</div>`).join('');
   const connectionNotices = i.banners.filter(b => b.placement === 'connection');
   const connectionIndicator = connectionNotices.length ? `<details class="connection-indicator"><summary aria-label="账号连接需要关注" title="账号连接需要关注"><span aria-hidden="true"></span></summary><div class="connection-popover"><strong>账号连接</strong>${connectionNotices.map(b => `<p>${b.html}</p>`).join('')}</div></details>` : '';
-  const agent = i.agent
-    ? `<div class="agent-now"><span class="st-dot ${i.agent.running ? 'st-dot-ai is-running' : 'st-dot-idle'}" aria-hidden="true"></span><span class="agent-text">${i.agent.html}</span>${
-        i.agent.since ? `<span class="agent-ago" data-since="${esc(i.agent.since)}"${i.agent.running ? ' data-suffix="开始"' : ''}>· ${esc(i.agent.sinceLabel ?? '')}</span>` : ''
-      }</div>`
-    : '<div class="agent-now"></div>';
   const operatorLink = i.authEnabled
     ? `<a class="operator" href="/logout" title="操作人：${esc(i.operator)} · 点击退出">${navIcon('accounts')}</a>`
     : `<a class="operator" href="/login" title="操作人：${esc(i.operator)} · 点击设置操作人">${navIcon('accounts')}</a>`;
@@ -625,8 +609,9 @@ ${SVG_DEFS}${ROVI_DEFS}
 <div class="workspace">
   ${GLOBAL_TASK_SCRIPT}${ROVI_SCRIPT}
   <header class="topbar">
-    <div class="workspace-heading"><button class="icon-btn rail-btn" type="button" data-action="rail" title="收起 / 展开导航" aria-label="收起或展开导航">${iconSvg('rail')}</button><button class="icon-btn mobile-nav" type="button" data-action="mobile-nav" aria-label="展开导航" aria-expanded="false">${iconSvg('rail')}</button></div>
+    <div class="workspace-heading"><button class="icon-btn rail-btn" type="button" data-action="rail" title="收起 / 展开导航" aria-label="收起或展开导航">${iconSvg('rail')}</button><button class="icon-btn mobile-nav" type="button" data-action="mobile-nav" aria-label="展开导航" aria-expanded="false">${iconSvg('rail')}</button><h1 class="topbar-title">${i.h1}</h1>${!i.hideHead && i.subtitle ? `<span class="subtitle">${esc(i.subtitle)}</span>` : ''}</div>
     <div class="topbar-right">
+      ${providerModePill(i.provider)}
       <form class="search" method="get" action="/leads" role="search">${ICON.search}<input name="q" placeholder="搜索线索、用户、车型" aria-label="搜索">${i.dealerId ? `<input type="hidden" name="dealer" value="${esc(i.dealerId)}">` : ''}</form>
       ${dealerSelect}
       ${connectionIndicator}
@@ -634,11 +619,9 @@ ${SVG_DEFS}${ROVI_DEFS}
     </div>
   </header>
   <main class="content" id="main" tabindex="-1" data-page="${esc(i.active ?? 'detail')}">
-    ${i.hideHead?`<h1 class="sr-only">${esc(i.title)}</h1>`:`<div class="business-page-head"><h1>${i.h1}</h1><p class="subtitle">${esc(i.subtitle)}</p></div>`}
     ${banners}
     <div class="business-page-body">${i.body}</div>
   </main>
-  <footer class="workspace-status">${agent}${providerModePill(i.provider)}</footer>
 </div>
 </body></html>`;
 }

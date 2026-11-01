@@ -74,9 +74,9 @@ describe('内容 page', () => {
     assert.match(html, /待处理<span class="tab-n">1<\/span>/, 'the tab counts real posts');
     assert.match(html, /<h2 class="section-title">待处理/, 'and the page lands there');
     // What the page is for lives behind the 「?」 next to the title, not written out under it.
-    assert.match(html, /<h1>内容<details class="hint">/, 'the title carries the explanation');
+    assert.match(html, /<h1 class="topbar-title">内容<details class="hint">/, 'the title carries the explanation');
     assert.match(html, /管理账号的内容计划、草稿审核和发布记录/, 'and the explanation is inside it');
-    assert.match(html, /<p class="subtitle">杭州宝马中心<\/p>/, 'the subtitle is the store, nothing else');
+    assert.match(html, /<span class="subtitle">杭州宝马中心<\/span>/, 'the subtitle is the store, nothing else');
   });
 
   it('shows a note as a note: cover line, title, status and the check result', () => {

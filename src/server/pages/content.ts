@@ -159,7 +159,7 @@ export function contentPage(env: PageEnv, rc: RequestContext): Reply {
 
   let main = '';
   if (view === 'week') {
-    const nav = `<a class="btn btn-ghost btn-sm" href="${esc(href('/content', { dealer: dealer.id, week: addDaysToKey(start, -7) }))}">← 上一周</a><a class="btn btn-ghost btn-sm" href="${esc(href('/content', { dealer: dealer.id }))}">本周</a><a class="btn btn-ghost btn-sm" href="${esc(href('/content', { dealer: dealer.id, week: addDaysToKey(start, 7) }))}">下一周 →</a>`;
+    const nav = `<a class="btn btn-ghost btn-sm" href="${esc(href('/content', { dealer: dealer.id, week: addDaysToKey(start, -7) }))}">上一周</a><a class="btn btn-ghost btn-sm" href="${esc(href('/content', { dealer: dealer.id }))}">本周</a><a class="btn btn-ghost btn-sm" href="${esc(href('/content', { dealer: dealer.id, week: addDaysToKey(start, 7) }))}">下一周</a>`;
     main = `${sectionHead(`${days[0]} 至 ${days[6]}`, {
       help: ['一行是一个账号，一列是一天，格子里就是那天要发的笔记。', '同一款车、同一个主题不会在几个账号里重复发，避免几个号看起来像一个号。'],
       right: nav,

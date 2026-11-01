@@ -2,40 +2,31 @@
 name: "驭客 Steer — production workspace"
 description: "Approved neutral workspace mapped onto the existing server-rendered console"
 colors:
-  canvas: "#fff"
-  surface: "#fff"
-  surface-2: "#f7f7f8"
-  sunken: "#ededf2"
-  line: "#e9e9ed"
-  line-strong: "#dcdce2"
-  text: "#252529"
-  text-2: "#54545e"
-  muted: "#686872"
-  primary-bg: "#5d5bd6"
-  primary-fg: "#fff"
-  primary-hover: "#504ec3"
-  mark-a: "#8885df"
-  mark-b: "#6a65ce"
-  mark-fold: "#4f4aa5"
-  mark-end: "#39367f"
-  hover: "#f0f0f2"
-  selected: "#ededf2"
-  dark-canvas: "#19191c"
-  dark-surface: "#19191c"
-  dark-surface-2: "#141416"
-  dark-sunken: "#292830"
-  dark-line: "#29292f"
-  dark-line-strong: "#3a3a43"
-  dark-text: "#ededef"
-  dark-text-2: "#c4c4ce"
-  dark-muted: "#9b9ba5"
-  dark-primary-bg: "#7774e8"
-  dark-primary-hover: "#8986f1"
-  dark-hover: "#232326"
-  dark-selected: "#292830"
+  # Source of truth: src/server/tokens.ts (redesign step 1, 2026-11-01)
+  canvas: "#ffffff"
+  surface: "#ffffff"
+  surface-2: "#f7f7f9"
+  sunken: "#efeef4"
+  line: "#e6e5ed"
+  line-strong: "#d7d6e0"
+  text: "#1b1a22"
+  text-2: "#4a4955"
+  muted: "#73727e"
+  accent: "#5a4fe3"
+  accent-ink: "#4a3fd0"
+  accent-soft: "#efedfd"
+  ok: "#2f7a52"
+  warn: "#94600f"
+  bad: "#b03e33"
+  dark-canvas: "#18181d"
+  dark-surface-2: "#121216"
+  dark-line: "#2a2a33"
+  dark-text: "#ecebf3"
+  dark-muted: "#9a99a8"
+  dark-accent: "#8c84ff"
 typography:
   micro:
-    fontSize: "11px"
+    fontSize: "12px"
   meta:
     fontSize: "12px"
   body:
@@ -46,12 +37,13 @@ typography:
   head:
     fontSize: "16px"
   page:
-    fontSize: "22px"
+    fontSize: "20px"
   metric:
     fontSize: "24px"
 rounded:
-  control: "5px"
-  surface: "10px"
+  tag: "4px"
+  control: "6px"
+  surface: "12px"
   pill: "999px"
 spacing:
   action-gap: "8px"
@@ -61,15 +53,15 @@ spacing:
   workspace: "24px"
 components:
   button-primary:
-    backgroundColor: "{colors.primary-bg}"
-    textColor: "{colors.primary-fg}"
+    backgroundColor: "{colors.accent}"
+    textColor: "#ffffff"
     rounded: "{rounded.control}"
     padding: "0 12px"
     height: "32px"
   button-primary-hover:
-    backgroundColor: "{colors.primary-hover}"
+    backgroundColor: "{colors.accent-ink}"
   navigation-current:
-    backgroundColor: "{colors.selected}"
+    backgroundColor: "{colors.sunken}"
     textColor: "{colors.text}"
     rounded: "{rounded.control}"
     height: "32px"
@@ -125,7 +117,7 @@ Use control and surface radius roles where the component needs a boundary. Conti
 - **Navigation:** grouped labels, small line icons, neutral selected fill and 32px rows. Existing routes, collapse cookie and theme cookie persist. Mobile menu state is exposed through `aria-expanded`.
 - **Tabs:** neutral text and an ink underline identify selection; arrow/Home/End keys move focus among available controls.
 - **Account register and inspector:** local search, state/type filters, visible-result counts and reset controls expose existing real accounts. Opening a row reveals existing profile, metrics, voice, login, capability and management actions. Filtering out a selected row closes the inspector. Escape closes account detail; mobile detail traps focus.
-- **Conversation desk:** customer and account identity, local search and the human-needed filter organize the inbox. Neutral message bubbles carry recorded history; pending replies remain in a separate disclosure queue, with draft actions sticky at its bottom on desktop and mobile. Discarded drafts stay in an unsent-record disclosure in the workbench. Needs and appointments disclose on demand. Handoff links to the existing lead, and inbound registration is visually distinct from reply review. Pending, manual-send, retryable-failure and uncertain states use the existing semantic colors; the behavior and evidence rules live in `docs/UI_DESIGN.md`. Dark-mode `.cv .btn-primary` alone uses `#625fd2` at rest and `#6764d6` on hover, with white text (calculated contrast 5.14:1 and 4.80:1). These are component overrides in `conversation-css.ts`, not replacements for the shared palette tokens.
+- **Conversation desk:** customer and account identity, local search and the human-needed filter organize the inbox. Neutral message bubbles carry recorded history; pending replies remain in a separate disclosure queue, with draft actions sticky at its bottom on desktop and mobile. Discarded drafts stay in an unsent-record disclosure in the workbench. Needs and appointments disclose on demand. Handoff links to the existing lead, and inbound registration is visually distinct from reply review. Pending, manual-send, retryable-failure and uncertain states use the existing semantic colors; the behavior and evidence rules live in `docs/UI_DESIGN.md`. Primary buttons use the shared accent in both themes; there are no component-level color overrides.
 - **Feedback and motion:** focus uses a 2px primary outline with 3px offset. Busy controls spin in .8s; existing workflow animation is tied to real running state. Reduced-motion disables animation and transitions. Data-table wrappers are keyboard-focusable horizontal-scroll regions.
 
 ## Do's and Don'ts

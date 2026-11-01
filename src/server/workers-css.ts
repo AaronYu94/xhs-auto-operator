@@ -11,7 +11,7 @@ export const WORKERS_CSS = `
 .worker-progress{padding:16px 0;border-bottom:1px solid var(--st-line)}
 .worker-progress-item+.worker-progress-item{margin-top:20px}
 .worker-progress-item strong{display:block;font-size:var(--st-fs-body);font-weight:600}
-.worker-progress progress{display:block;width:100%;height:6px;margin:12px 0 8px;accent-color:var(--st-primary-bg);border:0;border-radius:3px;overflow:hidden;background:var(--st-sunken)}
+.worker-progress progress{display:block;width:100%;height:6px;margin:12px 0 8px;accent-color:var(--st-primary-bg);border:0;border-radius:var(--st-r-tag);overflow:hidden;background:var(--st-sunken)}
 .worker-progress progress::-webkit-progress-bar{background:var(--st-sunken)}
 .worker-progress progress::-webkit-progress-value{background:var(--st-primary-bg)}
 .worker-progress progress:indeterminate{background:linear-gradient(90deg,var(--st-sunken) 0%,var(--st-primary-bg) 45%,var(--st-sunken) 80%);background-size:200% 100%;animation:worker-progress-slide 1.6s linear infinite}

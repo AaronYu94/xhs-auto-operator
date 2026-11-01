@@ -13,7 +13,8 @@ const STATUS: Record<string, string> = { QUEUED: '排队中', RUNNING: '执行�
 export function workersPage(env: PageEnv, rc: RequestContext): Reply {
   const { ctx } = env.runtime;
   const { dealer, dealers } = resolveDealer(ctx, rc);
-  const page = (body: string) => renderPage(env, rc, { title: 'Workers', active: 'workers', dealer, dealers, h1: 'Workers', subtitle: '分配职责与账号资源，按需执行任务', body });
+  const subLinks = dealer ? `<nav class="sub-links" aria-label="设置分区"><a href="${esc(href('/setup', { dealer: dealer.id }))}">门店信息</a><a class="is-on" href="${esc(href('/workers', { dealer: dealer.id }))}">执行分工</a></nav>` : '';
+  const page = (body: string) => renderPage(env, rc, { title: '执行分工', active: 'workers', dealer, dealers, h1: '执行分工', subtitle: '分配职责与账号资源，按需执行任务', body: subLinks + body });
   if (!dealer) return page(noDealerBody());
   const workers = listWorkers(ctx, dealer.id);
   const selectedId = rc.params?.id ?? queryString(rc.query, 'worker');

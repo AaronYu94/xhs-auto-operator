@@ -245,10 +245,10 @@ ${setupSteps(status, dealer.id)}
     dealers,
     h1: '设置',
     help: [
-      '门店的基本信息：店名、品牌、城市、电话、地址、营业时间，还有在售车型。',
+      '门店的基本信息：店名、品牌、城市、电话、地址、营业时间，还有在售车型。账号怎么分工在「执行分工」里设。',
       'Rovi 对外说的每一句话都从这里和「车型」页取数据，这里填错了，外面就会说错。',
     ],
     subtitle: dealer.name,
-    body,
+    body: `<nav class="sub-links" aria-label="设置分区"><a class="is-on" href="${esc(href('/setup', { dealer: dealer.id }))}">门店信息</a><a href="${esc(href('/workers', { dealer: dealer.id }))}">执行分工</a></nav>${body}`,
   });
 }

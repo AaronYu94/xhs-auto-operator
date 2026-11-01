@@ -1,5 +1,7 @@
 import { GLOBAL_TASK_SCRIPT } from './global-task-progress.ts';
 import { ROVI_SCRIPT } from './rovi.ts';
+import { TOKENS_CSS } from './tokens.ts';
+import { SHELL_CSS } from './shell-css.ts';
 import { workspaceOperations } from './workspace-operations.ts';
 import { workQueue } from './work-queue.ts';
 /** Live workspace UI. Reads existing domain tables; all mutations stay in established guarded flows. */
@@ -14,7 +16,7 @@ import { xhsImageSrc } from './api/media.ts';
 
 const dist = new URL('../../frontend/dist/', import.meta.url);
 export function workspaceBuilt(): boolean { return existsSync(new URL('index.html', dist)); }
-export function workspaceHtml(): string { return readFileSync(new URL('index.html', dist), 'utf8').replace('</body>', GLOBAL_TASK_SCRIPT + ROVI_SCRIPT + '</body>'); }
+export function workspaceHtml(): string { return readFileSync(new URL('index.html', dist), 'utf8').replace('</head>', `<style id="st-tokens">${TOKENS_CSS}${SHELL_CSS}</style></head>`).replace('</body>', GLOBAL_TASK_SCRIPT + ROVI_SCRIPT + '</body>'); }
 export function workspaceData(ctx: AppContext, dealerId: string, schedulerEnabled: boolean | null = null) {
   const dealer = ctx.db.table('dealers').get(dealerId);
   if (!dealer) throw new NotFoundError('dealer', dealerId);
