@@ -50,9 +50,12 @@ describe('prepareOutreach', () => {
     assert.equal(o.capability_status, 'UNAVAILABLE');
     assert.equal(o.provider_message_id, null);
     assert.ok(Array.from(o.message).length <= 300);
-    assert.ok(o.message.includes(BUYER_QUOTE), 'quotes the real signal');
+    // It answers what they asked; it never reads their own words back to them.
+    assert.ok(!o.message.includes(BUYER_QUOTE), 'does not parrot the customer');
+    assert.doesNotMatch(o.message, /《|》|看到您在.*下问|具体以门店书面报价为准|不催单/);
     assert.ok(BUYER_TEXT.includes(BUYER_QUOTE));
-    assert.ok(o.message.includes('销售顾问王磊'));
+    assert.match(o.message, /我是王磊，在.+做销售/);
+    assert.match(o.message, /[？?]/, 'ends on a question that moves the conversation on');
     assert.ok(o.fact_refs.some((f) => f.kind === 'inventory' && f.claim === '白外红内现车1台'));
     assert.ok(o.fact_refs.some((f) => f.kind === 'offer'));
     for (const f of o.fact_refs) assert.ok(o.message.includes(f.claim), `claim "${f.claim}" is verbatim in the message`);
@@ -91,20 +94,20 @@ describe('prepareOutreach', () => {
     await assert.rejects(prepareOutreach(w.ctx, early.id), (err: unknown) => err instanceof PolicyError && err.code === 'lead_not_assigned');
   });
 
-  it('different account personas produce clearly different messages that both quote the real signal', async () => {
+  it('different account personas produce clearly different messages that both answer the real signal', async () => {
     const w = createWorld();
     const a = await prepareOutreach(w.ctx, seedSignalLead(w, { user: 'u-a', owner: WANG }).id);
     const b = await prepareOutreach(w.ctx, seedSignalLead(w, { user: 'u-b', owner: I3 }).id);
     assert.equal(a.status, 'READY_FOR_REVIEW');
     assert.equal(b.status, 'READY_FOR_REVIEW');
-    assert.ok(a.message.includes(BUYER_QUOTE) && b.message.includes(BUYER_QUOTE));
-    assert.match(a.message, /销售顾问/);
+    assert.ok(!a.message.includes(BUYER_QUOTE) && !b.message.includes(BUYER_QUOTE));
+    assert.match(a.message, /做销售/);
     assert.match(b.message, /i3电车研究所/);
     assert.match(b.message, /实测/);
     assert.ok(textSimilarity(a.message, b.message) < 0.8, `similarity ${textSimilarity(a.message, b.message)}`);
   });
 
-  it('uses an LLM rewrite only when every fact and the quote survive and claims verify', async () => {
+  it('uses an LLM rewrite only when every fact survives and claims verify', async () => {
     const w = createWorld();
     const lead = seedSignalLead(w, { user: 'u-llm-bad', owner: WANG });
     w.ctx.llm = fakeLlm(() => '您好！宝马i3现在指导价只要20万，加微信详聊。');
@@ -118,11 +121,11 @@ describe('prepareOutreach', () => {
     const lead2 = seedSignalLead(w2, { user: 'u-llm-good', owner: WANG });
     w2.ctx.llm = fakeLlm((prompt) => {
       const draft = /待润色私信：(.*)$/su.exec(prompt)![1];
-      return draft.replace('不催单', '不着急');
+      return draft.replace('你好，', '你好呀，');
     });
     const good = await prepareOutreach(w2.ctx, lead2.id);
     assert.equal(good.engine, 'llm+rules');
-    assert.match(good.message, /不着急/);
+    assert.match(good.message, /你好呀，/);
     assert.equal(good.guard_results.find((g) => g.check === 'factual_verification')!.passed, true);
   });
 
@@ -135,7 +138,7 @@ describe('prepareOutreach', () => {
     const first = composeOutreachMessage(w.ctx, { lead, account, persona: null, dealer, signal, kind: 'first_touch' });
     const at = new Date(w.ctx.clock.now().getTime() - 3 * 86_400_000).toISOString();
     const follow = composeOutreachMessage(w.ctx, { lead, account, persona: null, dealer, signal, kind: 'follow_up', previous_touch: { sent_at: at } });
-    assert.match(follow.message, /3天前跟您聊过/);
+    assert.match(follow.message, /3天前跟你聊过/);
     assert.match(follow.message, /不再打扰/);
     assert.ok(textSimilarity(first.message, follow.message) < 0.7);
   });

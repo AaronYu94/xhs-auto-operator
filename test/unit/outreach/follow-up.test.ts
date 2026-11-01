@@ -30,7 +30,7 @@ describe('planFollowUps', () => {
     assert.equal(fu.kind, 'follow_up');
     assert.equal(fu.lead_id, lead.id);
     assert.equal(fu.status, 'READY_FOR_REVIEW');
-    assert.match(fu.message, /天前跟您聊过/);
+    assert.match(fu.message, /天前跟你聊过/);
     assert.equal(fu.guard_results.find((g) => g.check === 'previous_contact')!.passed, true);
 
     assert.deepEqual(await planFollowUps(w.ctx, w.dealerId), [], 'no second follow-up while one is pending');

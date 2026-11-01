@@ -1,11 +1,12 @@
 /**
  * Deterministic, persona-aware outreach composer (spec §12).
  *
- * Every message is built from (a) the user's REAL public signal — a short verbatim quote of the primary signal or
- * the post it was written under — and (b) Dealer Brain facts retrieved through answerFact, embedded verbatim so each
- * factual phrase is backed by a FactRef. Nothing about price, stock or offers is ever written from templates.
- * The five account types speak in clearly different voices; contact exchange is steered to 留资卡 / 预约到店
- * (no phone, WeChat or links — Xiaohongshu rule since 2025-01-07).
+ * A message reads like a salesperson typing on their phone: who I am in a few words, what you asked about (named,
+ * never parroted back: the customer knows what they wrote), the store's answer, and one question that moves things on.
+ * It is built from (a) what the customer's REAL public signal asks about (lead intent; the signal is kept as evidence)
+ * and (b) Dealer Brain facts retrieved through answerFact, embedded verbatim so each factual phrase is backed by a
+ * FactRef. Nothing about price, stock or offers is ever written from templates. The five account types keep clearly
+ * different voices; no phone, WeChat or links (Xiaohongshu rule since 2025-01-07).
  */
 import type { AppContext } from '../../../app/context.ts';
 import type {
@@ -30,6 +31,7 @@ import {
   type FactAnswer,
 } from '../../operations/dealer-brain/index.ts';
 import { matchVehicle } from '../../operations/vehicle-brain/index.ts';
+import { getBrandInfo } from '../../../domain/automotive-lexicon.ts';
 
 export const MAX_OUTREACH_CHARS = 300;
 export const MAX_QUOTE_CHARS = 18;
@@ -39,6 +41,7 @@ const COLOUR_PAIR_RE = new RegExp(`([${COLOUR}])色?外(?:观|饰)?[、,，\\s]*
 const COLOUR_SINGLE_RE = new RegExp(`([${COLOUR}])色|^([${COLOUR}])$`, 'u');
 const CLAUSE_SPLIT_RE = /[，。！？!?,；;\n]+/u;
 const QUOTE_PRIORITY_RE = /落地|优惠|现车|价|多少|贷款|分期|首付|置换|试驾|看车|提车|库存|车源|哪家|推荐|值得|怎么样|还是|对比|预算/u;
+const OFFER_WORD: Partial<Record<OfferType, string>> = { trade_in: '置换', finance: '贷款', lease: '以租代购' };
 const TRANSACTIONAL_STAGES = new Set(['price_shopping', 'active_shopping', 'dealer_selection', 'purchase_imminent']);
 
 export interface ComposeInput {
@@ -128,15 +131,15 @@ function inventoryPhrase(ctx: AppContext, dealer: Dealer, lead: Lead, vehicle: V
   if (colours.exterior) {
     const exact = answerFact(ctx, dealer.id, { kind: 'inventory', model: vehicle.model, trim, exterior_color: colours.exterior, interior_color: colours.interior });
     const claim = exact.found ? pick(exact) : null;
-    if (claim) return { kind: 'inventory', text: `店里${label}目前有${claim}。`, refs: refsFor(exact, claim), priority: 5 };
+    if (claim) return { kind: 'inventory', text: `店里正好有，${claim}。`, refs: refsFor(exact, claim), priority: 5 };
   }
   const any = answerFact(ctx, dealer.id, { kind: 'inventory', model: vehicle.model, trim });
   const claim = any.found ? pick(any) : null;
   if (claim) {
-    const lead_in = colours.exterior ? '您问的配色我再帮您确认，' : '';
-    return { kind: 'inventory', text: `${lead_in}店里${label}目前有${claim}。`, refs: refsFor(any, claim), priority: 5 };
+    const lead_in = colours.exterior ? '这个配色我再帮你确认下，' : '';
+    return { kind: 'inventory', text: `${lead_in}店里${label}现在有${claim}。`, refs: refsFor(any, claim), priority: 5 };
   }
-  return { kind: 'inventory', text: `${label}的车源我这边再帮您逐台确认。`, refs: [], priority: 4 };
+  return { kind: 'inventory', text: `车源我这边再帮你一台台确认。`, refs: [], priority: 4 };
 }
 
 function offerPhrase(ctx: AppContext, dealer: Dealer, lead: Lead, vehicle: Vehicle): FactPhrase | null {
@@ -159,7 +162,7 @@ function offerPhrase(ctx: AppContext, dealer: Dealer, lead: Lead, vehicle: Vehic
   let programNote = '';
   if (!answer.found && kind !== 'offer') {
     const label = kind === 'finance' ? '贷款方案' : kind === 'lease' ? '以租代购方案' : '置换补贴';
-    programNote = `${label}目前需要到店由专员结合您的情况单独评估，`;
+    programNote = `${label}要按你的情况单独算，`;
     answer = answerFact(ctx, dealer.id, { kind: 'offer', model: vehicle.model, trim });
   }
   if (!answer.found) return programNote ? { kind: 'offer', text: `${programNote.replace(/，$/u, '')}。`, refs: [], priority: 3 } : null;
@@ -180,7 +183,8 @@ function offerPhrase(ctx: AppContext, dealer: Dealer, lead: Lead, vehicle: Vehic
   const claims = refs.map((r) => r.claim);
   return {
     kind: 'offer',
-    text: `${programNote}本店现在有「${offer.title}」：${claims.join('，')}，具体以门店书面报价为准。`,
+    // Said by what it is (置换 / 贷款 / 优惠), not by its campaign title: 「置换补贴，补贴8000元」 repeats itself.
+    text: `${programNote}店里${OFFER_WORD[offer.type] ?? ''}现在有${claims.join('，')}。`,
     refs,
     priority: 3,
   };
@@ -191,22 +195,37 @@ function highlightPhrase(ctx: AppContext, dealer: Dealer, lead: Lead, vehicle: V
   if (!answer.found) return null;
   const ref = answer.facts.find((f) => f.id === vehicle.id) ?? answer.facts[0];
   if (!ref) return null;
-  return { kind: 'highlight', text: `${label}有一点值得关注：${ref.claim}。`, refs: [ref], priority: 2 };
+  return { kind: 'highlight', text: `${label}有个点你可以留意：${ref.claim}。`, refs: [ref], priority: 2 };
+}
+
+/**
+ * What the customer asked about, said back in a few words, and the one question a salesperson would ask next.
+ * Most specific first: a stated program (置换 / 贷款) beats price, price beats stock, stock beats 看车.
+ */
+function askedAbout(intent: Lead['intent'], label: string | null, you: string): { what: string; ack: string; ask: string } {
+  const car = label ?? '这款车';
+  const rival = intent.competing_models?.[0];
+  if (intent.trade_in_intent) return { what: '置换', ack: `看到${you}在问置换`, ask: `${you}现在开的什么车、大概几年了？我先帮${you}估个价。` };
+  if (intent.financing_intent || intent.leasing_intent)
+    return { what: '贷款', ack: `看到${you}在问贷款`, ask: `首付大概想放多少？我按这个帮${you}算下月供。` };
+  if (rival && label) return { what: `${label}和${rival}怎么选`, ack: `看到${you}在${label}和${rival}之间纠结`, ask: `${you}最在意的是空间、续航还是价格？我按这个帮${you}对比下。` };
+  if (intent.price_intent || intent.discount_intent)
+    return { what: '价格', ack: `看到${you}在问${label ? `${label}的` : ''}价格`, ask: `${you}是打算全款还是贷款？我按${you}的情况算个落地价。` };
+  if (intent.inventory_intent || intent.color_intent)
+    return { what: '现车', ack: `看到${you}在找${intent.color_intent ? `${intent.color_intent}的` : ''}${car}`, ask: `${you}大概什么时候想提车？我按时间帮${you}盯着。` };
+  if (intent.visit_intent) return { what: '看车', ack: `看到${you}想去看看实车`, ask: `${you}哪天方便？我提前把车备好。` };
+  if (intent.dealer_selection_intent) return { what: '选店', ack: `看到${you}在问去哪家店买`, ask: `${you}主要在意价格还是服务？我跟${you}说实话。` };
+  return { what: label ? `关注${label}` : '在看车', ack: label ? `看到${you}在看${label}` : `看到${you}最近在看车`, ask: `${you}现在主要在纠结哪一点？我帮${you}参谋下。` };
+}
+
+/** The store as people say it: city + brand (「杭州宝马」), never the registered name of the dealership. */
+function storeShortName(dealer: Dealer): string {
+  const brand = dealer.brands[0] ? (getBrandInfo(dealer.brands[0])?.brand_zh ?? dealer.brands[0]) : '';
+  return brand && dealer.city ? `${dealer.city}${brand}` : dealer.name;
 }
 
 function nameOf(account: XhsAccount, persona: AccountPersona | null): string {
   return account.salesperson_name?.trim() || persona?.persona_name?.trim() || account.nickname;
-}
-
-function signature(persona: AccountPersona | null, prohibited: { phrase: string; reason: string }[]): string | null {
-  for (const s of persona?.signature_phrases ?? []) {
-    const t = s.trim();
-    if (!t || /评论区|私信|主页|关注|加|扫/u.test(t)) continue;
-    if (extractClaims(t).length > 0) continue;
-    if (!checkPlatformRules(t, { prohibited, max_length: 60, channel: 'dm' }).passed) continue;
-    return t;
-  }
-  return null;
 }
 
 interface Part {
@@ -253,24 +272,18 @@ export function composeOutreachMessage(ctx: AppContext, input: ComposeInput): Co
   const brandZh = vehicle?.brand_zh ?? '';
   if (label) personalization.push({ code: 'requested_vehicle', label: `关注车型 ${label}`, source_ref: lead.id });
 
-  // ── the user's real public signal ────────────────────────────────────────
-  const title = signal?.post_title?.trim() || null;
+  // ── the user's real public signal: kept as evidence, answered in the message, never quoted back ─────────
   let quote: string | null = null;
-  let signalRef = '';
   if (signal) {
     quote = pickSignalQuote(signal.content, prohibited);
-    const shortTitle = title ? clip(title.replace(/[《》]/gu, ''), 16) : null;
-    if (quote && signal.source_type === 'comment' && shortTitle) signalRef = `看到您在《${shortTitle}》下问“${quote}”，`;
-    else if (quote && signal.source_type === 'post') signalRef = `看到您发的笔记里提到“${quote}”，`;
-    else if (quote) signalRef = `看到您在小红书上提到“${quote}”，`;
-    else if (shortTitle) signalRef = `看到您在《${shortTitle}》下的留言，`;
-    if (quote) personalization.push({ code: 'public_signal', label: '引用客户公开信号', quote, source_ref: signal.id });
-    else if (shortTitle) personalization.push({ code: 'public_signal_post', label: '引用客户留言所在笔记', quote: shortTitle, source_ref: signal.id });
+    const title = signal.post_title?.trim() ? clip(signal.post_title.trim().replace(/[《》]/gu, ''), 16) : null;
+    if (quote) personalization.push({ code: 'public_signal', label: '回应客户公开信号', quote, source_ref: signal.id });
+    else if (title) personalization.push({ code: 'public_signal_post', label: '回应客户留言所在笔记', quote: title, source_ref: signal.id });
   }
-  if (!signalRef) signalRef = label ? `看到您在小红书上关注${label}，` : '看到您在小红书上在看车，';
-
-  const local = intent.location && intent.location === dealer.city ? `您也在${dealer.city}，` : '';
-  if (local) personalization.push({ code: 'local_buyer', label: `本地买家（${dealer.city}）`, source_ref: lead.id });
+  const formal = account.account_type === 'official';
+  const you = formal ? '您' : '你';
+  const topic = askedAbout(intent, label, you);
+  personalization.push({ code: 'answered_topic', label: `回应：${topic.what}`, source_ref: lead.id });
 
   // ── Dealer Brain facts (verbatim claims) ─────────────────────────────────
   const facts: FactPhrase[] = [];
@@ -289,11 +302,16 @@ export function composeOutreachMessage(ctx: AppContext, input: ComposeInput): Co
   }
 
   const name = nameOf(account, persona);
-  const sig = signature(persona, prohibited);
-  const factParts: Part[] = facts.map((f) => ({ text: f.text, priority: f.priority, refs: f.refs }));
+  // A creator account is not the store: it names the store instead of saying 「店里」.
+  const speaksForStore = account.account_type === 'official' || account.account_type === 'salesperson';
+  const factParts: Part[] = facts.map((f) => ({
+    text: f.text.replace(/你/gu, you).replace(/店里/gu, speaksForStore ? '店里' : storeShortName(dealer)),
+    priority: f.priority,
+    refs: f.refs,
+  }));
   const focus = (persona?.focus_models ?? []).slice(0, 2).join('、') || label || '新车';
   const city = account.city || dealer.city;
-  const hasStock = facts.some((f) => f.kind === 'inventory' && f.refs.length > 0);
+  const store = storeShortName(dealer);
 
   const parts: Part[] = [];
   if (kind === 'follow_up') {
@@ -301,16 +319,11 @@ export function composeOutreachMessage(ctx: AppContext, input: ComposeInput): Co
       ? Math.max(1, Math.round((ctx.clock.now().getTime() - Date.parse(input.previous_touch.sent_at)) / 86_400_000))
       : null;
     const when = days ? `${days}天前` : '之前';
-    const intro =
-      account.account_type === 'official'
-        ? `您好，这里是${dealer.name}官方账号，`
-        : account.account_type === 'salesperson'
-          ? `您好，我是${dealer.name}的${name}，`
-          : `你好，我是「${account.nickname}」，`;
-    parts.push({ text: `${intro}${when}跟您聊过${label ?? '选车'}的事，不知道您最近考虑得怎么样？`, priority: null });
-    const offer = facts.find((f) => f.kind === 'offer');
-    if (offer) parts.push({ text: offer.text, priority: offer.priority, refs: offer.refs });
-    parts.push({ text: '有需要随时回复我；如果暂时不考虑，回我一句就不再打扰。', priority: null });
+    const intro = formal ? '您好，' : account.account_type === 'salesperson' ? `你好，我是${name}，` : `你好，我是「${account.nickname}」，`;
+    parts.push({ text: `${intro}${when}跟${you}聊过${label ?? '选车'}的事，最近还在看吗？`, priority: null });
+    const offer = factParts.find((f) => f.refs?.some((r) => r.kind === 'offer'));
+    if (offer) parts.push(offer);
+    parts.push({ text: `有问题随时问我；暂时不考虑也回我一句，我就不再打扰啦。`, priority: null });
     const built = assemble(parts);
     return {
       message: built.message,
@@ -321,55 +334,24 @@ export function composeOutreachMessage(ctx: AppContext, input: ComposeInput): Co
     };
   }
 
-  switch (account.account_type) {
-    case 'official':
-      parts.push({ text: `您好，这里是${dealer.name}官方账号。`, priority: null });
-      parts.push({ text: signalRef, priority: null });
-      parts.push({ text: local, priority: 1 });
-      parts.push(...factParts);
-      parts.push({ text: `如需进一步了解，可以通过留资卡预约到店，我们安排顾问为您详细介绍。`, priority: null });
-      break;
-    case 'salesperson':
-      parts.push({ text: `您好，我是${dealer.name}的销售顾问${name}。`, priority: null });
-      parts.push({ text: signalRef, priority: null });
-      parts.push({ text: local, priority: 1 });
-      parts.push(...factParts);
-      parts.push({
-        text: hasStock ? '不催单，您可以先对比看看，方便的话用留资卡约个时间到店看实车。' : '不催单，您可以先对比看看，方便的话用留资卡约个时间，我帮您把问题一次讲清楚。',
-        priority: null,
-      });
-      if (sig) parts.push({ text: sig, priority: 0 });
-      break;
-    case 'model_specialist':
-      parts.push({ text: `你好，我是「${account.nickname}」，平时专注${focus}的实测研究。`, priority: null });
-      parts.push({ text: signalRef, priority: null });
-      parts.push(...factParts);
-      parts.push({ text: `参数之外更建议亲自开一次，可以通过留资卡预约${dealer.name}的试驾，把关心的点一次看清楚。`, priority: null });
-      if (sig) parts.push({ text: sig, priority: 0 });
-      break;
-    case 'local_guide':
-      parts.push({ text: `哈喽，我是「${account.nickname}」，专门整理${city}本地买车攻略。`, priority: null });
-      parts.push({ text: signalRef, priority: null });
-      parts.push({ text: local, priority: 1 });
-      parts.push(...factParts);
-      parts.push({ text: `到店前建议先把想看的配置列好，想去${dealer.name}看车可以用留资卡预约一下，少跑冤枉路。`, priority: null });
-      if (sig) parts.push({ text: sig, priority: 0 });
-      break;
-    case 'customer_story':
-      parts.push({ text: `你好，我是「${account.nickname}」，平时记录${brandZh}车主的真实用车故事。`, priority: null });
-      parts.push({ text: signalRef, priority: null });
-      parts.push(...factParts);
-      parts.push({ text: `选车时多听听真实车主的感受会更踏实，也欢迎通过留资卡预约到${dealer.name}试驾亲自感受。`, priority: null });
-      if (sig) parts.push({ text: sig, priority: 0 });
-      break;
-  }
+  const intro: Record<XhsAccount['account_type'], string> = {
+    official: `您好，这里是${store}官方号。`,
+    salesperson: `你好，我是${name}，在${store}做销售。`,
+    model_specialist: `你好，我是「${account.nickname}」，平时专门实测${focus}。`,
+    local_guide: `哈喽，我是「${account.nickname}」，平时整理${city}买车攻略。`,
+    customer_story: `你好，我是「${account.nickname}」，平时记录${brandZh || '新能源'}车主的用车故事。`,
+  };
+  parts.push({ text: intro[account.account_type] ?? intro.salesperson, priority: null });
+  parts.push({ text: `${topic.ack}${factParts.length ? '，' : '。'}`, priority: null });
+  parts.push(...factParts);
+  parts.push({ text: topic.ask, priority: null });
   const built = assemble(parts);
   const kept = facts.filter((f) => f.refs.length === 0 || f.refs.some((r) => built.message.includes(r.claim)));
   return {
     message: built.message,
     fact_refs: built.refs,
-    personalization: personalization.filter((e) => !e.quote || e.code !== 'public_signal' || built.message.includes(e.quote)),
-    quote: quote && built.message.includes(quote) ? quote : null,
+    personalization,
+    quote: null,
     facts_used: kept.map((f) => ({ kind: f.kind, text: f.text })),
   };
 }

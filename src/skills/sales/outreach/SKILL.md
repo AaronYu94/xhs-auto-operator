@@ -3,8 +3,10 @@
 ## Responsibility
 Turn an assigned, qualified lead into ONE personalized, compliant private message from its owning Xiaohongshu
 account, and carry it through review → provider send or human send (spec §12, ARCHITECTURE §6 / §8 C2 / §10.4).
-The message quotes the user's real public signal (short verbatim fragment of the primary signal, or the note it was
-written under) and only states dealership facts retrieved from Dealer Brain (`answerFact`) with FactRefs. It never
+The message answers what the user's real public signal asks about (置换, 贷款, 价格, 现车, 两款车怎么选, 看车…) the way a
+salesperson types on a phone: who I am in a few words, what you asked about (named, never read back: no note title,
+no quote of their own words), the store's answer, one question that moves things on. The signal itself is kept as
+evidence (`public_signal`). It only states dealership facts retrieved from Dealer Brain (`answerFact`) with FactRefs. It never
 claims `SENT` without a provider-confirmed message id.
 
 ## Owning agent
@@ -29,14 +31,15 @@ channel changes wording and a link, never who sends.
 
 ## Validation & guarantees
 - Composer (`composer.ts`): persona voice per account type (official / salesperson / model_specialist / local_guide /
-  customer_story); quote ≤ 18 chars, verbatim, free of contact info, prohibited phrases and anything that would read
-  as a price/stock claim; inventory / offer / highlight phrases copied from `answerFact` claims; CTA only 留资卡 /
-  预约到店; ≤ 300 chars (optional parts dropped by priority).
+  customer_story; the store is 「城市+品牌」, never its registered name; creator accounts name the store instead of
+  saying 「店里」); inventory / offer / highlight phrases copied from `answerFact` claims, offers said by type
+  (置换 / 贷款), no stock disclaimers or catchphrase signatures; ends on one question; ≤ 300 chars (optional parts
+  dropped by priority).
 - `sendOutreach` stores the recipient's avatar on the lead when the send channel saw it and the lead had none.
 - `sendOutreach` marks `SENT` only with a provider-confirmed message id. Where DM sending is enabled
   (`XHS_DM_SENDER`), that id is the message read back in the conversation; an unknown outcome keeps the outreach
   APPROVED with `DM_SEND_UNKNOWN_MARK` in `blocked_reason` and is never sent again automatically.
-- Optional LLM refinement only when `ctx.llm` is AVAILABLE; accepted only if every fact claim and the quote survive
+- Optional LLM refinement only when `ctx.llm` is AVAILABLE; accepted only if every fact claim survives
   verbatim, `verifyClaims` and `checkPlatformRules` pass and no contact info appears — else the rules text is used.
   The generation decision records `llm_unavailable | llm_used | llm_rejected: …`.
 - Guards in §6 order: ownership · negative_feedback (global suppression, lead suppressed, not_interested evidence or
@@ -66,7 +69,7 @@ Operator workflows after `assignLead` (lead discovery / signal processing), cons
 ## Tests
 `node --test test/unit/outreach/*.test.ts` — review path with send capability unavailable, provider send with
 simulated capability, AUTO policy, suppression, cross-account duplicates, ownership, rate limit, invented price and
-"加微信" edits, manual send accountability, persona differentiation with verbatim quotes, LLM validation fallback,
+"加微信" edits, manual send accountability, persona differentiation without parroting the customer, LLM validation fallback,
 follow-up timing/limits/idempotency, queue contents.
 
 ## Worker responsibilities and account resources
