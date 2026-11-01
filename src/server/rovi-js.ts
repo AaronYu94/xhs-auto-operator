@@ -263,7 +263,7 @@ window.addEventListener('steer:tasks',e=>{
 });
 // The console's toast is the result of every page action; Rovi says it instead.
 function watchToast(){
-  const hook=t=>{if(t.dataset.rovi)return;t.dataset.rovi='1';new MutationObserver(()=>{if(!t.classList.contains('show')||!t.textContent)return;const key=t.textContent+'|'+t.className;if(t._rv===key)return;t._rv=key;setTimeout(()=>{t._rv='';},5200);const err=t.classList.contains('err');say(t.textContent,{kind:err?'err':'ok',title:err?'没能完成':'好了'});pulse(err?'alert':'success');}).observe(t,{attributes:true,attributeFilter:['class'],childList:true,characterData:true,subtree:true});};
+  const hook=t=>{if(t.dataset.rvWatched)return;t.dataset.rvWatched='1';new MutationObserver(()=>{if(!t.classList.contains('show')||!t.textContent)return;const key=t.textContent+'|'+t.className;if(t._rv===key)return;t._rv=key;setTimeout(()=>{t._rv='';},5200);const err=t.classList.contains('err');say(t.textContent,{kind:err?'err':'ok',title:err?'没能完成':'好了'});pulse(err?'alert':'success');}).observe(t,{attributes:true,attributeFilter:['class'],childList:true,characterData:true,subtree:true});};
   const existing=document.getElementById('toast');if(existing)hook(existing);
   new MutationObserver(()=>{const t=document.getElementById('toast');if(t)hook(t);}).observe(document.body,{childList:true});
 }
