@@ -14,7 +14,7 @@ import type { CapabilityStatus, XhsCapability } from '../core/types.ts';
 
 /** Ids this system generates (ARCHITECTURE §1 prefixes) plus the instance names of the account sessions. */
 const INTERNAL_ID_RE =
-  /\b(?:lead|veh|acc|dlr|grp|post|plan|ppost|pcmt|sig|score|asgn|out|conv|msg|appt|conv|run|step|goal|dec|evt|cap|brief|reply|rep|ntf|inv|off|know|sch|cfg|sq|sr|dnc|trans)_[0-9a-z]{6,}\b/gi;
+  /\b(?:wrk|wtask|wgr|lead|veh|acc|dlr|grp|post|plan|ppost|pcmt|sig|score|asgn|out|conv|msg|appt|conv|run|step|goal|dec|evt|cap|brief|reply|rep|ntf|inv|off|know|sch|cfg|sq|sr|dnc|trans)_[0-9a-z]{6,}\b/gi;
 const XHS_INSTANCE_RE = /\bxhs[_-][0-9a-z]{6,}\b/gi;
 /** Tool and component names of the integration layer. */
 const TOOL_RE =
@@ -54,6 +54,18 @@ const clip = (t: string, max: number): string => ([...t].length > max ? `${[...t
  * One sentence about a failure, in the store's terms. Order matters: the most actionable cause wins, so a
  * logged-out account is reported as "去扫码登录" even when the error also mentions a timeout.
  */
+/**
+ * What a login dialog shows under 「等待扫码…」 while it polls. A session that simply is not logged in yet is what the
+ * dialog is waiting for, so it adds nothing; anything else (the session cannot be reached, the check failed) is said
+ * in the store's words. Never the provider's own text: that names tools and ends in English.
+ */
+export function loginWaitMessage(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const t = String(raw);
+  if (/REQUIRES_AUTH|not logged in|未登录|login pending|identity check skipped|get_login_qrcode/i.test(t)) return null;
+  return humanProblem(t) ?? (scrubInternals(t) || null);
+}
+
 export function humanProblem(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const t = String(raw);
@@ -62,8 +74,8 @@ export function humanProblem(raw: string | null | undefined): string | null {
   // Which session logged out decides where the fix is: the shared search session has its own card on 账号.
   if (/REQUIRES_AUTH|not logged in|未登录|登录已?过期|扫码登录/i.test(t)) {
     return /\bon research\b|research session|研究实例|\bresearch\b/i.test(t)
-      ? '找客户用的号掉登录了：去「账号」页，在「找客户用的号」那一栏重新扫码登录就能继续。'
-      : '账号掉登录了，去「账号」页重新扫码登录就能继续。';
+      ? '研究账号登录已失效：去「账号」页，在「研究账号」那一栏重新扫码登录就能继续。'
+      : '账号登录已失效，去「账号」页重新扫码登录就能继续。';
   }
   if (/ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|unreachable|fetch failed/i.test(t)) return '这台机器上的账号服务没在运行，去「账号」页点「重新连接」。';
   if (/no xiaohongshu-mcp endpoint|no endpoint configured|还没有自己的/i.test(t)) return '这个账号还没连上小红书，去「账号」页完成连接和扫码登录。';
@@ -158,25 +170,25 @@ export function humanCapability(capability: string, status: CapabilityStatus, ra
 
 /** Internal agent names → the role a dealer would recognise. */
 const AGENT_LABEL: Record<string, string> = {
-  'automotive-operator': 'AI 运营官',
-  'research-agent': 'AI 市场研究',
-  'account-strategy-agent': 'AI 账号策略',
-  'content-agent': 'AI 内容',
-  'content-review-agent': 'AI 内容审核',
-  'publishing-agent': 'AI 发布',
-  'lead-hunting-agent': 'AI 获客',
-  'intent-detection-agent': 'AI 意向识别',
-  'lead-research-agent': 'AI 线索研究',
-  'lead-scoring-agent': 'AI 线索评分',
-  'fleet-controller': 'AI 账号调度',
-  'outreach-agent': 'AI 私信',
-  'conversation-agent': 'AI 对话',
-  'crm-agent': 'AI 客户管理',
-  'analytics-agent': 'AI 数据分析',
-  'optimization-agent': 'AI 策略优化',
+  'automotive-operator': 'Rovi',
+  'research-agent': 'Rovi 市场研究',
+  'account-strategy-agent': 'Rovi 账号策略',
+  'content-agent': 'Rovi 内容',
+  'content-review-agent': 'Rovi 内容审核',
+  'publishing-agent': 'Rovi 发布',
+  'lead-hunting-agent': 'Rovi 获客',
+  'intent-detection-agent': 'Rovi 意向识别',
+  'lead-research-agent': 'Rovi 线索研究',
+  'lead-scoring-agent': 'Rovi 线索评分',
+  'fleet-controller': 'Rovi 账号调度',
+  'outreach-agent': 'Rovi 私信',
+  'conversation-agent': 'Rovi 对话',
+  'crm-agent': 'Rovi 客户管理',
+  'analytics-agent': 'Rovi 数据分析',
+  'optimization-agent': 'Rovi 策略优化',
 };
 
-export const humanAgent = (agent: string): string => AGENT_LABEL[agent] ?? 'AI';
+export const humanAgent = (agent: string): string => AGENT_LABEL[agent] ?? 'Rovi';
 
 /** `agent:outreach-agent` → AI 私信 · `operator:张三` → 张三 · `user:李四` → 李四 · `system` → 系统 */
 export function humanActor(actor: string | null | undefined): string {
@@ -248,7 +260,8 @@ const ACTION_LABEL: Record<string, string> = {
 export function humanAction(action: string): string {
   if (ACTION_LABEL[action]) return ACTION_LABEL[action];
   const tail = action.split('.').slice(-1)[0] ?? action;
-  return scrubInternals(tail.replace(/_/g, ' ')) || action;
+  const labels: Record<string, string> = { completed: '完成任务', optimized: '调整搜索策略', step_skipped: '跳过任务步骤', assigned: '分配负责账号', blocked: '操作被拦截', unavailable: '连接不可用', generated: '生成内容', started: '开始任务', created: '创建记录', login_window_opened: '打开登录窗口' };
+  return labels[tail] ?? (/^[a-zA-Z0-9_. -]+$/.test(action) ? '更新记录' : scrubInternals(action));
 }
 
 export interface SubjectLink {
@@ -310,6 +323,7 @@ export function humanSubject(ctx: AppContext, type: string, id: string, dealerId
       return { label: '一份研究简报', href: `/intel${q}` };
     case 'xhs_notification':
       return { label: '一条小红书消息', href: `/conversations${q}` };
+    case 'operator_goal':
     case 'goal': {
       const goal = ctx.db.table('operator_goals').get(id);
       return { label: goal ? `目标「${clip(goal.text, 18)}」` : '一个经营目标', href: null };
@@ -318,11 +332,17 @@ export function humanSubject(ctx: AppContext, type: string, id: string, dealerId
       const dealer = ctx.db.table('dealers').get(id);
       return { label: dealer ? dealer.name : '门店', href: `/setup${q}` };
     }
+    case 'console':
+      return { label: '控制台', href: null };
+    case 'workflow_run':
+      return { label: '运营任务', href: `/system/runs/${encodeURIComponent(id)}${q}` };
+    case 'search_run':
+      return { label: '搜索记录', href: `/intel${q}` };
     case 'search_query':
     case 'query':
       return { label: '一个搜索词', href: `/intel${q}` };
     default:
-      return { label: scrubInternals(type) || '系统', href: null };
+      return { label: /^[a-zA-Z0-9_. -]+$/.test(type) ? '系统记录' : (scrubInternals(type) || '系统'), href: null };
   }
 }
 
@@ -343,8 +363,8 @@ export function humanProviderMode(mode: string): { label: string; note: string }
 }
 
 export function humanLlm(status: CapabilityStatus): { label: string; note: string } {
-  if (status === 'AVAILABLE') return { label: 'AI 已启用', note: 'AI 写的内容一律要过事实核查，价格、参数、库存只能用车型库和门店数据' };
-  return { label: 'AI 未启用', note: '当前由规则引擎工作：功能都在，文案不如开 AI 时灵活' };
+  if (status === 'AVAILABLE') return { label: 'AI 已启用', note: 'Rovi 写的内容一律要过事实核查，价格、参数、库存只能用车型库和门店数据' };
+  return { label: 'AI 未启用', note: '当前由规则引擎工作：功能都在，文案不如开 Rovi 时灵活' };
 }
 
 /** `rules` / `llm` / `llm+rules` → what actually wrote it. */

@@ -274,7 +274,7 @@ describe('human review path', () => {
     assert.equal(s.ctx.db.table('conversations').require(r.conversation.id).ai_turns, 1);
   });
 
-  it('AUTO policy + AVAILABLE send capability sends automatically; REVIEW_REQUIRED never does', async () => {
+  it('inbound processing never sends even with AUTO policy and available capability', async () => {
     const s = setup();
     s.ctx.xhs = SimulationXhsProvider.fromFile(s.ctx.clock, undefined, { send_messages: true, account_platform_ids: s.internalToPlatform });
     contactedLead(s);
@@ -284,8 +284,9 @@ describe('human review path', () => {
     const dealer = s.ctx.db.table('dealers').require(s.hz);
     s.ctx.db.table('dealers').update(s.hz, { settings: { ...dealer.settings, outreach_approval_policy: 'AUTO' } });
     const auto = await inbound(s, '白外红内的还有现车吗', { received_at: '2026-09-12T02:10:00Z' });
-    assert.equal(auto.reply_draft?.status, 'sent');
-    assert.ok(auto.actions.includes('reply_sent'));
+    assert.equal(auto.reply_draft?.status, 'draft');
+    assert.ok(!auto.actions.includes('reply_sent'));
+    assert.equal((s.ctx.xhs as SimulationXhsProvider).sentMessages().length, 0);
   });
 });
 

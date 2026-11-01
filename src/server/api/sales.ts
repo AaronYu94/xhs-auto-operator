@@ -50,7 +50,7 @@ import {
   sendOutreach,
 } from '../../skills/sales/outreach/index.ts';
 import { safeEqual } from '../auth.ts';
-import { humanProblem, scrubInternals } from '../humanize.ts';
+import { humanProblem, loginWaitMessage, scrubInternals } from '../humanize.ts';
 import { queryString, type Router } from '../http.ts';
 import type { ServerOptions, ServerRuntime } from '../runtime.ts';
 import { dealerFromQuery, json, paging, readBody, requireDealer, requireRow } from './common.ts';
@@ -160,7 +160,16 @@ export function registerSalesRoutes(router: Router, runtime: ServerRuntime, opti
     account(runtime, rc.params.id);
     const r = await syncOnce(rc.params.id);
     ensureSchedulesWhenReady(r.account.dealer_id);
-    return json({ account_id: r.account.id, auth_state: r.account.auth_state, status: r.status, reason: r.reason, applicable: r.applicable, capabilities: r.capabilities });
+    return json({
+      account_id: r.account.id,
+      auth_state: r.account.auth_state,
+      status: r.status,
+      reason: r.reason,
+      applicable: r.applicable,
+      capabilities: r.capabilities,
+      // what a login dialog may show: the raw reason above is for diagnostics, never for the page
+      message: r.account.auth_state === 'authenticated' ? null : loginWaitMessage(r.reason ?? r.account.auth_detail),
+    });
   });
 
   const loginReply = (qr: { already_logged_in: boolean; image_data_url: string | null; expires_at: string | null; detail: string }) => ({
@@ -217,8 +226,15 @@ export function registerSalesRoutes(router: Router, runtime: ServerRuntime, opti
   router.post('/api/research-session/status', async () => {
     if (!ctx.xhs.auth) return json({ applicable: false, reason: `${ctx.xhs.name} 不需要扫码登录` });
     const res = await ctx.xhs.auth.status(null);
-    if (!res.ok) return json({ applicable: true, logged_in: false, status: res.status, reason: res.reason });
-    return json({ applicable: true, logged_in: res.data.logged_in, username: res.data.username, detail: res.data.detail, auth_state: res.data.logged_in ? 'authenticated' : 'requires_auth' });
+    if (!res.ok) return json({ applicable: true, logged_in: false, status: res.status, reason: res.reason, message: loginWaitMessage(res.reason) });
+    return json({
+      applicable: true,
+      logged_in: res.data.logged_in,
+      username: res.data.username,
+      detail: res.data.detail,
+      auth_state: res.data.logged_in ? 'authenticated' : 'requires_auth',
+      message: res.data.logged_in ? null : loginWaitMessage(res.data.detail),
+    });
   });
 
   // Start this account's own instance on this host (only where the console runs the instances itself).

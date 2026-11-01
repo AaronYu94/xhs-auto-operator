@@ -45,13 +45,16 @@ const inList = (col: string, values: readonly string[], nullable = false) =>
 
 /** JSON and boolean column registry — drives encode/decode in the typed data layer. */
 export const TABLE_META: Record<TableName, { json: readonly string[]; bool: readonly string[] }> = {
+  workers: { json: ['duties'], bool: [] },
+  worker_account_grants: { json: [], bool: [] },
+  worker_tasks: { json: ['output'], bool: [] },
   dealer_groups: { json: [], bool: [] },
   dealers: { json: ['brands', 'settings'], bool: [] },
   dealer_knowledge: { json: ['data'], bool: [] },
   vehicles: { json: ['specs', 'highlights', 'aliases', 'images', 'target_customers', 'competitors', 'faqs', 'content_angles'], bool: [] },
   inventory: { json: [], bool: [] },
   offers: { json: [], bool: [] },
-  xhs_accounts: { json: ['platform_profile'], bool: [] },
+  xhs_accounts: { json: ['platform_profile', 'duties'], bool: [] },
   account_personas: {
     json: [
       'voice_rules',
@@ -922,6 +925,56 @@ CREATE TABLE demo_requests (
 CREATE INDEX idx_demo_requests_created ON demo_requests(created_at DESC);
 `;
 
+const SCHEMA_V13 = `
+CREATE TABLE account_onboarding (
+ id TEXT PRIMARY KEY, dealer_id TEXT NOT NULL, actor TEXT NOT NULL,
+ platform_account_id TEXT NOT NULL, endpoint TEXT UNIQUE, state TEXT NOT NULL,
+ expires_at TEXT NOT NULL, created_at TEXT NOT NULL, profile TEXT, platform_user_id TEXT,
+ source_account_id TEXT, result_account_id TEXT, detail TEXT NOT NULL DEFAULT ''
+);
+ALTER TABLE xhs_accounts ADD COLUMN duties TEXT;
+ALTER TABLE xhs_accounts ADD COLUMN forked_from_account_id TEXT;
+`;
+
+const SCHEMA_V14 = `
+CREATE TABLE workers (
+ id TEXT PRIMARY KEY, dealer_id TEXT NOT NULL REFERENCES dealers(id) ON DELETE CASCADE,
+ name TEXT NOT NULL, instructions TEXT NOT NULL DEFAULT '', duties TEXT NOT NULL DEFAULT '[]',
+ status TEXT NOT NULL CHECK(status IN ('active','paused')), forked_from_id TEXT REFERENCES workers(id) ON DELETE SET NULL,
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_workers_dealer ON workers(dealer_id, created_at);
+CREATE TABLE worker_account_grants (
+ id TEXT PRIMARY KEY, worker_id TEXT NOT NULL REFERENCES workers(id) ON DELETE CASCADE,
+ account_id TEXT NOT NULL REFERENCES xhs_accounts(id) ON DELETE CASCADE, created_at TEXT NOT NULL,
+ UNIQUE(worker_id, account_id)
+);
+CREATE TABLE worker_tasks (
+ id TEXT PRIMARY KEY, worker_id TEXT NOT NULL REFERENCES workers(id) ON DELETE CASCADE,
+ action TEXT NOT NULL CHECK(action IN ('research','discovery','voice','draft','qualification')),
+ account_id TEXT NOT NULL, target_id TEXT, instructions TEXT NOT NULL DEFAULT '', request_key TEXT NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('QUEUED','RUNNING','SUCCEEDED','FAILED')),
+ output TEXT NOT NULL DEFAULT '{}', error TEXT, workflow_run_id TEXT REFERENCES workflow_runs(id) ON DELETE SET NULL,
+ actor TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+ UNIQUE(worker_id,request_key)
+);
+CREATE INDEX idx_worker_tasks_queue ON worker_tasks(status,created_at);
+INSERT INTO workers (id,dealer_id,name,instructions,duties,status,created_at,updated_at)
+ SELECT 'wrk_legacy_' || id,dealer_id,nickname || ' · 原职责','从账号职责迁移；启用前请检查配置',duties,'paused',created_at,updated_at
+ FROM xhs_accounts WHERE removed_at IS NULL AND duties IS NOT NULL AND json_valid(duties) AND json_array_length(duties)>0;
+INSERT INTO worker_account_grants (id,worker_id,account_id,created_at)
+ SELECT 'wgr_legacy_' || a.id,w.id,a.id,a.created_at FROM xhs_accounts a JOIN workers w ON w.id='wrk_legacy_' || a.id;
+`;
+
+const SCHEMA_V15 = `
+CREATE TABLE account_profile_sync (
+ account_id TEXT PRIMARY KEY REFERENCES xhs_accounts(id) ON DELETE CASCADE,
+ platform_user_id TEXT NOT NULL, endpoint TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('queued','running','succeeded','failed')),
+ attempts INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
+);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'initial_schema', sql: SCHEMA_V1 },
   { version: 2, name: 'signal_detection_fields', sql: SCHEMA_V2 },
@@ -935,4 +988,25 @@ export const MIGRATIONS: Migration[] = [
   { version: 10, name: 'account_voice', sql: SCHEMA_V10 },
   { version: 11, name: 'console_users', sql: SCHEMA_V11 },
   { version: 12, name: 'demo_requests', sql: SCHEMA_V12 },
+  { version: 13, name: 'account_onboarding_duties', sql: SCHEMA_V13 },
+  { version: 14, name: 'independent_workers', sql: SCHEMA_V14 },
+  { version: 15, name: 'background_account_notes', sql: SCHEMA_V15 },
+  { version: 16, name: 'system_maintenance', sql: `CREATE TABLE system_maintenance (key TEXT PRIMARY KEY, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_at TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL);` },
+  { version: 17, name: 'vehicle_reference_assets', sql: `
+CREATE TABLE vehicle_reference_assets (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES dealer_groups(id), brand TEXT NOT NULL, model TEXT NOT NULL, model_year INTEGER NOT NULL, angle TEXT NOT NULL, kind TEXT NOT NULL, source_url TEXT NOT NULL, source_page TEXT NOT NULL, local_path TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE UNIQUE INDEX vehicle_reference_source ON vehicle_reference_assets(group_id,source_url);
+CREATE TABLE post_visual_jobs (post_id TEXT PRIMARY KEY REFERENCES posts(id), state TEXT NOT NULL, phase TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', manifest TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL);
+` },
+  { version: 18, name: 'content_creation_workspace', sql: `
+CREATE TABLE content_creations (id TEXT PRIMARY KEY, dealer_id TEXT NOT NULL REFERENCES dealers(id), account_id TEXT REFERENCES xhs_accounts(id), mode TEXT NOT NULL, brief TEXT NOT NULL, brand TEXT NOT NULL, model TEXT NOT NULL, model_year INTEGER NOT NULL, image_count INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', copy_state TEXT NOT NULL DEFAULT 'pending', selected TEXT NOT NULL DEFAULT '{}', cover_slot INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0, post_id TEXT REFERENCES posts(id), post_updated_at TEXT, request_key TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(dealer_id,request_key));
+CREATE TABLE creation_jobs (id TEXT PRIMARY KEY, creation_id TEXT NOT NULL REFERENCES content_creations(id), request_key TEXT NOT NULL, state TEXT NOT NULL, phase TEXT NOT NULL, slots TEXT NOT NULL, reference_snapshot TEXT NOT NULL, prompt TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(creation_id,request_key));
+CREATE UNIQUE INDEX creation_one_active ON creation_jobs(creation_id) WHERE state IN ('queued','running');
+CREATE TABLE creation_image_versions (id TEXT PRIMARY KEY, creation_id TEXT NOT NULL REFERENCES content_creations(id), job_id TEXT NOT NULL REFERENCES creation_jobs(id), slot INTEGER NOT NULL, path TEXT NOT NULL, model TEXT NOT NULL, prompt TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE INDEX creation_dealer_history ON content_creations(dealer_id,created_at DESC);
+` },
+  { version: 19, name: 'vehicle_reference_captions', sql: `
+ALTER TABLE vehicle_reference_assets ADD COLUMN caption TEXT NOT NULL DEFAULT '';
+ALTER TABLE vehicle_reference_assets ADD COLUMN color TEXT NOT NULL DEFAULT '';
+` },
+
 ];

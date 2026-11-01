@@ -672,7 +672,12 @@ export interface Offer {
   updated_at: string;
 }
 
+export type AccountDuty = 'discovery' | 'content' | 'sales';
+
 export interface XhsAccount {
+  /** null = legacy configuration; [] = explicitly no assigned duties. */
+  duties?: AccountDuty[] | null;
+  forked_from_account_id?: string | null;
   id: string;
   group_id: string;
   dealer_id: string;
@@ -713,6 +718,7 @@ export interface XhsAccount {
  * and expire; the next login check refreshes them).
  */
 export interface XhsOwnProfile {
+  site?: 'mainland' | 'rednote';
   nickname: string | null;
   red_id: string | null;
   avatar_url: string | null;
@@ -1433,7 +1439,40 @@ export interface OperatorReport {
 // Table registry type map (used by the typed data layer)
 // ─────────────────────────────────────────────────────────────────────────────
 
+export interface WorkerRecord {
+  id: string;
+  dealer_id: string;
+  name: string;
+  instructions: string;
+  duties: AccountDuty[];
+  status: 'active' | 'paused';
+  forked_from_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+export interface WorkerAccountGrant { id: string; worker_id: string; account_id: string; created_at: string }
+export interface WorkerTask {
+  id: string;
+  worker_id: string;
+  action: 'research' | 'discovery' | 'voice' | 'draft' | 'qualification';
+  account_id: string;
+  target_id: string | null;
+  instructions: string;
+  request_key: string;
+  status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
+  output: Record<string, unknown>;
+  error: string | null;
+  workflow_run_id: string | null;
+  actor: string;
+  attempts: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface EntityMap {
+  workers: WorkerRecord;
+  worker_account_grants: WorkerAccountGrant;
+  worker_tasks: WorkerTask;
   dealer_groups: DealerGroup;
   dealers: Dealer;
   dealer_knowledge: DealerKnowledge;

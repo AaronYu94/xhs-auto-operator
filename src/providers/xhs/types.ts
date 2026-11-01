@@ -262,8 +262,12 @@ export interface XhsLoginQrcode {
 }
 
 export interface XhsAuthApi {
+  /** Fresh identity only, without waiting for own notes. */
+  identity?(accountId: string): Promise<ProviderResult<XhsLoginStatus>>;
+  /** Full own profile, intended for background loading after binding. */
+  profile?(accountId: string): Promise<ProviderResult<XhsLoginStatus>>;
   /** Fresh login probe of the account's instance (accountId null = research instance). */
-  status(accountId: string | null): Promise<ProviderResult<XhsLoginStatus>>;
+  status(accountId: string | null, options?: { freshIdentity?: boolean }): Promise<ProviderResult<XhsLoginStatus>>;
   /** Request a login QR code on the account's instance (replaces any pending QR login there). */
   loginQrcode(accountId: string | null): Promise<ProviderResult<XhsLoginQrcode>>;
   /**
@@ -281,12 +285,36 @@ export interface XhsAuthApi {
    * instances itself (binary + state dir + token, loopback only).
    */
   readonly localInstance?: XhsLocalInstanceApi;
+  /**
+   * Instances provisioned ahead of time on this deployment (e.g. systemd slots), each one free until an account is
+   * bound to it. Present only when a pool is configured; binding is the caller's job (one account per instance).
+   */
+  readonly instancePool?: XhsInstancePoolApi;
 }
+
+export interface XhsPoolInstance {
+  site?: 'mainland' | 'rednote';
+  /** instance name = its state directory (e.g. 'slot1') */
+  instance: string;
+  /** the instance's endpoint, ready to bind to an account (never contains a token) */
+  url: string;
+}
+
+export interface XhsInstancePoolApi {
+  list(): XhsPoolInstance[];
+}
+
+export const LOGIN_QR_STAGES = ['login', 'verify'] as const;
+/** 'login' = the login QR code; 'verify' = the identity check Xiaohongshu asks for after a login from a new device */
+export type LoginQrStage = (typeof LOGIN_QR_STAGES)[number];
 
 export const VISIBLE_LOGIN_STATES = ['running', 'succeeded', 'failed'] as const;
 export type VisibleLoginState = (typeof VISIBLE_LOGIN_STATES)[number];
 
 export interface XhsVisibleLoginJob {
+  site?: 'mainland' | 'rednote' | null;
+  /** Observable helper progress, never inferred from elapsed time. */
+  progress?: 'waiting_scan' | 'waiting_confirmation' | 'security_check' | 'saving_session' | 'checking_session' | 'unsupported_site' | 'continuing_session' | null;
   state: VisibleLoginState;
   /** instance whose cookies the window writes: 'research' or the account's platform account id */
   instance: string;
@@ -295,6 +323,11 @@ export interface XhsVisibleLoginJob {
   /** the helper gives up at this time */
   expires_at: string;
   detail: string;
+  /**
+   * The QR code the login window shows right now (copied out of the real window, so it can be scanned where the
+   * window cannot be seen, e.g. on a server). Only while the job runs; null when the window has none yet.
+   */
+  qr: { stage: LoginQrStage; image_data_url: string } | null;
 }
 
 /** A xiaohongshu-mcp instance this host runs for one account (started by the console or by the fleet script). */
@@ -321,6 +354,9 @@ export interface XhsLocalInstanceApi {
 }
 
 export interface XhsVisibleLoginApi {
+  cancel?(accountId: string): Promise<ProviderResult<{ detail: string }>>;
+  /** true = the window opens on the console's own screen; false = somewhere nobody watches (a server) and only its QR code is shown */
+  readonly windowHere: boolean;
   /** Open the login window for the account's instance (accountId null = research); a running job is returned as is. */
   start(accountId: string | null): Promise<ProviderResult<XhsVisibleLoginJob>>;
   /** The latest job for that instance in this process, or null. */

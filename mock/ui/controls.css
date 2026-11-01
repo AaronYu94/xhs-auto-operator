@@ -1,0 +1,118 @@
+/* HTML adaptation of shadcn/ui component conventions; no React runtime. */
+:root{
+ --background:#ffffff;--foreground:#18181b;--primary:#18181b;--primary-foreground:#fafafa;
+ --secondary-bg:#f4f4f5;--secondary-foreground:#27272a;--muted-bg:#f4f4f5;--muted-foreground:#71717a;
+ --accent-bg:#f4f4f5;--accent-foreground:#18181b;--border:#e4e4e7;--input:#d4d4d8;--ring:#a1a1aa;
+ --destructive:#b91c1c;--warning-bg:#fffbeb;--warning-foreground:#92400e;
+ --radius:10px;--radius-md:calc(var(--radius)*.8);--radius-sm:calc(var(--radius)*.6);
+ --control-height:36px;--control-font:13px;--control-shadow:0 1px 2px rgb(0 0 0 / .04);
+ --paper:var(--background);--ink:var(--foreground);--soft:var(--muted-bg);--muted:var(--muted-foreground);
+ --line:var(--border);--strong:var(--input);--secondary:#52525b;--accent:var(--foreground);--accent-hover:#3f3f46;
+ --selected:var(--muted-bg);--warn:var(--warning-foreground);--warn-bg:var(--warning-bg);--danger:var(--destructive);
+}
+[data-theme=dark]{
+ --background:#18181b;--foreground:#fafafa;--primary:#fafafa;--primary-foreground:#18181b;
+ --secondary-bg:#27272a;--secondary-foreground:#fafafa;--muted-bg:#27272a;--muted-foreground:#a1a1aa;
+ --accent-bg:#303033;--accent-foreground:#fafafa;--border:#343438;--input:#48484e;--ring:#71717a;
+ --destructive:#f87171;--warning-bg:#30291b;--warning-foreground:#fcd34d;
+ --paper:var(--background);--ink:var(--foreground);--soft:var(--muted-bg);--muted:var(--muted-foreground);
+ --line:var(--border);--strong:var(--input);--secondary:#d4d4d8;--accent:var(--foreground);--accent-hover:#d4d4d8;
+ --selected:var(--muted-bg);--warn:var(--warning-foreground);--warn-bg:var(--warning-bg);--danger:var(--destructive);
+}
+/* Button variants: outline (base), default, ghost, destructive, link. */
+.btn,.text-action{
+ display:inline-flex;align-items:center;justify-content:center;gap:8px;flex-shrink:0;
+ height:var(--control-height);min-height:var(--control-height);width:auto;padding:0 12px;
+ border:1px solid var(--input);border-radius:var(--radius-md);background:var(--background);color:var(--foreground);
+ font:500 var(--control-font)/1.2 var(--font);white-space:nowrap;text-decoration:none;box-shadow:var(--control-shadow);
+ cursor:pointer;transition:background .15s,color .15s,border-color .15s,box-shadow .15s;
+}
+.btn:hover,.text-action:hover{background:var(--accent-bg);color:var(--accent-foreground);border-color:var(--input)}
+.btn:active,.text-action:active{transform:none;background:color-mix(in srgb,var(--accent-bg) 80%,var(--foreground) 8%)}
+.btn-primary,.mock-page .btn-primary{background:var(--primary);color:var(--primary-foreground);border-color:transparent}
+.btn-primary:hover,.mock-page .btn-primary:hover{background:color-mix(in srgb,var(--primary) 90%,var(--background));color:var(--primary-foreground);border-color:transparent}
+.btn-quiet,.text-action{background:transparent;border-color:transparent;box-shadow:none;color:var(--foreground)}
+.btn-quiet:hover,.text-action:hover{border-color:transparent}
+.btn-danger{color:var(--destructive)}.btn-danger:hover{color:var(--destructive);background:color-mix(in srgb,var(--destructive) 10%,var(--background));border-color:transparent}
+[data-confirm-remove]{background:var(--destructive);color:var(--background);border-color:transparent}
+[data-confirm-remove]:hover{background:color-mix(in srgb,var(--destructive) 85%,var(--foreground));color:var(--background)}
+.btn .icon{width:16px;height:16px;stroke-width:1.75;padding:0;border:0;box-sizing:border-box;background:none}
+#add{gap:8px;padding:0 12px;border:1px solid transparent;border-radius:var(--radius-md);height:var(--control-height);background:var(--primary);color:var(--primary-foreground);box-shadow:var(--control-shadow)}
+#add:hover{background:color-mix(in srgb,var(--primary) 90%,var(--background))}
+#add>.icon,#add:hover>.icon{width:16px;height:16px;padding:0;border:0;box-sizing:border-box;background:none}
+#sync-all{border:1px solid var(--input);background:var(--background);color:var(--foreground);box-shadow:var(--control-shadow)}
+#sync-all:hover{background:var(--accent-bg);color:var(--foreground)}
+.action-check{gap:8px;width:auto;height:var(--control-height);min-height:var(--control-height);border:1px solid var(--input);padding:0 12px;border-radius:var(--radius-md);background:var(--background);color:var(--foreground);box-shadow:var(--control-shadow)}
+.action-check .action-symbol,.action-check:hover .action-symbol,.action-check:active .action-symbol{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;padding:0;border:0;border-radius:0;background:none;color:inherit;transform:none}
+.action-check .action-label,.action-check:hover .action-label{border:0;padding:0}
+.action-check:hover{background:var(--accent-bg);color:var(--foreground);border:1px solid var(--input)}
+.action-check:disabled{opacity:.5;color:var(--foreground)}
+.inspector-footer .btn-quiet{height:32px;min-height:32px;padding:0 8px;border-radius:var(--radius-md);text-decoration:none;font-size:12px}
+.inspector-footer .btn-quiet:hover{background:var(--accent-bg)}
+button:disabled,.btn:disabled,[aria-disabled=true]{opacity:.5;cursor:not-allowed;pointer-events:none}
+button[aria-busy=true]{cursor:wait}
+:where(button,a,input,textarea,select,summary):focus-visible{outline:2px solid var(--ring);outline-offset:2px;box-shadow:0 0 0 3px color-mix(in srgb,var(--ring) 25%,transparent)}
+/* Native inputs/selects retain browser keyboard and screen reader behavior. */
+input:not([type=checkbox]):not([type=radio]),select,textarea{
+ height:var(--control-height);min-width:0;border:1px solid var(--input);border-radius:var(--radius-md);padding:0 11px;
+ background:var(--background);color:var(--foreground);font:400 var(--control-font)/1.5 var(--font);box-shadow:var(--control-shadow);
+ transition:border-color .15s,box-shadow .15s;caret-color:var(--foreground);
+}
+textarea{height:auto;min-height:110px;padding:10px 12px;resize:vertical}
+input::placeholder,textarea::placeholder{color:var(--muted-foreground)}
+input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
+input[readonly]{background:var(--muted-bg);color:var(--muted-foreground)}
+:where(input,textarea,select)[aria-invalid=true],:where(input,textarea,select):user-invalid{border-color:var(--destructive);outline-color:var(--destructive)}
+select{appearance:none;padding-right:32px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center;cursor:pointer}
+[data-theme=dark] select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")}
+.search{height:var(--control-height);padding:0 10px;gap:8px;border:1px solid var(--input);border-radius:var(--radius-md);background:var(--background);color:var(--muted-foreground);box-shadow:var(--control-shadow)}
+.search:hover{border-color:var(--input)}.search:focus-within{outline:2px solid var(--ring);outline-offset:2px;box-shadow:0 0 0 3px color-mix(in srgb,var(--ring) 25%,transparent)}
+.search input[type=search]{height:100%;padding:0;border:0;border-radius:0;background:none;box-shadow:none;outline:none;font-size:var(--control-font)}
+.search input[type=search]:focus-visible{outline:none;box-shadow:none}
+.filter-select,.toolbar select{height:var(--control-height);border:1px solid var(--input);border-radius:var(--radius-md);padding:0 32px 0 11px;background-color:var(--background);font-size:var(--control-font)}
+.toolbar input{height:var(--control-height);padding:0 11px;border:1px solid var(--input);background:var(--background)}
+.edit-form input,.edit-form select,.new-account input,.new-account select{height:var(--control-height);padding:0 11px;border-radius:var(--radius-md);font-size:var(--control-font)}
+.edit-form textarea,.composer textarea{padding:10px 12px;border-radius:var(--radius-md);font-size:var(--control-font)}
+.edit-form label,.new-account label,.composer label{font-size:13px;font-weight:500;color:var(--foreground);gap:8px}
+/* Tab-like view switches use native pressed buttons, not incomplete ARIA tabs. */
+.tabs,.mock-page .tabs{display:flex;align-items:center;gap:3px;width:max-content;max-width:100%;padding:4px;border:0;border-radius:var(--radius);background:var(--muted-bg);overflow-x:auto}
+.register-head{padding:0 0 16px;border-bottom:1px solid var(--border)}
+.tab,.mock-page .tab{height:30px;min-height:30px;padding:0 10px;border:1px solid transparent;border-radius:var(--radius-sm);background:transparent;font-size:12px;font-weight:500;color:var(--muted-foreground);gap:6px}
+.tab:hover{color:var(--foreground)}
+.tab[aria-pressed=true]{background:var(--background);color:var(--foreground);border-color:var(--border);box-shadow:var(--control-shadow);font-weight:500}
+.tab[aria-pressed=true]::after{display:none}
+.tab-count,.tab[aria-pressed=true] .tab-count{height:18px;min-width:18px;padding:0 4px;background:transparent;color:inherit;font-size:11px;border-radius:4px}
+/* Badge variants and data-table treatment. */
+.state,.state-label,.status,.tag,.mock-tag{display:inline-flex;align-items:center;gap:5px;min-height:22px;padding:2px 7px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--background);color:var(--foreground);font-size:11px;font-weight:500;line-height:1.4;white-space:nowrap}
+.state,.state-label,.status{color:var(--warning-foreground);background:var(--warning-bg);border-color:color-mix(in srgb,var(--warning-foreground) 15%,transparent)}
+.state.paused{background:var(--muted-bg);color:var(--muted-foreground);border-color:var(--border)}
+.tag,.mock-tag{background:var(--secondary-bg);color:var(--secondary-foreground);border-color:transparent;text-decoration:none;margin-right:0;letter-spacing:0}
+.table-scroll{border:1px solid var(--border);border-radius:var(--radius-md);overflow-x:auto}
+table{background:var(--background)}thead{background:var(--muted-bg)}th,.data-table th{color:var(--muted-foreground);font-weight:500}
+tbody tr:hover{background:color-mix(in srgb,var(--muted-bg) 70%,var(--background))}
+tbody tr.selected,.data-table tr.chosen{background:var(--muted-bg);color:var(--foreground)}
+.selected .account-name,.selected .row-arrow,.data-table tr.chosen button{color:var(--foreground)}
+.selected .identity-meta,.selected .owner-cell,.selected .count-cell,.data-table tr.chosen small{color:var(--muted-foreground)}
+.selected .state,.data-table tr.chosen .status{color:var(--warning-foreground)}
+.selected .state.paused{color:var(--muted-foreground)}.selected :focus-visible{outline-color:var(--ring)}
+tbody tr.selected td{border-bottom-color:var(--border)}
+/* Accordion, navigation, toast, and inbox use the same focus/state vocabulary. */
+.detail-disclosure>summary{min-height:36px;border-radius:var(--radius-sm);font-size:13px}
+.detail-disclosure>summary:hover{color:var(--foreground);text-decoration:underline;text-underline-offset:4px}
+.detail-disclosure>summary .icon{color:var(--muted-foreground);transform:rotate(90deg)}
+.detail-disclosure[open]>summary .icon{transform:rotate(-90deg)}
+.settings-nav button{min-height:36px;border-radius:var(--radius-md);font-size:13px;font-weight:500}
+.settings-nav button:hover{background:var(--accent-bg);color:var(--foreground)}
+.settings-nav button[aria-pressed=true]{background:var(--muted-bg);color:var(--foreground)}
+.person[aria-pressed=true]{background:var(--muted-bg);color:var(--foreground)}.person[aria-pressed=true] small{color:var(--muted-foreground)}
+.person:hover{background:var(--accent-bg)}
+.theme-btn{height:32px;width:32px;border-radius:var(--radius-md)}
+.toast{border:1px solid var(--border);border-radius:var(--radius-md);padding:12px 16px;background:var(--background);color:var(--foreground);box-shadow:0 4px 16px rgb(0 0 0 / .12);font-size:13px}
+::selection{background:var(--foreground);color:var(--background)}
+@media(max-width:760px){:root{--control-height:40px}.page-head>.actions>.btn{height:var(--control-height)}.tabs,.mock-page .tabs{width:100%}.tab,.mock-page .tab{min-height:36px;padding-inline:8px;flex-shrink:0}.inspector-footer .btn-quiet{min-height:40px}.filter-select{width:120px}.state,.state-label,.status{font-size:10px;padding:2px 4px}.settings-nav button{min-height:40px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
+
+/* Intrinsic table width scrolls inside its container, never the page. */
+.split>*,.settings-layout>*,.conversation-layout>*,.week-grid>*,.vehicle-grid>*{min-width:0}
+.table-scroll{max-width:100%}
+@media(max-width:760px){.split,.settings-layout,.conversation-layout{grid-template-columns:minmax(0,1fr)}}

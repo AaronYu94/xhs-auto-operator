@@ -56,7 +56,8 @@ describe('a DM whose outcome is unknown', () => {
     const leadId = seedApproved(ctx, dealerId, null);
 
     const html = render(ctx, dealerId, leadId);
-    assert.match(html, /通过平台发送/);
+    assert.match(html, /确认发送/);
+    assert.match(html, /data-confirm="确认将这条已审核私信发送给客户/);
     assert.match(html, /用这个账号自己的登录状态发/, 'the capability note says where the message comes from');
     assert.doesNotMatch(html, /这条私信不会自动重发/);
   });

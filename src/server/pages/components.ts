@@ -1,6 +1,6 @@
 /** Page fragments shared by several console pages. */
 import type { ConversationMessage, ConversationSlots } from '../../core/types.ts';
-import { cny, esc, fmtTime, messageStatusPill } from '../render.ts';
+import { cny, esc, fmtTime, messageStatusPill, roviTag } from '../render.ts';
 import { xhsImageSrc } from '../api/media.ts';
 
 /**
@@ -26,7 +26,7 @@ export function threadHtml(messages: ConversationMessage[], tz: string): string 
   <button class="btn btn-primary btn-sm" data-action="call" data-url="/api/messages/${esc(m.id)}/mark-sent" data-confirm="确认已在小红书发出？再点一次" data-success="已登记人工发送">我已在小红书发送</button></div></div>`
           : '';
       const facts = m.fact_refs?.length ? `<div class="tiny muted">引用事实：${m.fact_refs.map((f) => esc(f.claim)).join('、')}</div>` : '';
-      return `<div class="msg ${inbound ? 'msg-in' : 'msg-out'}">${m.status === 'draft' ? '<b class="small">AI 回复草稿（未发送）</b>' : esc(m.content)}${draft}${facts}<div class="msg-meta">${inbound ? '客户' : '我方'} · ${messageStatusPill(m.status)} · ${esc(fmtTime(m.created_at, tz))}${m.intents?.length ? ` · ${esc(m.intents.join('/'))}` : ''}${m.sent_by ? ` · ${esc(m.sent_by)}` : ''}</div></div>`;
+      return `<div class="msg ${inbound ? 'msg-in' : 'msg-out'}">${m.status === 'draft' ? roviTag('Rovi 起草 · 未发送') : esc(m.content)}${draft}${facts}<div class="msg-meta">${inbound ? '客户' : '我方'} · ${messageStatusPill(m.status)} · ${esc(fmtTime(m.created_at, tz))}${m.intents?.length ? ` · ${esc(m.intents.join('/'))}` : ''}${m.sent_by ? ` · ${esc(m.sent_by)}` : ''}</div></div>`;
     })
     .join('')}</div>`;
 }

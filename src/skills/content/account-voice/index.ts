@@ -1,3 +1,4 @@
+import { hasAccountDuty, requireAccountDuty } from '../../../operator/account-duties.ts';
 /**
  * 账号语言学习 / Account Voice — each account keeps writing the way it already writes.
  *
@@ -266,6 +267,7 @@ export async function learnAccountVoice(
   opts: { limit?: number; use_llm?: boolean } = {},
 ): Promise<VoiceLearnResult> {
   const account = requireAccount(ctx, accountId);
+  requireAccountDuty(ctx, accountId, 'content');
   if (account.removed_at) throw new PolicyError('account_removed', '该账号已从车队移除', { account_id: accountId });
   const base: VoiceLearnResult = {
     account_id: account.id,
@@ -359,7 +361,7 @@ export async function refreshDealerVoices(ctx: AppContext, dealerId: string, act
   const accounts = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId, removed_at: null }, { orderBy: 'created_at ASC, id ASC' });
   const out: VoiceLearnResult[] = [];
   for (const account of accounts) {
-    if (account.status === 'disabled') continue;
+    if (account.status === 'disabled' || !hasAccountDuty(ctx, account.id, 'content')) continue;
     if (!opts.force && !needsVoiceRefresh(ctx, account.id)) continue;
     out.push(await learnAccountVoice(ctx, account.id, actor));
   }

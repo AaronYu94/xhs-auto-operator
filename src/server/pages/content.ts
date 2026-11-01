@@ -5,22 +5,9 @@ import { getContentAttribution } from '../../skills/operations/analytics/index.t
 import type { Reply, RequestContext } from '../http.ts';
 import { queryString } from '../http.ts';
 import { hint } from '../hint.ts';
-import {
-  ACCOUNT_TYPE,
-  POST_STATUS,
-  cny,
-  dataBody,
-  emptyState,
-  esc,
-  fmtTime,
-  href,
-  pill,
-  postStatusPill,
-  sectionHead,
-  sourceLink,
-  unfinishedBlock,
-  unfinishedButton,
-} from '../render.ts';
+import { scrubInternals } from '../humanize.ts';
+import { effectivePublishPolicy } from '../../skills/operations/account-brain/index.ts';
+import { ACCOUNT_TYPE, POST_STATUS, cny, dataBody, emptyState, esc, fmtTime, href, pill, postStatusPill, sectionHead, sourceLink, unfinishedBlock, rovi } from '../render.ts';
 import { resultBox } from './components.ts';
 import { dealerTz, latestCapability, noDealerBody, renderPage, resolveDealer, type PageEnv } from './shell.ts';
 
@@ -38,9 +25,9 @@ const PILLAR: Record<string, string> = {
 };
 
 const ENGAGEMENT_STATUS: Record<EngagementReply['status'], [string, 'green' | 'amber' | 'red' | 'neutral']> = {
-  DRAFT: ['还没发', 'neutral'],
+  DRAFT: ['未发送', 'neutral'],
   BLOCKED: ['已拦下', 'red'],
-  READY_FOR_REVIEW: ['等你看一眼', 'amber'],
+  READY_FOR_REVIEW: ['待审核', 'amber'],
   APPROVED: ['你已通过·等发出', 'amber'],
   SENT: ['已发出', 'green'],
   SENT_MANUALLY: ['已人工发出', 'green'],
@@ -58,8 +45,9 @@ const PUBLISH_HELP = [
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
 const WEEKDAY = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
+/** Workflow runs are AI work: they are handed to Rovi (`data-rovi`), which keeps the primary one on the page with its face. */
 function runButton(workflow: string, dealerId: string, label: string, primary = false): string {
-  return `<button class="btn ${primary ? 'btn-ink' : 'btn-ghost'} btn-sm" data-action="call" data-url="/api/workflows/${esc(workflow)}/run" data-body="${dataBody({ dealer_id: dealerId })}" data-success="任务已启动，可在系统页查看进度">${esc(label)}</button>`;
+  return `<button class="btn ${primary ? 'btn-ink' : 'btn-ghost'} btn-sm" data-rovi="${primary ? 'button' : 'menu'}" data-action="call" data-url="/api/workflows/${esc(workflow)}/run" data-body="${dataBody({ dealer_id: dealerId })}" data-success="任务已启动，可在系统页查看进度">${esc(label)}</button>`;
 }
 
 function apiButton(url: string, dealerId: string, label: string, success: string, primary = false): string {
@@ -81,7 +69,7 @@ function noteCard(p: Post, accountName: string, dealerId: string, extra = ''): s
   // a rendering bug, and a note with no cover line has none yet — say that instead of repeating the title.
   const cover = (p.cover_text ?? '').trim();
   return `<a class="note" href="${esc(href(`/content/posts/${p.id}`, { dealer: dealerId }))}">
-  <span class="note-cover${cover ? '' : ' is-blank'}">${cover ? `<span class="note-cover-text">${esc(cover.slice(0, 28))}</span>` : '<span class="note-cover-note">还没有封面</span>'}</span>
+  <span class="note-cover${cover ? '' : ' is-blank'}">${cover ? `<span class="note-cover-text">${esc(cover.slice(0, 28))}</span>` : '<span class="note-cover-note">未添加封面</span>'}</span>
   <span class="note-body">
     <span class="note-title">${esc(p.title || p.topic.split(':').at(-1) || '待生成正文')}</span>
     <span class="note-meta">${postStatusPill(p.status)}<span class="note-meta-text">${esc(PILLAR[p.pillar] ?? p.pillar)} · ${esc(p.slot_date.slice(5))}</span></span>
@@ -114,7 +102,7 @@ function weekBoard(posts: Post[], accounts: { id: string; nickname: string; acco
 }
 
 function reviewResult(p: Post): string {
-  if (!p.review) return '<span class="note-meta-text">还没核查过</span>';
+  if (!p.review) return '<span class="note-meta-text">尚未核查</span>';
   const ok = (label: string, passed: boolean) => `<span class="note-check${passed ? '' : ' is-bad'}">${passed ? '✓' : '✕'} ${esc(label)}</span>`;
   return `<span class="note-checks">${ok('事实核查', p.review.fact_check.passed)}${ok('合规', p.review.compliance.passed)}</span>`;
 }
@@ -146,7 +134,7 @@ export function contentPage(env: PageEnv, rc: RequestContext): Reply {
     accounts.length === 0
       ? `<div class="banner banner-amber"><b>还没有账号</b>：笔记是按账号排期的。先在「账号」页添加并登录一个小红书账号。</div>`
       : vehicles === 0
-        ? `<div class="banner banner-amber"><b>还没有车型资料</b>：AI 不会编价格和现车，现在只能写不涉及这些的内容。${hint('AI 说的价格、指导价、现车台数和优惠，只能来自你在「车型」里填的那些。一条都没填，它就一个数字都不敢写。')}<a class="link" href="${esc(href('/setup', { dealer: dealer.id }))}#vehicles">去添加车型</a></div>`
+        ? `<div class="banner banner-amber"><b>还没有车型资料</b>：Rovi 不会编价格和现车，现在只能写不涉及这些的内容。${hint('Rovi 说的价格、指导价、现车台数和优惠，只能来自你在「车型」里填的那些。未提供的数据不会用于生成内容。')}<a class="link" href="${esc(href('/setup', { dealer: dealer.id }))}#vehicles">去添加车型</a></div>`
         : '';
 
   // One action, and never the tab the operator is already looking at.
@@ -154,10 +142,10 @@ export function contentPage(env: PageEnv, rc: RequestContext): Reply {
     accounts.length === 0
       ? `<a class="btn btn-ink btn-sm" href="${esc(href('/accounts', { dealer: dealer.id }))}">去账号页</a>`
       : counts.todo > 0 && view !== 'todo'
-        ? `<a class="btn btn-ink btn-sm" href="${esc(href('/content', { dealer: dealer.id, view: 'todo' }))}">处理 ${counts.todo} 篇等你的笔记</a>`
+        ? `<a class="btn btn-ink btn-sm" href="${esc(href('/content', { dealer: dealer.id, view: 'todo' }))}">处理 ${counts.todo} 篇待处理笔记</a>`
         : planned > 0
           ? runButton('content_publishing', dealer.id, `撰写并核查 ${planned} 篇选题`, true)
-          : runButton('account_planning', dealer.id, '让 AI 排下周选题', true);
+          : runButton('account_planning', dealer.id, '让 Rovi 排下周选题', true);
   const more = `<details class="filters-more"><summary>更多操作</summary><div class="filters-more-row">
   ${runButton('account_planning', dealer.id, '排下周选题')}
   ${runButton('content_publishing', dealer.id, '撰写并核查到期选题')}
@@ -167,7 +155,7 @@ export function contentPage(env: PageEnv, rc: RequestContext): Reply {
 
   const tab = (key: View, label: string, n: number) =>
     `<a class="im-tab${view === key ? ' is-on' : ''}" href="${esc(href('/content', { dealer: dealer.id, view: key, week: key === 'week' && weekParam ? weekParam : undefined }))}">${esc(label)}${n > 0 ? `<span class="tab-n">${esc(n)}</span>` : ''}</a>`;
-  const tabs = `<div class="view-tabs">${tab('week', '本周要发什么', counts.week)}${tab('todo', '等你处理', counts.todo)}${tab('published', '发出去之后', counts.published)}${tab('replies', '评论回复', counts.replies)}</div>`;
+  const tabs = `<div class="view-tabs">${tab('week', '本周计划', counts.week)}${tab('todo', '待处理', counts.todo)}${tab('published', '已发布', counts.published)}${tab('replies', '评论回复', counts.replies)}</div>`;
 
   let main = '';
   if (view === 'week') {
@@ -177,10 +165,10 @@ export function contentPage(env: PageEnv, rc: RequestContext): Reply {
       right: nav,
     })}
 ${accounts.length ? weekBoard(weekPosts, accounts, days, today, dealer.id) : emptyState('还没有账号，先在「账号」页添加。')}
-${accounts.length && counts.week === 0 ? `<p class="st-help" style="margin-top:12px">这一周还没有排选题。点上面的「让 AI 排下周选题」，它会按每个账号的人设和主推车型排出一周不重复的选题。</p>` : ''}`;
+${accounts.length && counts.week === 0 ? `<p class="st-help" style="margin-top:12px">这一周还没有排选题。点上面的「让 Rovi 排下周选题」，它会按每个账号的人设和主推车型排出一周不重复的选题。</p>` : ''}`;
   } else if (view === 'todo') {
-    main = `${sectionHead('等你处理', {
-      live: true,
+    main = `${sectionHead('待处理', {
+      live: false,
       help: [
         '「事实核查」查这篇里的价格、现车、优惠是不是都能在你填的车型和门店资料里找到。',
         '「合规」查有没有平台不让说的话，比如绝对化用语、承诺收益这类。',
@@ -195,15 +183,15 @@ ${
                 p,
                 accountName.get(p.account_id) ?? '',
                 dealer.id,
-                `<span class="note-foot">${reviewResult(p)}<span class="btn btn-ghost btn-sm">${p.status === 'IN_REVIEW' ? '去看一眼' : p.status === 'READY_TO_PUBLISH' ? '去发布' : '去处理'}</span></span>`,
+                `<span class="note-foot">${reviewResult(p)}<span class="btn btn-ghost btn-sm">${p.status === 'IN_REVIEW' ? '查看并审核' : p.status === 'READY_TO_PUBLISH' ? '去发布' : '去处理'}</span></span>`,
               ),
             )
             .join('')}</div>`
-        : emptyState('没有等你处理的笔记。AI 写完并通过事实与合规核查后，笔记会排在这里等你点头。')
+        : emptyState('暂无待处理笔记。完成生成与核查后，待审核内容会显示在这里。')
     }`;
   } else if (view === 'published') {
     const rows = [...attribution].sort((a, b) => b.won - a.won || b.appointments - a.appointments || b.qualified_leads - a.qualified_leads);
-    main = `${sectionHead('发出去之后', {
+    main = `${sectionHead('已发布', {
       note: '近 90 天，按成交排前面',
       help: ['排序看的是成交、到店预约和有效客户，不是点赞收藏。', '哪篇真的带来了人，就排在最前面。'],
     })}
@@ -235,7 +223,7 @@ ${
     editable
       ? `<div class="row">
     <button class="btn btn-ghost btn-sm" data-action="copy" data-target="#er-text-${esc(r.id)}">复制</button>
-    ${r.status === 'READY_FOR_REVIEW' ? `<button class="btn btn-ink btn-sm" data-action="call" data-url="/api/engagement-replies/${esc(r.id)}/approve" data-form="#er-${esc(r.id)}" data-success="已通过">这样可以，通过</button>` : ''}
+    ${r.status === 'READY_FOR_REVIEW' ? `<button class="btn btn-ink btn-sm" data-action="call" data-url="/api/engagement-replies/${esc(r.id)}/approve" data-form="#er-${esc(r.id)}" data-success="审核已处理，请查看最新状态">通过并安排发布</button>` : ''}
     ${r.status === 'APPROVED' && replyCap?.status === 'AVAILABLE' ? `<button class="btn btn-primary btn-sm" data-action="call" data-url="/api/engagement-replies/${esc(r.id)}/send" data-success="已提交，以平台确认为准">通过平台回复</button>` : ''}
     <button class="btn btn-primary btn-sm" data-action="call" data-url="/api/engagement-replies/${esc(r.id)}/mark-sent" data-confirm="确认已在小红书回复？再点一次" data-success="已登记">我已在小红书回复</button>
     <span class="spacer"></span>
@@ -247,14 +235,14 @@ ${
     });
     main = `${sectionHead('评论回复', {
       note: '只回自己笔记下的评论',
-      help: ['我们不去陌生人的笔记下面刷评论，只回自家笔记下客户问的问题。', 'AI 先写好，你改一改点通过；能自动发的就自动发，不能的你复制去小红书发完回来点一下。'],
-      right: `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/engagement-replies/draft" data-body="${dataBody({ dealer_id: dealer.id })}" data-success="已起草回复">起草评论回复</button>`,
+      help: ['我们不去陌生人的笔记下面刷评论，只回自家笔记下客户问的问题。', 'Rovi 先写好，你改一改点通过；能自动发的就自动发，不能的你复制去小红书发完回来点一下。'],
+      right: `<button class="btn btn-ghost btn-sm" data-rovi="menu" data-action="call" data-url="/api/engagement-replies/draft" data-body="${dataBody({ dealer_id: dealer.id })}" data-success="已起草回复">起草评论回复</button>`,
     })}
-${cards.length ? `<div class="reply-list">${cards.join('')}</div>` : emptyState('没有待回复的评论。采集到自家笔记下的新评论后，AI 会先起草回复，你审核后发出。')}`;
+${cards.length ? `<div class="reply-list">${cards.join('')}</div>` : emptyState('没有待回复的评论。采集到自家笔记下的新评论后，Rovi 会先起草回复，你审核后发出。')}`;
   }
 
   // One toolbar: what you are looking at on the left, what you can do on the right.
-  const body = `<div class="toolbar">${tabs}<span class="spacer"></span>${more}${primary}</div>
+  const body = `<div class="toolbar">${tabs}<span class="spacer"></span><a class="btn btn-ink" href="${esc(href('/content/create', {dealer:dealer.id}))}">创作图文 / 生图</a>${more}${primary}</div>
 ${banner}
 ${main}`;
   return renderPage(env, rc, {
@@ -264,9 +252,9 @@ ${main}`;
     dealers,
     h1: '内容',
     help: [
-      '这里管的是每个号发什么：AI 先排选题、写正文，再自己核对里面说的价格和参数对不对，然后等你点头，通过了才发出去。',
-      '发出去之后还会回来看数据，哪篇带来了客户、哪篇带来了成交，都记在这一页。',
-      '你要做的只有一件事：看一眼写得对不对，点「这样可以」或者「退回重写」。',
+      '管理账号的内容计划、草稿审核和发布记录。',
+      '已发布还会回来看数据，哪篇带来了客户、哪篇带来了成交，都记在这一页。',
+      '核对正文和素材后，选择「审核通过」或「退回重写」。',
     ],
     subtitle: dealer.name,
     body,
@@ -285,56 +273,79 @@ export function postDetailPage(env: PageEnv, rc: RequestContext): Reply {
   const canGenerate = ['PLANNED', 'CHANGES_REQUIRED', 'DRAFTED'].includes(post.status);
   const canReview = ['DRAFTED', 'CHANGES_REQUIRED'].includes(post.status);
   const canApprove = post.status === 'IN_REVIEW';
-  const canPublishManually = ['APPROVED', 'SCHEDULED', 'READY_TO_PUBLISH'].includes(post.status) || (post.status === 'PUBLISHED' && !post.platform_note_id);
+  const canPublishManually = ['APPROVED', 'SCHEDULED', 'READY_TO_PUBLISH', 'FAILED'].includes(post.status) || (post.status === 'PUBLISHED' && !post.platform_note_id);
+  const publishPolicy = effectivePublishPolicy(ctx, post.account_id).policy;
+  const lastPublishEvent = ['FAILED', 'READY_TO_PUBLISH'].includes(post.status)
+    ? ctx.db.table('audit_events').findMany({ entity_type: 'post', entity_id: post.id }, { orderBy: 'created_at DESC', limit: 30 }).find(e => ['post.publish_failed', 'post.ready_to_publish'].includes(e.action))
+    : undefined;
+  const verification = ctx.db.get<{state:string;detail:string}>('SELECT state,detail FROM system_maintenance WHERE key=?', 'publish:' + post.id);
+  const verifying = Boolean(lastPublishEvent?.details.outcome_unknown) && verification?.state !== 'human';
+  const publishReason = verification?.detail || (typeof lastPublishEvent?.details.reason === 'string' ? scrubInternals(lastPublishEvent.details.reason) : null);
+  const accountLink = `<a href="${esc(href('/accounts', { dealer: post.dealer_id }))}#account-${esc(post.account_id)}">查看发布账号</a>`;
+  const mediaReady = Boolean(post.video || images.length);
+  const plannedAt = post.scheduled_for ? new Date(post.scheduled_for).getTime() : null;
+  const planExpired = plannedAt !== null ? plannedAt < ctx.clock.now().getTime() : post.slot_date < localDateKey(ctx.clock.now(), tz);
+  const readiness = `<p class="small">自动调度：${env.runtime.config.scheduler?.enabled === true ? '已开启，执行时仍会核验' : env.runtime.config.scheduler?.enabled === false ? '已暂停，不会自动执行排期' : '状态未获取'}。素材：${mediaReady ? post.video ? '已配置视频，发布前会校验可读性' : `${images.length} 张图片，发布前会校验可读性` : '缺少图片或视频，当前不能直接发布'}。${planExpired ? '原计划时间已过；通过审核不表示按旧日期发布，请查看审核后的实际排期。' : post.scheduled_for ? `计划时间：${esc(fmtTime(post.scheduled_for, tz))}。` : '尚无具体发布时间。'}</p>`;
+  const nextStep = canApprove
+    ? '通过后进入发布安排。到期执行发布时仍会核验账号、素材和发布规则；这不是仅保存审核意见。'
+    : canReview ? (publishPolicy === 'AUTO' ? '此账号允许自动发布：核查通过且无需人工复核时，将进入发布安排。' : '核查后进入人工审核；核查未通过的内容需修改。')
+    : post.status === 'SCHEDULED' ? `已进入发布安排${post.scheduled_for ? `，计划时间 ${fmtTime(post.scheduled_for, tz)}` : ''}。是否执行取决于调度、账号状态和发布规则。`
+    : ['FAILED', 'READY_TO_PUBLISH'].includes(post.status) ? '系统会自动核实不确定的发布结果；需要补充素材或人工确认时会在此说明。'
+    : canGenerate ? '先生成正文，再核对素材、事实依据和发布账号。' : null;
   const reviewHtml = review
     ? `<ul class="guards">
   <li><span class="${review.fact_check.passed ? 'g-ok' : 'g-block'}">${review.fact_check.passed ? '✓' : '✕'}</span><span><b>事实核查</b> ${esc(review.fact_check.issues.join('；') || '所有价格/库存/优惠均来自门店数据')}</span></li>
-  <li><span class="${review.duplicate_check.passed ? 'g-ok' : 'g-block'}">${review.duplicate_check.passed ? '✓' : '✕'}</span><span><b>撞车检查</b> 和已发过的笔记最像的一篇，像 ${esc(Math.round(review.duplicate_check.max_similarity * 100))}%</span></li>
+  <li><span class="${review.duplicate_check.passed ? 'g-ok' : 'g-block'}">${review.duplicate_check.passed ? '✓' : '✕'}</span><span><b>重复内容检查</b> 与历史笔记的最高相似度：${esc(Math.round(review.duplicate_check.max_similarity * 100))}%</span></li>
   <li><span class="${review.compliance.passed ? 'g-ok' : 'g-block'}">${review.compliance.passed ? '✓' : '✕'}</span><span><b>合规</b> ${esc(review.compliance.issues.join('；') || '无问题')}</span></li>
 </ul><p class="tiny muted">核查于 ${esc(fmtTime(review.reviewed_at, tz))}</p>`
-    : '<p class="muted small">还没核查过</p>';
-  const body = `<div class="detail-grid">
-  <div class="panel stack">
-    <div class="row">${postStatusPill(post.status)} ${pill(PILLAR[post.pillar] ?? post.pillar, 'neutral')} ${post.model ? pill(post.model, 'violet') : ''}<span class="spacer"></span><span class="small muted">${esc(account?.nickname ?? '')} · ${esc(post.slot_date)}</span></div>
-    ${post.title ? `<h2 class="section-title">${esc(post.title)}</h2>` : '<p class="muted">还没写正文</p>'}
-    ${post.cover_text ? `<div class="small"><b>封面文字：</b>${esc(post.cover_text)}</div>` : ''}
-    ${post.body ? `<div class="quote"><p>${esc(post.body)}</p></div>` : ''}
-    ${post.tags.length ? `<div class="chips">${post.tags.map((t) => `<span class="chip-neutral">#${esc(t)}</span>`).join('')}</div>` : ''}
+    : '<p class="muted small">尚未核查</p>';
+  const body = `<nav class="row"><a class="btn btn-ghost btn-sm" href="${esc(href('/content', { dealer: post.dealer_id, view: 'todo' }))}">返回内容列表</a></nav><div class="detail-grid content-review">
+  <div class="post-preview panel"><h2 class="panel-title">发布预览 <span class="tiny muted">以小红书最终展示为准</span></h2><div data-post-cover="${esc(post.id)}"></div><p class="small muted">${esc(account?.nickname ?? '')}</p><h2>${esc(post.title || '标题待生成')}</h2><div class="post-preview-body">${esc(post.body || '正文待生成')}</div><p class="small muted">${post.tags.map(t => '#' + esc(t)).join(' ')}</p></div>
+  <div class="review-controls"><div class="panel stack">
+    <h2 class="panel-title">审核与操作</h2><div class="row">${postStatusPill(post.status)} ${pill(PILLAR[post.pillar] ?? post.pillar, 'neutral')} ${post.model ? pill(post.model, 'violet') : ''}<span class="spacer"></span><span class="small muted">${esc(account?.nickname ?? '')} · ${esc(post.slot_date)}</span></div>
+    ${readiness}${nextStep ? `<p class="small">${esc(nextStep)}</p>` : ''}${publishReason ? `<p class="notice" role="status">上次发布反馈：${esc(publishReason)}</p>` : ''}<div class="small">${accountLink}</div>
     ${post.fact_refs.length ? `<div class="small muted">引用门店事实：${post.fact_refs.map((f) => esc(f.claim)).join('、')}</div>` : ''}
     <div class="row">
-      ${canGenerate ? `<button class="btn btn-ink btn-sm" data-action="call" data-url="/api/posts/${esc(post.id)}/generate" data-success="已写好">让 AI 写正文</button>` : ''}
-      ${canReview ? `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/posts/${esc(post.id)}/review" data-success="核查完成">做事实与合规核查</button>` : ''}
-      ${canApprove ? `<button class="btn btn-primary btn-sm" data-action="call" data-url="/api/posts/${esc(post.id)}/approve" data-success="已通过">这样可以，通过</button>` : ''}
+      ${canGenerate ? `<button class="btn btn-ink btn-sm" data-rovi="button" data-action="call" data-url="/api/posts/${esc(post.id)}/generate" data-pending="正在生成文案和配图…" data-success="文案和配图已生成">生成图文</button>` : ''}
+      ${canReview ? `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/posts/${esc(post.id)}/review" data-pending="正在核查内容…" data-success="核查完成，请查看最新状态">核查事实与合规</button>` : ''}
+      ${canApprove ? `<button class="btn btn-primary btn-sm" data-action="call" data-url="/api/posts/${esc(post.id)}/approve" data-success="审核已处理，请查看最新状态">通过并安排发布</button>` : ''}
     </div>
-    ${canApprove || canReview ? `<div class="inline-form" id="reject-form"><input type="text" name="reason" placeholder="哪里要改"><button class="btn btn-danger btn-sm" data-action="call" data-url="/api/posts/${esc(post.id)}/reject" data-form="#reject-form" data-success="已退回">退回重写</button></div>` : ''}
+    ${canApprove || canReview ? `<div class="inline-form" id="reject-form"><input type="text" name="reason" placeholder="填写需修改的内容" required><button class="btn btn-danger btn-sm" data-action="call" data-url="/api/posts/${esc(post.id)}/reject" data-form="#reject-form" data-success="已退回">退回修改</button></div>` : ''}
   </div>
   <div class="stack">
     <div class="panel"><h2 class="panel-title">核查结果${hint([
       '「事实核查」看价格、现车、优惠是不是都来自你填的车型和门店资料。',
-      '「撞车检查」看这篇和自己以前发过的是不是太像。',
+      '重复内容检查用于比较当前内容与历史笔记的相似度。',
       '「合规」看有没有平台不让说的话。',
     ])}</h2>${reviewHtml}</div>
-    <div class="panel stack"><h2 class="panel-title">发布${hint(PUBLISH_HELP)}</h2>
-      <div class="row">${unfinishedButton('post_images', '上传 / 生成配图')}</div>
-      <form class="stack" data-api="/api/posts/${esc(post.id)}/images" data-success="图片已保存"><label>图片${hint('每行放一张：网页图片链接，或这台电脑上的图片文件位置。最多 18 张，第一张是封面。')}<textarea name="images" data-type="lines">${esc(images.join('\n'))}</textarea></label><button class="btn btn-ghost btn-sm" type="submit">保存图片</button></form>
-      <form class="stack" data-api="/api/posts/${esc(post.id)}/video" data-success="视频已保存"><label>视频${hint('想发视频笔记就在这里填一个视频文件在这台电脑上的位置。填了就按视频笔记发，不再带图片。')}<input type="text" name="video" placeholder="视频文件位置，例如 /Users/you/videos/提车日.mp4" value="${esc(post.video ?? '')}"></label><button class="btn btn-ghost btn-sm" type="submit">保存视频</button></form>
-      ${canPublishManually ? `<form class="stack" data-api="/api/posts/${esc(post.id)}/mark-published" data-success="已登记发布"><label>已发出去的笔记链接${hint('在小红书上打开这篇笔记，点分享复制链接，粘到这里。有了链接才能算出它带来了多少客户。')}<input type="url" name="url" placeholder="https://www.xiaohongshu.com/explore/…" required></label><button class="btn btn-primary btn-sm" type="submit">登记为已发布</button></form>` : ''}
+    <div class="panel stack"><h2 class="panel-title">素材与发布记录${hint(PUBLISH_HELP)}</h2>
+      ${!images.length && !post.video && ['DRAFTED','CHANGES_REQUIRED','IN_REVIEW'].includes(post.status) ? `<button class="btn btn-ink btn-sm" data-rovi="button" data-action="call" data-url="/api/posts/${esc(post.id)}/generate-images" data-pending="正在匹配车型素材和生成配图…" data-success="图片已生成，请重新核查图文">补齐这篇配图</button>` : ''}<p class="tiny muted">车型介绍匹配对应年款与角度的素材；出行场景以车型参考图生图。AI 图片会单独标注，图文仍需一起审核。</p><div class="post-media" data-post-media="${esc(post.id)}">
+      <p class="small muted">第一张为封面，可调整顺序。${post.video ? '当前已选择视频，发布时使用视频而不带图片。' : '图文笔记至少需要一张图片。'}</p>
+      ${!['PUBLISHED', 'REJECTED'].includes(post.status) ? '<label class="btn btn-ghost">上传图片<input data-image-upload type="file" accept="image/png,image/jpeg,image/webp" multiple></label><p class="tiny muted">PNG、JPEG、WebP；单张最多 2 MB，最多 18 张。上传即保存，排序与移除需点保存。文件保存在服务所在电脑；异机发布请使用图片链接。</p>' : ''}
+      <div data-visual-progress hidden role="status" aria-live="polite"><progress aria-label="配图进度"></progress><p data-visual-phase class="small"></p></div><div data-media-feedback role="status" aria-live="polite"></div><div class="post-media-grid" data-media-grid></div>
+      <form class="stack" data-api="/api/posts/${esc(post.id)}/images" data-success="图片顺序已保存">
+        <details><summary>图片链接或文件位置</summary><label>每行一张图片<textarea name="images" data-type="lines" data-media-values>${esc(images.join('\n'))}</textarea></label></details>
+        ${!['PUBLISHED', 'REJECTED'].includes(post.status) ? '<button class="btn btn-ghost btn-sm" type="submit">保存图片顺序与移除</button>' : ''}
+      </form></div>
+      <details><summary>视频素材与高级设置</summary>
+      <form class="stack" data-api="/api/posts/${esc(post.id)}/video" data-success="视频已保存"><label>视频${hint('想发视频笔记就在这里填一个视频文件在这台电脑上的位置。填了就按视频笔记发，不再带图片。')}<input type="text" name="video" placeholder="视频文件位置，例如 /Users/you/videos/提车日.mp4" value="${esc(post.video ?? '')}"></label><button class="btn btn-ghost btn-sm" type="submit">保存视频</button></form></details>
+      ${canPublishManually ? `<form class="stack" data-api="/api/posts/${esc(post.id)}/mark-published" data-success="已登记发布"><label>已发布笔记链接${hint('在小红书上打开这篇笔记，点分享复制链接，粘到这里。有了链接才能算出它带来了多少客户。')}<input type="url" name="url" placeholder="https://www.xiaohongshu.com/explore/…" required></label><button class="btn btn-primary btn-sm" type="submit">确认已发布并登记链接</button></form>` : ''}
       ${post.platform_note_id ? `<div class="small">已在小红书发出 · ${esc(fmtTime(post.published_at, tz))}</div>` : ''}
-      ${post.status === 'READY_TO_PUBLISH' || post.status === 'FAILED' ? `<div class="row"><span class="small muted">补好图片、确认上次没发成功之后，可以再让系统发一次。${hint('上一次的结果不确定时，先去小红书账号里看看这篇是不是已经发出去了，别发重了。')}</span><button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/posts/${esc(post.id)}/requeue" data-confirm="确认小红书上还没有这篇，再发一次？" data-success="已排队">再发一次</button></div>` : ''}
+      ${!verifying && (post.status === 'READY_TO_PUBLISH' || post.status === 'FAILED') ? `<div class="row"><span class="small muted">补好图片、确认上次没发成功之后，可以再让系统发一次。${hint('系统正在核实的内容不会自动重发。只有确认未发布时才可重新安排。')}</span><button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/posts/${esc(post.id)}/requeue" data-confirm="确认小红书上还没有这篇，再发一次？" data-success="已排队">重新排队发布</button></div>` : ''}
     </div>
-    ${post.status === 'PUBLISHED' ? `<div class="panel"><h2 class="panel-title">这篇的数据${hint('能自动读到的会自动更新；小红书不给浏览量时，以你在这里手填的为准。')}</h2><form class="form-grid" data-api="/api/posts/${esc(post.id)}/metrics" data-success="已记录">
+    ${post.status === 'PUBLISHED' ? `<div class="panel"><h2 class="panel-title">发布效果${hint('能自动读到的会自动更新；小红书不给浏览量时，以你在这里手填的为准。')}</h2><form class="form-grid" data-api="/api/posts/${esc(post.id)}/metrics" data-success="已记录">
       ${(['views', 'likes', 'collects', 'comments', 'shares'] as const).map((k) => `<label>${esc({ views: '浏览', likes: '点赞', collects: '收藏', comments: '评论', shares: '分享' }[k])}<input type="number" min="0" name="${k}" value="${esc(post.metrics[k])}"></label>`).join('')}
       <button class="btn btn-ghost btn-sm" type="submit">手动记录</button></form>${resultBox}<p class="tiny muted">${post.metrics_updated_at ? `最近更新 ${esc(fmtTime(post.metrics_updated_at, tz))}` : '还没有数据'}</p></div>` : ''}
-  </div>
+  </div></div>
 </div>`;
   return renderPage(env, rc, {
     title: '内容详情',
     active: 'content',
     dealer,
     dealers,
-    h1: `${esc(POST_STATUS[post.status][0])}<span class="h1-meta">${esc(account?.nickname ?? '')}</span>`,
+    h1: esc(post.title || '笔记详情'),
     // `topic` is stored as `<model>:<pillar>:<题目>` — the store only ever sees the 题目 and the Chinese pillar name.
-    subtitle: [...new Set([PILLAR[post.pillar] ?? '', post.topic.split(':').at(-1) ?? '', post.angle].map((s) => s.trim()).filter(Boolean))].join(' · '),
+    subtitle: `${account?.nickname ?? ''} · ${POST_STATUS[post.status][0]}`,
     body,
   });
 }

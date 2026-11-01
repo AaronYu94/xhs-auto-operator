@@ -20,6 +20,7 @@ export type DealerSignalResult = DealerSignalEvaluation;
 
 /** All dealers of the given dealer's group, the given dealer first. */
 export function groupDealerIds(ctx: AppContext, dealerId: string): string[] {
+  if (ctx.workerScope) { ctx.workerScope.assert('discovery'); return [ctx.workerScope.dealerId]; }
   return listGroupDealerIds(ctx, dealerId);
 }
 

@@ -1,3 +1,6 @@
+import { visualProgress } from './visuals.ts';
+import { composePostImages } from './images.ts';
+import { requireAccountDuty } from '../../../operator/account-duties.ts';
 /**
  * post-generation (spec §15, ARCHITECTURE §8 C4): PLANNED | CHANGES_REQUIRED | DRAFTED post → DRAFTED.
  *
@@ -134,6 +137,7 @@ function parseCandidate(data: unknown): { title: string; body: string; tags: str
 /** Generate the draft for a planned post (async only because of the optional LLM call; persistence is one tx). */
 export async function generatePost(ctx: AppContext, postId: string): Promise<Post> {
   const post = ctx.db.table('posts').require(postId);
+  requireAccountDuty(ctx, post.account_id, 'content');
   if (!GENERATABLE_STATUSES.includes(post.status)) {
     throw new PolicyError('invalid_post_status', `只能为 PLANNED / CHANGES_REQUIRED / DRAFTED 状态的内容生成草稿，当前为 ${post.status}`, {
       post_id: postId,
@@ -177,10 +181,14 @@ export async function generatePost(ctx: AppContext, postId: string): Promise<Pos
     }
   }
 
+  const images = await composePostImages(ctx, { ...post, ...final });
   const evidence: Evidence[] = final.fact_refs.map((r) => ({ code: 'dealer_fact', label: r.claim, source_ref: `${r.kind}:${r.id}` }));
   return ctx.db.tx(() => {
+    const current = ctx.db.table('posts').require(postId);
+    if (current.status !== post.status || current.updated_at !== post.updated_at || JSON.stringify(current.images) !== JSON.stringify(post.images)) throw new PolicyError('post_changed', '内容已发生变化，未覆盖已有修改');
     const updated = ctx.db.table('posts').update(postId, {
       title: final.title,
+      images,
       body: final.body,
       tags: final.tags,
       cover_text: final.cover_text,
@@ -189,6 +197,9 @@ export async function generatePost(ctx: AppContext, postId: string): Promise<Pos
       review: null,
       engine,
     });
+    const visualJob=ctx.db.get<{manifest:string}>('SELECT manifest FROM post_visual_jobs WHERE post_id=?',postId);
+    if(visualJob) visualProgress(ctx,postId,'succeeded','图文已保存，等待审核','',JSON.parse(visualJob.manifest));
+    if (JSON.stringify(images) !== JSON.stringify(post.images ?? [])) ctx.audit.event({actor: `agent:${POST_GENERATION_AGENT}`, action: 'post.images_generated', entity_type: 'post', entity_id: postId, details: { images, count: images.length, method: visualJob ? 'vehicle_reference_composition' : 'verified_copy_cards_and_stored_vehicle_photos' }});
     ctx.audit.event({
       actor: `agent:${POST_GENERATION_AGENT}`,
       action: 'post.drafted',

@@ -113,7 +113,7 @@ export function summarizeStep(key: string, output: Obj): string | null {
       const by = obj(o.by_status);
       const review = num(by.READY_FOR_REVIEW) ?? 0;
       const blocked = num(by.BLOCKED) ?? 0;
-      return `写好 ${o.prepared} 条私信草稿${review ? `，${review} 条等你看一眼` : ''}${blocked ? `，${blocked} 条发之前被拦下了` : ''}`;
+      return `写好 ${o.prepared} 条私信草稿${review ? `，${review} 条待审核` : ''}${blocked ? `，${blocked} 条发之前被拦下了` : ''}`;
     }
     case 'evolve_queries': {
       if (num(o.evaluated) === null) return null;

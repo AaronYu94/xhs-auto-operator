@@ -1,3 +1,4 @@
+import { hasAccountDuty } from '../../../operator/account-duties.ts';
 /**
  * Fleet Controller (spec §11, ARCHITECTURE §5.3 + §8 B5): exclusive, explainable lead-to-account assignment.
  *
@@ -452,6 +453,8 @@ function evaluateAccount(ctx: AppContext, lc: LeadContext, account: XhsAccount, 
     eligible = false;
     excluded = '账号不属于该线索所属经销商集团';
     factors.push(factor('health', 0, excluded));
+  } else if (!hasAccountDuty(ctx, account.id, 'sales')) {
+    eligible = false; excluded = '未分配销售跟进职责'; factors.push(factor('health', 0, excluded));
   } else if (account.status === 'disabled') {
     eligible = false;
     excluded = '账号已停用';

@@ -1,0 +1,67 @@
+import type { AppContext } from '../../app/context.ts';
+import { humanProblem } from '../humanize.ts';
+
+export interface ReplyState {
+  kind: 'draft' | 'manual' | 'failed' | 'uncertain';
+  title: string;
+  description: string;
+  canSend: boolean;
+}
+
+const RETRY_FALLBACK = '这条回复未发出，可以重试发送。';
+// humanProblem may fall back to cleaned provider text. Only its known, fixed sentences belong in this panel.
+const SAFE_RETRY_PROBLEMS = new Map([
+  ['REQUIRES_AUTH', null],
+  ['ECONNREFUSED', null],
+  ['no endpoint configured', null],
+  ['timeout', '小红书那边响应太慢，这次没成功，可以稍后重试。'],
+  ['rate limit', null],
+].map(([example, replacement]) => {
+  const problem = humanProblem(example);
+  return [problem, replacement ?? problem] as const;
+}));
+
+function retryDescription(reason: unknown): string {
+  const problem = humanProblem(typeof reason === 'string' ? reason : null);
+  return SAFE_RETRY_PROBLEMS.get(problem) ?? RETRY_FALLBACK;
+}
+
+function parseDetails(raw: string): Record<string, unknown> {
+  try {
+    const value: unknown = JSON.parse(raw);
+    return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Audit evidence supplements a pending draft; it never establishes that the reply was sent. */
+export function replyState(ctx: AppContext, messageId: string): ReplyState {
+  const [event] = ctx.db.all<{ action: string; details: string }>(
+    `SELECT action, details FROM audit_events
+      WHERE entity_type = 'conversation_message' AND entity_id = ?
+        AND action IN ('reply.approved', 'reply.send_failed')
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    messageId,
+  );
+  if (!event) return { kind: 'draft', title: '待审核', description: '回复草稿尚未发送。', canSend: true };
+
+  const details = parseDetails(event.details);
+  if (event.action === 'reply.approved' && details.manual_send_required === true) {
+    return {
+      kind: 'manual',
+      title: '已审核 · 待人工发送',
+      description: '复制回复到小红书，发出后再登记。',
+      canSend: true,
+    };
+  }
+  if (event.action === 'reply.send_failed' && details.retryable === true && details.status !== 'REQUIRES_REVIEW') {
+    return { kind: 'failed', title: '发送失败', description: retryDescription(details.reason), canSend: true };
+  }
+  return {
+    kind: 'uncertain',
+    title: '发送结果待确认',
+    description: '先在小红书核对这条回复；确认已发出后再登记，避免重复发送。',
+    canSend: false,
+  };
+}

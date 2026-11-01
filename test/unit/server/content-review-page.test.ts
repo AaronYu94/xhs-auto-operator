@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import { it } from 'node:test';
+import { postDetailPage } from '../../../src/server/pages/content.ts';
+import type { PageEnv } from '../../../src/server/pages/shell.ts';
+import type { RequestContext } from '../../../src/server/http.ts';
+import { createTestContext } from '../../helpers/context.ts';
+import { dealerIdByKey, loadDealerFixture, seedPublishedPost } from '../../helpers/fixtures.ts';
+
+it('content review explains scheduling and preserves failed-publication recovery', () => {
+  const ctx = createTestContext();
+  const dealer = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+  const account = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealer })[0]!;
+  const post = seedPublishedPost(ctx, { dealer_id: dealer, account_id: account.id });
+  const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
+  const rc = { query: new URLSearchParams({ dealer }), params: { id: post.id }, req: { headers: {} }, operator: 'test' } as unknown as RequestContext;
+  ctx.db.table('posts').update(post.id, { status: 'IN_REVIEW' });
+  const review = String(postDetailPage(env, rc).html);
+  assert.match(review, /通过并安排发布/);
+  assert.match(review, /这不是仅保存审核意见/);
+  assert.ok(review.includes(`#account-${account.id}`));
+  ctx.db.table('posts').update(post.id, { status: 'FAILED' });
+  ctx.audit.event({ actor: 'test', action: 'post.publish_failed', entity_type: 'post', entity_id: post.id, details: { reason: '图片读取失败' } });
+  const before = ctx.db.table('audit_events').count();
+  const failure = String(postDetailPage(env, rc).html);
+  assert.match(failure, /上次发布反馈：图片读取失败/);
+  assert.ok(failure.includes(`/api/posts/${post.id}/mark-published`));
+  assert.match(failure, /重新排队发布/);
+  assert.equal(ctx.db.table('audit_events').count(), before);
+  assert.equal(ctx.db.table('posts').require(post.id).status, 'FAILED');
+});

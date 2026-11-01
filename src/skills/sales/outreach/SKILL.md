@@ -68,3 +68,13 @@ Operator workflows after `assignLead` (lead discovery / signal processing), cons
 simulated capability, AUTO policy, suppression, cross-account duplicates, ownership, rate limit, invented price and
 "加微信" edits, manual send accountability, persona differentiation with verbatim quotes, LLM validation fallback,
 follow-up timing/limits/idempotency, queue contents.
+
+## Worker responsibilities and account resources
+See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks require explicitly assigned responsibilities and an authorized account from the same dealer. Accounts remain shared identity/session resources; their legacy duty fields are compatibility metadata. Ordinary business entry points retain their existing identity, capability and review guards. Workers V1 cannot send messages, reply, like or publish, regardless of assigned responsibility.
+
+## Mandatory human review for private messages (supersedes legacy AUTO behavior)
+Generating outreach or processing an inbound message only creates an unsent draft, even when stored policy is AUTO.
+DISABLED remains blocking. Outreach approval records the human reviewer and does not send; sending requires a
+separate explicit action. Legacy policy:AUTO approvals cannot send until reviewed again by a human. Conversation
+reply submission requires review and explicit confirmation in the console. No generation, polling, or scheduled
+workflow may send a private message as a side effect. Existing content publication policies are unchanged.

@@ -128,3 +128,6 @@ suffixes, province in the location field) and honest location sources (IP 属地
 canonicalization, cancellation of orphaned outreach on a new owner, industry-account guard (and not orphaning an
 existing conversation), created_at tie-break for added candidates, confidence of a non-top choice, failure
 de-duplication, most-recent-contact stickiness, reassignment without an owner, `validateOutput` tamper detection.
+
+## Worker responsibilities and account resources
+See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks require explicitly assigned responsibilities and an authorized account from the same dealer. Accounts remain shared identity/session resources; their legacy duty fields are compatibility metadata. Ordinary business entry points retain their existing identity, capability and review guards. Workers V1 cannot send messages, reply, like or publish, regardless of assigned responsibility.

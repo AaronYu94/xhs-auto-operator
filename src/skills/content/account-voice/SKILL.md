@@ -69,3 +69,6 @@ action, its recurring phrases and tags — plus a few of its own notes kept as f
   with different corpora getting different rules, re-learning after new notes, LLM evidence validation.
 - `test/unit/account-voice/usage.test.ts` — the prompt block reaches content and outreach, the pronoun follows the
   account, and generated text that reprints an old note is refused.
+
+## Worker responsibilities and account resources
+See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks require explicitly assigned responsibilities and an authorized account from the same dealer. Accounts remain shared identity/session resources; their legacy duty fields are compatibility metadata. Ordinary business entry points retain their existing identity, capability and review guards. Workers V1 cannot send messages, reply, like or publish, regardless of assigned responsibility.

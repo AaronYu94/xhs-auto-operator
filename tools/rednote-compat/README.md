@@ -1,0 +1,69 @@
+# Rednote account reader
+
+This adapter provides **only** `check_login_status`, `get_my_identity`, `get_my_profile`, and `delete_cookies` (session cleanup required for safe binding/cancellation).
+The profile includes the account's own notes. Search, other profiles, messages,
+notifications, publishing, comments, likes and favorites are not exposed.
+Do not describe this as full platform compatibility.
+
+The patch targets the locally maintained `xiaohongshu-mcp` source used by this
+project. Apply it to a **separate source copy**, never the source/binary serving
+existing mainland accounts. `apply.py` rejects an already patched checkout.
+
+```sh
+python3 tools/rednote-compat/apply.py /absolute/path/to/isolated-source
+cd /absolute/path/to/isolated-source
+go test ./xiaohongshu -run TestSiteURLIsolation -count=1
+go test . -run TestRednoteRestReadOnly -count=1
+go build -o /absolute/path/to/rednote-readonly .
+```
+
+Build the visible helper through `scripts/xhs-mcp-fleet.sh build-login-helper`.
+An account opts in with a sibling file `cookies.json.site` containing `rednote`.
+The helper opens Rednote directly, verifies the signed-in own-profile link,
+saves the original cookies with mode 0600, and checks a fresh page. It does not
+guess the session cookie name or translate cookie domains. Mainland sessions
+without the sidecar retain their existing behavior.
+
+For restart persistence, set `XHS_MCP_BIN` to the executable
+`scripts/xhs-mcp-dispatch.sh`, `XHS_MCP_MAINLAND_BIN` to the original binary,
+and `XHS_MCP_REDNOTE_BIN` to the separate reader binary. Preserve the same token,
+loopback port and instance directory. Only restart the selected account's
+process; existing accounts keep their own processes, cookies and endpoints.
+
+Verification requires a newly started backend browser to read the expected
+account ID and actual profile/notes from the saved session. A successful scan,
+visible webpage or nonempty cookie file alone is insufficient. Keep automatic
+tasks disabled and do not exercise write tools during verification.
+
+For a dedicated systemd pool, install `deploy/systemd/xhs-mcp-rednote.override.conf`
+as `/etc/systemd/system/xhs-mcp@rednote1.service.d/override.conf`, configure a new
+loopback port in `mcp-rednote1.env`, and set
+`XHS_MCP_REDNOTE_POOL=rednote1=http://127.0.0.1:18066/mcp` in the console env.
+The existing mainland pool and its units remain unchanged. The account page then
+shows a separate Rednote test entry. The application also denies non-whitelisted
+MCP operations and its optional DM helper for these endpoints.
+
+## Same-session continuation
+
+`apply.py /isolated/source --dual` keeps mainland tools/routes and checks the
+actual-site sidecar on every invocation. On Rednote, only status, lightweight own identity, own profile
+and cookie cleanup MCP tools are allowed; REST permits only the two read routes.
+Existing mainland account processes must not be replaced as part of this rollout.
+
+Only an instance running this dual adapter may opt into cross-site continuation:
+create `cookies.json.continuation` containing `enabled`. The helper retains the
+same browser across allowlisted HTTPS origins, verifies the selected site on a
+fresh page independently of the previous sidecar, then saves the actual site.
+The login agent publishes only that non-secret site marker to the console spool.
+Original cookies stay in the per-instance directory; their domains are unchanged.
+Phone authentication and a fresh backend own-profile read must be verified in an
+isolated instance before production rollout.
+
+## Identity-first binding
+
+`get_my_identity` reads the authenticated own-profile navigation ID and basic
+profile without waiting for note feeds. It supports both hydrated plain state
+and Vue ref state. The console uses it before ownership confirmation and for
+the fresh confirmation check; concurrent identical reads share in-flight work.
+`get_my_profile` includes the authenticated root `userId`, including zero-note
+accounts. Notes are fetched by a durable, bounded-retry job after binding.

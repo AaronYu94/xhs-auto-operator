@@ -70,12 +70,12 @@ describe('内容 page', () => {
 
     const html = render(ctx, dealerId);
     assert.match(html, /class="view-tabs"/);
-    for (const t of ['本周要发什么', '等你处理', '发出去之后', '评论回复']) assert.ok(html.includes(t), `tab ${t}`);
-    assert.match(html, /等你处理<span class="tab-n">1<\/span>/, 'the tab counts real posts');
-    assert.match(html, /<h2 class="section-title">等你处理/, 'and the page lands there');
+    for (const t of ['本周计划', '待处理', '已发布', '评论回复']) assert.ok(html.includes(t), `tab ${t}`);
+    assert.match(html, /待处理<span class="tab-n">1<\/span>/, 'the tab counts real posts');
+    assert.match(html, /<h2 class="section-title">待处理/, 'and the page lands there');
     // What the page is for lives behind the 「?」 next to the title, not written out under it.
     assert.match(html, /<h1>内容<details class="hint">/, 'the title carries the explanation');
-    assert.match(html, /AI 先排选题、写正文/, 'and the explanation is inside it');
+    assert.match(html, /管理账号的内容计划、草稿审核和发布记录/, 'and the explanation is inside it');
     assert.match(html, /<p class="subtitle">杭州宝马中心<\/p>/, 'the subtitle is the store, nothing else');
   });
 
@@ -93,7 +93,7 @@ describe('内容 page', () => {
     assert.match(html, /✓ 事实核查/);
     assert.match(html, /✓ 合规/);
     assert.match(html, new RegExp(`/content/posts/${id}`));
-    assert.match(html, /去看一眼/);
+    assert.match(html, /查看并审核/);
   });
 
   it('the week view is a board: one row per account, one column per day', () => {
@@ -121,10 +121,10 @@ describe('内容 page', () => {
     const onTodo = render(ctx, dealerId, { view: 'todo' });
     assert.match(onTodo, /还没有车型资料/);
     assert.match(onTodo, /不会编/);
-    assert.doesNotMatch(onTodo, /处理 1 篇等你的笔记/, 'the primary action never points at the tab already open');
+    assert.doesNotMatch(onTodo, /处理 1 篇待处理笔记/, 'the primary action never points at the tab already open');
 
     const onWeek = render(ctx, dealerId, { view: 'week' });
-    assert.match(onWeek, /处理 1 篇等你的笔记/);
+    assert.match(onWeek, /处理 1 篇待处理笔记/);
   });
 
   it('empty states explain what will appear there', () => {
@@ -133,7 +133,7 @@ describe('内容 page', () => {
 
     const week = render(ctx, dealerId, { view: 'week' });
     assert.match(week, /这一周还没有排选题/);
-    assert.match(render(ctx, dealerId, { view: 'todo' }), /没有等你处理的笔记/);
+    assert.match(render(ctx, dealerId, { view: 'todo' }), /暂无待处理笔记/);
     assert.match(render(ctx, dealerId, { view: 'published' }), /还没有已发布的笔记/);
     assert.match(render(ctx, dealerId, { view: 'replies' }), /没有待回复的评论/);
   });

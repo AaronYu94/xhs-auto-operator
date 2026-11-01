@@ -52,3 +52,6 @@ an `agent_decisions` row of type `appointment` whenever an appointment is create
 `test/unit/appointment/appointment.test.ts`: proposal with Asia/Shanghai time and APPOINTMENT stage, upsert updates the active
 appointment and re-proposes a confirmed one on a new time, confirm / visited (VISITED) / no-show / cancel transitions and audit,
 refusal for suppressed and closed leads, listing order, and the skill wrapper.
+
+## Worker responsibilities and account resources
+See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks require explicitly assigned responsibilities and an authorized account from the same dealer. Accounts remain shared identity/session resources; their legacy duty fields are compatibility metadata. Ordinary business entry points retain their existing identity, capability and review guards. Workers V1 cannot send messages, reply, like or publish, regardless of assigned responsibility.

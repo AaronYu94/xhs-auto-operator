@@ -8,7 +8,7 @@ import type { ResearchBrief, SearchRun } from '../../core/types.ts';
 import { getQueryEffectiveness } from '../../skills/acquisition/automotive-query-generation/index.ts';
 import { getLatestReport } from '../../skills/operations/reporting/index.ts';
 import type { Reply, RequestContext } from '../http.ts';
-import { DATA_MODE, QUERY_CLASS, ago, dataBody, emptyState, esc, fmtTime, pill, sectionHead, table, unfinishedBlock, unfinishedTag } from '../render.ts';
+import { DATA_MODE, QUERY_CLASS, ago, dataBody, emptyState, esc, fmtTime, href, pill, sectionHead, table, unfinishedBlock, unfinishedTag } from '../render.ts';
 import { humanProblem, scrubInternals } from '../humanize.ts';
 import { hint } from '../hint.ts';
 import { resultBox } from './components.ts';
@@ -91,28 +91,29 @@ export function intelPage(env: PageEnv, rc: RequestContext): Reply {
   }
   const report = getLatestReport(ctx, dealer.id);
   const summary = report && Array.isArray((report.report as { summary?: unknown }).summary) ? ((report.report as { summary: string[] }).summary) : [];
-  const body = `${sectionHead('哪些搜索词带来客户', {
+  const latestRun = runs[0];
+  const body = `<section class="block"><h2>最近采集状态</h2><p>${latestRun ? `${esc(ago(latestRun.started_at, nowMs))} · ${esc(RUN_STATUS[latestRun.status][0])}${runReason(latestRun)}` : '尚无采集记录'}</p><a class="btn btn-ghost btn-sm" href="${esc(href('/accounts', { dealer: dealer.id }))}">检查账号连接</a><p class="small muted">下方效果汇总为全部已保存记录；最近搜索最多显示25次，均非实时同步。</p></section>${sectionHead('哪些搜索词带来客户', {
     help: [
       '按真实成交倒推，效果差的词会被自动换掉。',
       '系统靠这些词在小红书上找正在看车的人。每一行是一个词，右边是它到底捞上来多少合格客户、约到几个人、成交几单。',
       '「线索密度」是这个词评估过的人里有多少真的是买家：越高说明这个词越准，越低说明搜出来的多半是同行、车主或者看热闹的。',
       '点「优化搜索词」会照这些成绩单换词：效果差的暂停，效果好的衍生出新的。平时不用管，系统每天自己会调。',
     ],
-    right: `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/queries/evolve" data-body="${dataBody({ dealer_id: dealer.id })}" data-success="已按效果调整搜索词">优化搜索词</button>`,
+    right: `<button class="btn btn-ghost btn-sm" data-rovi="menu" data-rovi-detail="按最近的效果调整找客户用的搜索词" data-action="call" data-url="/api/queries/evolve" data-body="${dataBody({ dealer_id: dealer.id })}" data-success="已按效果调整搜索词">优化搜索词</button>`,
   })}
-${table(['搜索词', '类型/状态', '系统看重', '搜过', '笔记/评论', '看过的人', '候选/合格/高意向', '线索密度', '预约/成交'], queryRows, { compact: true, empty: '还没有搜索词。下达一个经营目标，系统会自己生成。' })}
+${table(['搜索词', '类型/状态', '系统看重', '搜过', '笔记/评论', '已评估用户', '候选/合格/高意向', '线索密度', '预约/成交'], queryRows, { compact: true, empty: '还没有搜索词。下达一个经营目标，系统会自己生成。' })}
 <div class="block">${sectionHead('最近几次搜索', {
     note: '没搜到东西时，这里会说是为什么',
-    help: ['搜不到结果分三种：账号掉登录了、连不上、或者被小红书限流。系统不会把「没搜到」和「搜不了」混在一起说。'],
-  })}${table(['搜索词', '结果', '笔记/评论/看过的人', '候选/合格/高意向', '时间'], runRows, { compact: true, empty: '还没有搜索记录' })}</div>
+    help: ['搜不到结果分三种：账号登录已失效、连不上、或者被小红书限流。系统不会把「没搜到」和「搜不了」混在一起说。'],
+  })}${table(['搜索词', '结果', '笔记/评论/已评估用户', '候选/合格/高意向', '时间'], runRows, { compact: true, empty: '还没有搜索记录' })}</div>
 <div class="block">${sectionHead('市场上在说什么', {
     note: '买家的问题、同行的动作、在涨的话题',
-    help: ['结论都是从小红书上的公开原文里读出来的，每条下面带着原话，不是 AI 拍脑袋编的。'],
-    right: `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/workflows/market_research/run" data-body="${dataBody({ dealer_id: dealer.id })}" data-success="已开始研究">重新研究一次</button>`,
+    help: ['结论都是从小红书上的公开原文里读出来的，每条下面带着原话，不是 Rovi 拍脑袋编的。'],
+    right: `<button class="btn btn-ghost btn-sm" data-rovi="menu" data-rovi-detail="重新整理市场与竞品动态" data-action="call" data-url="/api/workflows/market_research/run" data-body="${dataBody({ dealer_id: dealer.id })}" data-success="已开始研究">重新研究一次</button>`,
   })}${briefs.length ? `<div class="lead-grid">${briefs.map((b) => briefHtml(b, tz)).join('')}</div>` : emptyState('还没有研究结果')}</div>
 <div class="block" id="report">${sectionHead('经营日报', {
     note: '今天进来多少人、跟进到哪一步',
-    right: `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/reports/${esc(dealer.id)}" data-success="日报已生成">生成今日日报</button>`,
+    right: `<button class="btn btn-ghost btn-sm" data-rovi="menu" data-rovi-detail="汇总今天的线索、内容和跟进" data-action="call" data-url="/api/reports/${esc(dealer.id)}" data-success="日报已生成">生成今日日报</button>`,
   })}${summary.length ? `<p class="small muted">${esc(report?.date ?? '')}</p><ul class="briefing">${summary.map((s) => `<li>${esc(s)}</li>`).join('')}</ul>` : emptyState('还没有日报')}</div>
 ${unfinishedBlock('lost_reason_analysis')}
 <div class="block">${sectionHead('系统给的调整建议', {

@@ -12,6 +12,8 @@
 #   /opt/xhs-operator/app                            application code (deploy/server/release.sh)
 #   /var/lib/xhs-operator                            SQLite database (user xhs, 0700)
 #   /var/lib/xhs-mcp/<instance>                      one login session per instance (user xhsmcp, 0700)
+#   /var/lib/xhs-login                               login requests / QR codes between console and login agent (xhsmcp:xhs 2770)
+#   /opt/xhs-mcp/bin/xhs-visible-login               login window helper (scripts/deploy.sh login-helper; built from source)
 #   /etc/xhs-operator/app.env, mcp.env               secrets (generated once, never printed)
 #   /etc/xhs-operator/mcp-<instance>.env             instance port: research 18060, slotN 18060+N
 set -euo pipefail
@@ -37,7 +39,7 @@ die() { echo "setup: $*" >&2; exit 1; }
 [[ "$(uname -m)" == x86_64 ]] || die "x86_64 only (the upstream Chromium build is linux-x64)"
 [[ "$MCP_SLOTS" =~ ^[0-9]+$ ]] || die "MCP_SLOTS must be a number"
 
-log "packages (Chromium runtime libraries, CJK fonts)"
+log "packages (Chromium runtime libraries, CJK fonts, virtual display for login windows)"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -y -q --no-install-recommends \
@@ -46,7 +48,8 @@ apt-get install -y -q --no-install-recommends \
   libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libdrm2 libexpat1 \
   libfontconfig1 libgbm1 libglib2.0-0t64 libgtk-3-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libx11-xcb1 \
   libxcb1 libxcomposite1 libxcursor1 libxdamage1 libxext6 libxfixes3 libxi6 libxkbcommon0 libxrandr2 libxrender1 \
-  libxshmfence1 libxss1 libxtst6
+  libxshmfence1 libxss1 libxtst6 \
+  xvfb xauth
 
 log "swap ($SWAP_SIZE)"
 if ! swapon --show=NAME --noheadings | grep -q .; then
@@ -109,6 +112,8 @@ log "directories"
 install -d -m 755 /opt/xhs-operator /opt/xhs-operator/app
 install -d -m 700 -o xhs -g xhs /var/lib/xhs-operator
 install -d -m 700 -o xhsmcp -g xhsmcp /var/lib/xhs-mcp
+# setgid: what the agent writes here belongs to group xhs, so the console can read QR codes and results (and nothing else)
+install -d -m 2770 -o xhsmcp -g xhs /var/lib/xhs-login
 install -d -m 755 /etc/xhs-operator
 
 log "secrets (generated once; never printed)"
@@ -131,7 +136,7 @@ SCHEDULER_ENABLED=true
 SCHEDULER_INTERVAL_MS=60000
 XHS_PROVIDER=mcp
 XHS_MCP_RESEARCH_URL=http://127.0.0.1:$MCP_BASE_PORT/mcp
-# Empty on purpose: bind each account to its instance in the console (账号 → 实例地址, http://127.0.0.1:1806N/mcp).
+# Empty on purpose: the console binds each account to a free slot (账号 → 准备登录环境, XHS_MCP_POOL below).
 XHS_MCP_ACCOUNTS=
 XHS_MCP_TOKEN=$MCP_TOKEN
 XHS_MCP_TIMEOUT_MS=120000
@@ -140,6 +145,12 @@ JUGUANG_WEBHOOK_TOKEN=
 JUGUANG_DEFAULT_DEALER_ID=
 EOF
 fi
+# Added to existing app.env files too: login windows through the login agent, slots the console binds accounts to.
+pool=""
+for ((i = 1; i <= MCP_SLOTS; i++)); do pool="${pool:+$pool,}slot$i=http://127.0.0.1:$((MCP_BASE_PORT + i))/mcp"; done
+set_env() { grep -q "^$1=" /etc/xhs-operator/app.env && sed -i "s#^$1=.*#$1=$2#" /etc/xhs-operator/app.env || echo "$1=$2" >> /etc/xhs-operator/app.env; }
+set_env XHS_LOGIN_AGENT_DIR /var/lib/xhs-login
+set_env XHS_MCP_POOL "$pool"
 chown root:xhs /etc/xhs-operator/app.env && chmod 640 /etc/xhs-operator/app.env
 chown root:xhsmcp /etc/xhs-operator/mcp.env && chmod 640 /etc/xhs-operator/mcp.env
 
@@ -156,12 +167,14 @@ log "systemd units"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 install -m 644 "$here/systemd/xhs-mcp@.service" /etc/systemd/system/xhs-mcp@.service
 install -m 644 "$here/systemd/xhs-operator.service" /etc/systemd/system/xhs-operator.service
+install -m 644 "$here/systemd/xhs-login-agent.service" /etc/systemd/system/xhs-login-agent.service
 systemctl daemon-reload
 for name in "${instances[@]}"; do systemctl enable --now "xhs-mcp@$name.service"; done
-systemctl enable xhs-operator.service
+systemctl enable xhs-operator.service xhs-login-agent.service
 
 log "done — instances"
 for name in "${instances[@]}"; do
   printf '  %-9s http://127.0.0.1:%s/mcp  %s\n' "$name" "$(sed -n 's/^XHS_MCP_PORT=//p' "/etc/xhs-operator/mcp-$name.env")" "$(systemctl is-active "xhs-mcp@$name")"
 done
-echo "Next: deploy/server/release.sh installs the application and starts xhs-operator."
+echo "Next: deploy/server/release.sh installs the application and starts xhs-operator;"
+echo "      scripts/deploy.sh login-helper <host> (from a machine with Go) installs the login window helper."

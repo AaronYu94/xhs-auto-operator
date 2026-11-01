@@ -20,3 +20,6 @@ desktop/dist/
 
 # human labelling results returned by annotators (real public comments, annotator name)
 线索标注*.html
+
+# review screenshots of the console (may show real Xiaohongshu users)
+.impeccable/review/

@@ -23,7 +23,8 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/xhs-operator
+# /var/lib/xhs-login: login-window requests to the login agent (xhs-login-agent.service), QR codes back
+ReadWritePaths=/var/lib/xhs-operator /var/lib/xhs-login
 
 [Install]
 WantedBy=multi-user.target

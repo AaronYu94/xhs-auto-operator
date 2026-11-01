@@ -176,7 +176,7 @@ describe('console e2e (simulation provider, real runtime)', { timeout: 240_000 }
       assert.match(detail, /查看原帖/);
       assert.match(detail, /模拟数据/);
       assert.match(detail, /已由人发出/);
-      const overview = await page(c, `/?dealer=${HZ_DEALER_ID}`);
+      const overview = await page(c, `/operations?dealer=${HZ_DEALER_ID}`);
       assert.match(overview, /模拟数据模式/);
       assert.doesNotMatch(overview, /发送成功/);
       await page(c, `/system/runs/${goal.run.id}?dealer=${HZ_DEALER_ID}`);
@@ -285,12 +285,15 @@ describe('console e2e (simulation provider, real runtime)', { timeout: 240_000 }
       assert.equal(refused.error.code, 'setup_incomplete');
       assert.match(refused.error.message, /添加小红书账号/);
       assert.equal((await api(c, 'POST', '/api/workflows/lead_discovery/run', { dealer_id: dealerId }, [409])).error.code, 'setup_incomplete');
-      const overview = await page(c, `/?dealer=${dealerId}`);
+      const overview = await page(c, `/operations?dealer=${dealerId}`);
       assert.match(overview, /还没有小红书账号/);
       assert.doesNotMatch(overview, /宝马|BMW|杭州/);
       assert.match(await page(c, `/leads?dealer=${dealerId}`), /设置未完成/);
       const setup = await page(c, `/setup?dealer=${dealerId}`);
-      assert.match(setup, /城南特供款/);
+      assert.match(setup, /已录入 1 款车型/);
+      assert.match(setup, /打开车型库/);
+      assert.match(setup, new RegExp(`href="/vehicles\\?dealer=${dealerId}"`));
+      assert.match(await page(c, `/vehicles?dealer=${dealerId}`), /城南特供款/);
       assert.match(setup, /还没有小红书账号/);
 
       // The dealer's own account; a mistaken one can be removed while nothing references it.
@@ -301,8 +304,8 @@ describe('console e2e (simulation provider, real runtime)', { timeout: 240_000 }
       assert.equal(status.ready, true, 'simulation has no login session: an active account is enough');
       assert.equal(status.accounts_active, 1);
       assert.match(await page(c, `/accounts?dealer=${dealerId}`), /城南小张说车/);
-      assert.match(await page(c, `/setup?dealer=${dealerId}`), /可以开始运行/);
-      assert.match(await page(c, `/?dealer=${dealerId}`), /例如：这个月在成都获取比亚迪城南特供款线索/);
+      assert.match(await page(c, `/setup?dealer=${dealerId}`), /资料配置已完成，运行前请检查账号连接/);
+      assert.match(await page(c, `/operations?dealer=${dealerId}`), /例如：这个月在成都获取比亚迪城南特供款线索/);
 
       const goal = await api(c, 'POST', '/api/goals', { dealer_id: dealerId, text: '这个月在成都获取城南特供款线索' }, [202]);
       await waitRun(c, goal.run.id);

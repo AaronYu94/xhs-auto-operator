@@ -1,3 +1,4 @@
+import { isRecentCheck } from './connection-state.ts';
 /**
  * 系统: the one page a technical colleague may need — 小红书连接, 自动任务, 运行时间, 门店资料, 评分, 勿扰名单, 记录.
  *
@@ -11,23 +12,7 @@ import { RESUMABLE_STATUSES } from '../../operator/workflow-engine.ts';
 import { getScoringConfig } from '../../skills/acquisition/lead-scoring/index.ts';
 import { isOfferActive } from '../../skills/operations/dealer-brain/index.ts';
 import type { Reply, RequestContext } from '../http.ts';
-import {
-  FACTOR,
-  ago,
-  capabilityPill,
-  dataBody,
-  esc,
-  fmtTime,
-  href,
-  pill,
-  sectionHead,
-  stepStatusPill,
-  table,
-  unfinishedButton,
-  unfinishedTag,
-  WORKFLOW_LABEL,
-  workflowStatusPill,
-} from '../render.ts';
+import { FACTOR, ago, capabilityPill, dataBody, esc, fmtTime, href, pill, sectionHead, stepStatusPill, table, unfinishedButton, unfinishedTag, WORKFLOW_LABEL, workflowStatusPill, rovi } from '../render.ts';
 import {
   CAPABILITY_NAME as CAP_NAME,
   humanAction,
@@ -170,8 +155,8 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
     return [
     `<span class="nowrap">${repeat ? '' : esc(who)}</span>`,
     `<span class="nowrap">${esc(CAP_NAME[s.capability as keyof typeof CAP_NAME] ?? s.capability)}</span>`,
-    capabilityPill(s.status),
-    `<span class="small muted">${esc(humanCapability(s.capability, s.status, s.reason))}</span>`,
+    isRecentCheck(s.checked_at, nowMs) ? capabilityPill(s.status) : pill('待复检', 'neutral'),
+    `<span class="small muted">${esc(isRecentCheck(s.checked_at, nowMs) ? humanCapability(s.capability, s.status, s.reason) : '历史检测结果不代表当前连接，请重新检测。')}</span>`,
     `<span class="tiny muted nowrap">${esc(ago(s.checked_at, nowMs))}</span>`,
     ];
   });
@@ -183,13 +168,14 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
   const defs = engine.list();
   const runs = engine.listRuns(ctx, { dealer_id: dealer.id, limit: 30 });
   const runRows = runs.map((r) => {
+    const workerTask = r.workflow === 'worker_manual_task' ? ctx.db.table('worker_tasks').findOne({ workflow_run_id: r.id }) : null;
     const duration = r.finished_at ? Math.max(0, Math.round((Date.parse(r.finished_at) - Date.parse(r.started_at)) / 1000)) : null;
-    const resumable = RESUMABLE_STATUSES.includes(r.status) && r.status !== 'RUNNING';
+    const resumable = r.workflow !== 'worker_manual_task' && RESUMABLE_STATUSES.includes(r.status) && r.status !== 'RUNNING';
     return [
       `<div class="primary">${esc(WORKFLOW_LABEL[r.workflow] ?? r.workflow)}</div><div class="secondary">${esc(TRIGGER_LABEL[r.trigger] ?? r.trigger)}</div>`,
       workflowStatusPill(r.status),
       `<span class="small">${esc(fmtTime(r.started_at, tz))}${duration !== null ? ` · 用时 ${esc(duration)} 秒` : ''}</span>${r.error ? `<div class="tiny muted">${esc(humanProblem(r.error) ?? '')}</div>` : ''}`,
-      `<a class="btn btn-ghost btn-sm" href="${esc(href(`/system/runs/${r.id}`, { dealer: dealer.id }))}">查看进度</a>${resumable ? ` <button class="btn btn-ink btn-sm" data-action="call" data-url="/api/workflow-runs/${esc(r.id)}/resume" data-success="已恢复运行">恢复</button>` : ''}${r.status === 'RUNNING' ? ` <button class="btn btn-danger btn-sm" data-action="call" data-url="/api/workflow-runs/${esc(r.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-confirm="确认取消？" data-success="已请求取消">取消</button>` : ''}`,
+      `<a class="btn btn-ghost btn-sm" href="${esc(href(`/system/runs/${r.id}`, { dealer: dealer.id }))}">查看进度</a>${workerTask ? ` <a class="btn btn-ghost btn-sm" href="${esc(href(`/workers/${workerTask.worker_id}`, { dealer: dealer.id }))}">管理 Worker 任务</a>` : ''}${resumable ? ` <button class="btn btn-ink btn-sm" data-action="call" data-url="/api/workflow-runs/${esc(r.id)}/resume" data-success="已恢复运行">恢复</button>` : ''}${r.workflow !== 'worker_manual_task' && r.status === 'RUNNING' ? ` <button class="btn btn-danger btn-sm" data-action="call" data-url="/api/workflow-runs/${esc(r.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-confirm="确认取消？" data-success="已请求取消">取消</button>` : ''}`,
     ];
   });
   const runButtons = defs
@@ -200,7 +186,7 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
   const scheduleRows = schedules.map((s) => [
     esc(WORKFLOW_LABEL[s.workflow] ?? s.workflow),
     `<span class="small">${esc(runTimeLabel(s.cron))}</span>`,
-    s.enabled ? pill('启用', 'green') : pill('停用', 'neutral'),
+    s.enabled ? pill('排班已启用', 'neutral') : pill('停用', 'neutral'),
     `<span class="small muted">${esc(s.last_run_at ? ago(s.last_run_at, nowMs) : '从未运行')}</span>`,
     `<button class="btn btn-ghost btn-sm" data-action="call" data-method="PATCH" data-url="/api/schedules/${esc(s.id)}" data-body="${dataBody({ enabled: !s.enabled })}" data-success="已更新">${s.enabled ? '停用' : '启用'}</button>`,
   ]);
@@ -241,7 +227,7 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
   </div>
   <label>条件<input type="text" name="conditions" maxlength="500"></label>
   <label>说明<input type="text" name="description" maxlength="500"></label>
-  <div class="row"><span class="small muted">AI 只按这里填的数字讲优惠，不会自己编。</span><span class="spacer"></span><button class="btn btn-ink btn-sm" type="submit">创建</button></div>
+  <div class="row"><span class="small muted">Rovi 只按这里填的数字讲优惠，不会自己编。</span><span class="spacer"></span><button class="btn btn-ink btn-sm" type="submit">创建</button></div>
 </form>`;
   const knowledge = ctx.db.table('dealer_knowledge').query('group_id = ? AND (dealer_id IS NULL OR dealer_id = ?)', [dealer.group_id, dealer.id], { orderBy: 'category ASC, key ASC' });
   const knowledgeRows = knowledge.map((k) => [
@@ -299,19 +285,19 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
 
 
   const body = `
-${demoRequestsBlock(ctx, nowMs)}
-<div class="block">${sectionHead('小红书连接', {
+<nav class="tabs" aria-label="系统分区"><a href="#connections">连接</a><a href="#tasks">任务</a><a href="#schedule">排班</a><a href="#dealer-brain">门店资料</a><a href="#rules">规则</a><a href="#decisions">判断记录</a><a href="#events">操作记录</a><a href="#unfinished">功能进度</a></nav>
+<div class="block" id="connections">${sectionHead('小红书连接', {
     note: `${source.label} · ${ai.label}`,
     help: [
       `${source.note}。${ai.note}。`,
-      '下面每一行说明 AI 现在能替门店做哪一类动作。某一项不可用时，靠它吃饭的自动动作会停下来等人，不会偷偷跳过。',
+      '下面每一行是最近一次检测的记录，超过15分钟标为待复检。某一项不可用时，靠它吃饭的自动动作会停下来等人，不会偷偷跳过。',
       '账号掉登录是最常见的原因，去「账号」页重新扫码就能恢复；如果提示需要技术同事处理，说明是这台机器上的服务没起来。',
     ],
     right: `<button class="btn btn-ink btn-sm" data-action="call" data-url="/api/accounts/sync" data-body="${dataBody({ dealer_id: dealer.id })}" data-success="已重新检测">重新检测</button>`,
   })}
 ${table(['账号', '能力', '状态', '说明', '检测时间'], capRows, { compact: true, empty: '还没有检测记录，点右上角「重新检测」。' })}</div>
-<div class="block">${sectionHead('自动任务', {
-    note: '系统每天替门店做的事',
+<div class="block" id="tasks">${sectionHead('自动任务', {
+    note: env.runtime.config.scheduler?.enabled ? '本机自动调度已开启；实际执行仍需账号连接可用' : '本机自动调度未开启；下方是历史执行记录',
     help: [
       '找线索、写内容、处理回复这些活儿由系统按点自己跑，不用人盯着。',
       '下面的按钮是立刻手动跑一次，通常只在排查问题或者想马上出结果时才点。',
@@ -320,29 +306,29 @@ ${table(['账号', '能力', '状态', '说明', '检测时间'], capRows, { com
     // Nine run-now buttons across two wrapped lines read as a tag cloud. They are a rare action, so they fold away.
     right: `<details class="filters-more"><summary>手动跑一次</summary><div class="filters-more-row">${runButtons}</div></details>`,
   })}${table(['任务', '状态', '时间', '操作'], runRows, { compact: true, empty: '还没有任务运行' })}</div>
-<div class="block">${sectionHead('运行时间', {
-    note: '按门店所在城市的时间',
+<div class="block" id="schedule">${sectionHead('运行时间', {
+    note: '排班配置 · 按门店所在城市的时间；配置启用不等于调度服务正在运行',
     help: ['这里只决定上面的自动任务什么时候跑。停用之后这项任务不会自己运行，只能手动点。', '执行的具体时间暂时改不了，需要调整先找技术同事。'],
     right: unfinishedButton('schedule_edit_time', '修改时间'),
   })}${table(['任务', '运行时间', '状态', '上次运行', ''], scheduleRows, { compact: true, empty: '还没有安排' })}</div>
 <div class="block" id="dealer-brain">${sectionHead('门店资料', {
     note: '价格、参数、库存、优惠的唯一出处',
     help: [
-      'AI 写笔记、发私信、回客户时报的每一个价格、参数、颜色和库存，只能从这里取，取不到就不说——所以这里不准，外面全都不准。',
+      'Rovi 写笔记、发私信、回客户时报的每一个价格、参数、颜色和库存，只能从这里取，取不到就不说——所以这里不准，外面全都不准。',
       '「导出备份」把当前全部门店资料存成一个文件；换机器、系统出问题或者要交给技术同事排查时，用它整包导回来。',
     ],
     right: `${unfinishedButton('inventory_sync', '外部库存同步')} <a class="btn btn-ghost btn-sm" href="/api/dealer-brain/export?dealer_id=${esc(dealer.id)}">导出备份</a>`,
   })}
   ${importForm}
-  <div class="block" style="margin-top:28px">${sectionHead('库存', { note: '影响 AI 敢不敢向客户推荐这台车', right: unfinishedButton('inventory_create', '新增库存') })}${table(['车辆', '状态 / 数量 / 标价', '来源', ''], invRows, { compact: true, empty: '还没有库存' })}</div>
-  <div class="block" style="margin-top:28px">${sectionHead('优惠政策', { note: '只有这里写了的优惠，AI 才敢对客户讲' })}${table(['政策', '状态', '金额 / 截止', ''], offerRows, { compact: true, empty: '还没有优惠' })}${offerForm}</div>
+  <div class="block" style="margin-top:28px">${sectionHead('库存', { note: '影响 Rovi 敢不敢向客户推荐这台车', right: unfinishedButton('inventory_create', '新增库存') })}${table(['车辆', '状态 / 数量 / 标价', '来源', ''], invRows, { compact: true, empty: '还没有库存' })}</div>
+  <div class="block" style="margin-top:28px">${sectionHead('优惠政策', { note: '只有这里写了的优惠，Rovi 才敢对客户讲' })}${table(['政策', '状态', '金额 / 截止', ''], offerRows, { compact: true, empty: '还没有优惠' })}${offerForm}</div>
   <div class="block" style="margin-top:28px">${sectionHead('门店知识', {
     note: '品牌规范、禁用说法、常见问题',
-    help: ['这些条目会进到 AI 的写作和回复里：写了「禁用说法」的内容，AI 不会说；写了常见问题的答案，AI 会照着答。'],
+    help: ['这些条目会进到 Rovi 的写作和回复里：写了「禁用说法」的内容，Rovi 不会说；写了常见问题的答案，Rovi 会照着答。'],
     right: unfinishedButton('knowledge_edit', '新增 / 编辑知识'),
   })}${table(['类别', '内容', '来源'], knowledgeRows, { compact: true, empty: '还没有知识条目' })}</div>
 </div>
-<div class="block">${sectionHead('线索评分规则', {
+<div class="block" id="rules">${sectionHead('线索评分规则', {
     note: '决定一条线索算不算值得跟',
     help: [
       '系统给每个人打 0–100 分，下面的权重决定各项因素占多少分：比如把「购买意向」调高，说得越像马上要买的人排得越靠前。',
@@ -357,14 +343,15 @@ ${table(['账号', '能力', '状态', '说明', '检测时间'], capRows, { com
   })}
   <form class="inline-form" data-api="/api/dnc" data-success="已加入不再联系" style="margin-bottom:12px"><input type="text" name="platform_user_id" placeholder="小红书用户主页 ID" required><input type="text" name="reason" placeholder="原因" required><button class="btn btn-danger btn-sm" type="submit">加入名单</button></form>
   ${table(['小红书用户', '原因', '谁加的'], dncRows, { compact: true, empty: '名单是空的' })}</div>
-<div class="block" id="decisions">${sectionHead('AI 做过的判断', {
+<div class="block" id="decisions">${sectionHead('Rovi 做过的判断', {
     note: '每一条都记着，可以逐条回看',
-    help: ['AI 每判断一次——这个人是不是买家、这条私信怎么写、这篇笔记能不能发——都会记下依据和把握程度。客户投诉或者结果不对时，从这里往回查。'],
-  })}${table(['AI 做了什么', '对象', '把握', '时间'], decisionRows, { compact: true, empty: '暂无记录' })}</div>
-<div class="block">${sectionHead('操作记录', {
+    help: ['Rovi 每判断一次——这个人是不是买家、这条私信怎么写、这篇笔记能不能发——都会记下依据和把握程度。客户投诉或者结果不对时，从这里往回查。'],
+  })}${table(['Rovi 做了什么', '对象', '把握', '时间'], decisionRows, { compact: true, empty: '暂无记录' })}</div>
+<div class="block" id="events">${sectionHead('操作记录', {
     note: '谁在什么时候动了什么',
     help: ['门店资料、账号、线索、内容上的每一次改动都记在这里，人做的和系统做的都记。'],
   })}${table(['做了什么', '谁', '对象', '时间'], eventRows, { compact: true, empty: '暂无记录' })}</div>
+${demoRequestsBlock(ctx, nowMs)}
 <div class="block" id="unfinished">${sectionHead('还没做完的功能', {
     note: `${Object.keys(UNFINISHED).length} 项`,
     help: ['这些功能界面上看不到，也不会假装能用。小红书本身不支持的能力（比如读私信收件箱）不在这张表里。'],
@@ -409,7 +396,8 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
   } catch {
     defs = [];
   }
-  const resumable = RESUMABLE_STATUSES.includes(run.status) && run.status !== 'RUNNING';
+  const workerTask = run.workflow === 'worker_manual_task' ? ctx.db.table('worker_tasks').findOne({ workflow_run_id: run.id }) : null;
+  const resumable = run.workflow !== 'worker_manual_task' && RESUMABLE_STATUSES.includes(run.status) && run.status !== 'RUNNING';
   const view = buildRunView(run, steps, defs, resumable);
   const goal = run.goal_id ? ctx.db.table('operator_goals').get(run.goal_id) : null;
   const startedMs = Date.parse(run.started_at);
@@ -417,12 +405,14 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
   const dealerParam = dealer ? { dealer: dealer.id } : {};
 
   const actions = [
+    workerTask ? `<a class="btn btn-ghost" href="${esc(href(`/workers/${workerTask.worker_id}`, { dealer: run.dealer_id ?? undefined }))}">前往 Worker 管理任务</a>` : '',
     resumable ? `<button class="btn btn-primary" data-action="call" data-url="/api/workflow-runs/${esc(run.id)}/resume" data-success="已从中断处继续">从中断处继续</button>` : '',
-    view.running ? `<button class="btn btn-danger" data-action="call" data-url="/api/workflow-runs/${esc(run.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-confirm="确认取消这个任务？再点一次" data-success="已请求取消">取消任务</button>` : '',
+    run.workflow !== 'worker_manual_task' && view.running ? `<button class="btn btn-danger" data-action="call" data-url="/api/workflow-runs/${esc(run.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-confirm="确认取消这个任务？再点一次" data-success="已请求取消">取消任务</button>` : '',
   ].join('');
   const segments = view.steps.map((st) => `<span class="run-seg is-${st.state}" title="${esc(`${st.title}：${STEP_STATE_LABEL[st.state]}`)}"></span>`).join('');
   const summary = `<section class="st-card run-summary is-${view.tone}"${view.running ? ' data-autorefresh="5000"' : ''}>
   <div class="run-head">
+    ${rovi(view.running ? 'working' : view.tone === 'ok' ? 'success' : view.tone === 'bad' || view.tone === 'warn' ? 'alert' : 'idle', { cls: 'rv-run-pet', still: !view.running })}
     <div class="run-head-text">
       <p class="run-meta">${esc(view.trigger)}，${esc(fmtTime(run.started_at, tz))} 开始，${esc(timing)}</p>
       <h2 class="run-headline">${esc(view.headline)}</h2>

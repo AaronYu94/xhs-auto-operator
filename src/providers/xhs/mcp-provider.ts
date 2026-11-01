@@ -40,10 +40,12 @@ import type {
   XhsLocalInstance,
   XhsLocalInstanceApi,
   XhsVisibleLoginApi,
+  XhsInstancePoolApi,
   XhsVisibleLoginJob,
 } from './types.ts';
 import { buildReport } from './unavailable.ts';
-import { DEFAULT_VISIBLE_LOGIN_TIMEOUT_MS, INSTANCE_NAME_RE, runVisibleLoginHelper, type VisibleLoginRunner } from './visible-login.ts';
+import { DEFAULT_VISIBLE_LOGIN_TIMEOUT_MS, INSTANCE_NAME_RE, readLoginQr, readLoginProgress, readLoginSite, runVisibleLoginHelper, type VisibleLoginRunner } from './visible-login.ts';
+import { agentQrPath, requestAgentLogin, requestAgentCancel, type AgentLoginRunner } from './login-agent.ts';
 import { DEFAULT_DM_SEND_TIMEOUT_MS, DM_SEND_UNKNOWN_MARK, runDmSendHelper, type DmSendRunner } from './dm-send.ts';
 import {
   DEFAULT_BASE_PORT,
@@ -89,13 +91,16 @@ import {
  *
  * Login: Xiaohongshu rejects QR logins scanned from the instance's headless browser. When
  * `visible_login` is configured, `auth.visibleLogin` logs a local instance in through a visible
- * browser window instead (see visible-login.ts).
+ * browser window instead (see visible-login.ts) — run by this process, or by the login agent when the
+ * instances belong to another user (`agent_dir`, see login-agent.ts). Either way the job carries the
+ * QR code the window shows, so it can be scanned in the console.
  *
  * This adapter deliberately does not configure proxies, fingerprint seeds, captcha handling or any
  * other anti-detection behaviour.
  */
 
 export interface McpEndpointConfig {
+  rednote?: boolean;
   url: string;
   token?: string;
 }
@@ -111,6 +116,11 @@ export interface McpProviderConfig {
   visible_login?: McpVisibleLoginConfig;
   /** this host runs the instances itself: the console may start an account's own instance (absent = it may not) */
   local_instances?: McpLocalInstancesConfig;
+  /**
+   * Instances provisioned ahead of time (instance name → endpoint, e.g. systemd slots on a server). An account is bound
+   * to a free one from the console; an account bound to one is logged in under that instance's name.
+   */
+  instance_pool?: Record<string, McpEndpointConfig>;
   /**
    * Opt-in DM sending through the account's own logged-in session (tools/xhs-dm-send). Absent (the default) keeps
    * `send_messages` UNAVAILABLE: there is no authorized DM API, so without this the console never sends a DM itself.
@@ -139,11 +149,14 @@ export interface McpLocalInstancesConfig {
   token: string;
 }
 
+/** Either this process runs the helper (helper_path + data_dir), or the login agent does (agent_dir). */
 export interface McpVisibleLoginConfig {
   /** the built tools/xhs-visible-login binary */
-  helper_path: string;
-  /** instance state dir: <data_dir>/<instance>/cookies.json, instance = 'research' or the platform account id */
-  data_dir: string;
+  helper_path?: string;
+  /** instance state dir: <data_dir>/<instance>/cookies.json, instance = 'research', a pool name or the platform account id */
+  data_dir?: string;
+  /** spool directory shared with the login agent, which runs the window as the instances' user (login-agent.ts) */
+  agent_dir?: string;
   timeout_ms?: number;
 }
 
@@ -151,6 +164,8 @@ export interface McpProviderOptions {
   fetchImpl?: typeof fetch;
   /** runs the login helper (tests inject a fake); default spawns the helper process */
   runVisibleLogin?: VisibleLoginRunner;
+  /** asks the login agent for a window (tests inject a fake); default goes through the spool directory */
+  runAgentLogin?: AgentLoginRunner;
   /** starts a local xiaohongshu-mcp instance (tests inject a fake); default spawns the process */
   startLocalInstance?: LocalInstanceRunner;
   /** sends one reviewed DM through the account's own session (tests inject a fake); default spawns tools/xhs-dm-send */
@@ -229,15 +244,21 @@ const ALREADY_LOGGED_IN_RE = /已处于登录状态|已登录/;
 /** errno codes meaning the TCP connection was never established (request definitely not delivered) */
 const CONNECT_FAILURE_RE = /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ERR_INVALID_URL/;
 
-const endpointV = v.object({ url: v.string({ pattern: /^https?:\/\//i }), token: v.optional(v.string()) });
+const endpointV = v.object({ rednote: v.optional(v.boolean()), url: v.string({ pattern: /^https?:\/\//i }), token: v.optional(v.string()) });
 const configV = v.object({
   research_endpoint: v.optional(endpointV),
   account_endpoints: v.withDefault(v.record(endpointV), {}),
   timeout_ms: v.optional(v.number({ int: true, min: 1 })),
   enable_dm_tools: v.optional(v.boolean()),
   visible_login: v.optional(
-    v.object({ helper_path: v.string({ min: 1 }), data_dir: v.string({ min: 1 }), timeout_ms: v.optional(v.number({ int: true, min: 1 })) }),
+    v.object({
+      helper_path: v.optional(v.string({ min: 1 })),
+      data_dir: v.optional(v.string({ min: 1 })),
+      agent_dir: v.optional(v.string({ min: 1 })),
+      timeout_ms: v.optional(v.number({ int: true, min: 1 })),
+    }),
   ),
+  instance_pool: v.optional(v.record(endpointV)),
   local_instances: v.optional(
     v.object({
       binary_path: v.string({ min: 1 }),
@@ -580,8 +601,9 @@ function feedsOf(data: Obj | unknown[]): unknown[] {
 export function identityFromMyProfile(data: Obj | unknown[]): { nickname: string | null; red_id: string | null; platform_user_id: string | null } {
   const root = Array.isArray(data) ? {} : isObject(data.userBasicInfo) ? data : obj(data.data);
   const basic = obj(root.userBasicInfo);
-  let userId: string | null = null;
-  for (const feed of feedsOf(root)) {
+  const ownId=strOrNull(root.userId);
+  let userId: string | null = ownId && /^[a-f0-9]{24}$/.test(ownId) ? ownId : null;
+  for (const feed of userId ? [] : feedsOf(root)) {
     const id = strOrNull(obj(obj(obj(feed).noteCard).user).userId);
     if (id) {
       userId = id;
@@ -717,6 +739,9 @@ export class McpXhsProvider implements XhsProvider {
   private readonly cfg: McpProviderConfig;
   private readonly fetchImpl: typeof fetch | undefined;
   private readonly runVisibleLogin: VisibleLoginRunner;
+  private readonly runAgentLogin: AgentLoginRunner;
+  /** instance name → where its running login window copies its QR code */
+  private readonly qrPaths = new Map<string, string>();
   private readonly runLocalInstance: LocalInstanceRunner;
   private readonly runDmSend: DmSendRunner;
   private readonly probePort: PortProbe;
@@ -729,6 +754,8 @@ export class McpXhsProvider implements XhsProvider {
   /** endpoint key → until when a login (QR or window) is pending: logged-out reports are expected, not stale */
   private readonly pendingLogin = new Map<string, number>();
   /** instance name → latest login-window job */
+  private readonly visibleControllers = new Map<string, AbortController>();
+  private readonly visibleCompletions = new Map<string, Promise<void>>();
   private readonly visibleJobs = new Map<string, XhsVisibleLoginJob>();
   private readonly resolveAccount: (internalAccountId: string) => string | null;
   private readonly resolveEndpoint: ((accountId: string) => McpEndpointConfig | null) | null;
@@ -762,21 +789,48 @@ export class McpXhsProvider implements XhsProvider {
     this.resolveAccount = options.resolveAccount ?? ((id) => id);
     this.resolveEndpoint = options.resolveEndpoint ?? null;
     this.runVisibleLogin = options.runVisibleLogin ?? runVisibleLoginHelper;
+    this.runAgentLogin = options.runAgentLogin ?? requestAgentLogin;
+    const vl = this.cfg.visible_login;
+    if (vl && !vl.agent_dir && !(vl.helper_path && vl.data_dir)) {
+      throw new ValidationError('mcp.visible_login', 'needs agent_dir, or helper_path together with data_dir');
+    }
+    // A pool instance serves exactly one account: it may not also be an env-pinned account's or the research instance.
+    const poolUrls = new Set<string>();
+    for (const [name, ep] of Object.entries(this.cfg.instance_pool ?? {})) {
+      if (!INSTANCE_NAME_RE.test(name) || name === 'research') throw new ValidationError(`mcp.instance_pool.${name}`, 'instance names are letters, digits, . _ - (and not "research")');
+      const norm = normalizeEndpointUrl(ep.url);
+      if (poolUrls.has(norm)) throw new ValidationError(`mcp.instance_pool.${name}.url`, 'duplicate pool endpoint across instances/sites');
+      poolUrls.add(norm);
+      if (this.envOwners.has(norm) || (this.cfg.research_endpoint && normalizeEndpointUrl(this.cfg.research_endpoint.url) === norm)) {
+        throw new ValidationError(`mcp.instance_pool.${name}.url`, `endpoint ${ep.url} is already configured for another account or the research instance`);
+      }
+    }
     this.runLocalInstance = options.startLocalInstance ?? startLocalInstanceProcess;
     this.runDmSend = options.runDmSend ?? runDmSendHelper;
     this.probePort = options.probePort ?? probePortFree;
     const visibleLogin: XhsVisibleLoginApi | undefined = this.cfg.visible_login
-      ? { start: (accountId) => this.startVisibleLogin(accountId), status: (accountId) => this.visibleLoginStatus(accountId) }
+      ? {
+          windowHere: !this.cfg.visible_login.agent_dir,
+          start: (accountId) => this.startVisibleLogin(accountId),
+          cancel: (accountId) => this.cancelVisibleLogin(accountId),
+          status: (accountId) => this.visibleLoginStatus(accountId),
+        }
       : undefined;
     const localInstance: XhsLocalInstanceApi | undefined = this.cfg.local_instances
       ? { start: (accountId, opts) => this.startLocalInstance(accountId, opts?.reserved_ports ?? [], opts?.known_port ?? null) }
       : undefined;
+    const pool = this.cfg.instance_pool;
+    const instancePool: XhsInstancePoolApi | undefined =
+      pool && Object.keys(pool).length > 0 ? { list: () => Object.entries(pool).map(([instance, ep]) => ({ instance, url: normalizeEndpointUrl(ep.url), ...(ep.rednote ? { site: 'rednote' as const } : {}) })) } : undefined;
     this.auth = {
-      status: (accountId) => this.authStatus(accountId),
+      identity: (accountId) => this.accountIdentity(accountId),
+      profile: (accountId) => this.accountIdentity(accountId, true),
+      status: (accountId, options) => this.authStatus(accountId, options?.freshIdentity),
       loginQrcode: (accountId) => this.authLoginQrcode(accountId),
       logout: (accountId) => this.authLogout(accountId),
       ...(visibleLogin ? { visibleLogin } : {}),
       ...(localInstance ? { localInstance } : {}),
+      ...(instancePool ? { instancePool } : {}),
     };
   }
 
@@ -857,7 +911,7 @@ export class McpXhsProvider implements XhsProvider {
     const keyword = (query ?? '').trim();
     if (!keyword) return fail('UNAVAILABLE', 'search query is empty');
     const filters: Record<string, string> = {};
-    if (opts.sort) filters.sort_by = SORT_BY[opts.sort];
+    if (opts.sort && opts.sort !== 'general') filters.sort_by = SORT_BY[opts.sort];
     const windowDays = opts.published_within_days;
     const hasWindow = windowDays !== undefined && Number.isFinite(windowDays);
     if (hasWindow) {
@@ -872,7 +926,20 @@ export class McpXhsProvider implements XhsProvider {
     return this.readWithLogin(
       ep,
       async () => {
-        const data = parseToolJson(await this.call(ep, 'search_feeds', args, 'read'));
+        let text: string;
+        try {
+          text = await this.call(ep, 'search_feeds', args, 'read');
+        } catch (err) {
+          // Some domestic search pages omit this group. Retry only this known
+          // UI incompatibility, on the same session; retain exact date filtering below.
+          if (!(err instanceof McpError) || err.kind !== 'tool' || !filters.publish_time
+            || !/筛选面板里没有「发布时间」这一组/.test(err.message)) throw err;
+          const { publish_time: _publishTime, ...remaining } = filters;
+          const fallback: Record<string, unknown> = { keyword };
+          if (Object.keys(remaining).length > 0) fallback.filters = remaining;
+          text = await this.call(ep, 'search_feeds', fallback, 'read');
+        }
+        const data = parseToolJson(text);
         return feedsOf(data)
           .map(mapFeed)
           .filter((n): n is XhsNoteSummary => n !== null)
@@ -1153,12 +1220,25 @@ export class McpXhsProvider implements XhsProvider {
     return fail('REQUIRES_REVIEW', `私信${DM_SEND_UNKNOWN_MARK}，请在小红书中确认后再登记，不要重试：${outcome.detail}`);
   }
 
+  private actualSite(url: string): 'mainland' | 'rednote' | null {
+    const entry=Object.entries(this.cfg.instance_pool ?? {}).find(([,ep])=>normalizeEndpointUrl(ep.url)===normalizeEndpointUrl(url));
+    if(!entry)return null;
+    const cfg=this.cfg.visible_login;
+    return cfg?.agent_dir ? readLoginSite(join(cfg.agent_dir,entry[0]+'.site')) : cfg?.data_dir ? readLoginSite(join(cfg.data_dir,entry[0],'cookies.json.site')) : null;
+  }
+
+  private isRednoteEndpoint(url: string): boolean {
+    const actual=this.actualSite(url); if(actual)return actual==='rednote';
+    return [...Object.values(this.cfg.instance_pool ?? {}), ...Object.values(this.cfg.account_endpoints)].some(p => p.rednote && normalizeEndpointUrl(p.url) === normalizeEndpointUrl(url));
+  }
+
   /** The instance name whose session may send for this account, or why it may not. */
   private dmSenderReady(accountId: string, cfg: McpDmSenderConfig): string | ProviderFailure {
     const instance = this.instanceName(accountId);
     if (typeof instance !== 'string') return instance;
     const ep = this.requireAccountEndpoint(accountId);
     if (!isEndpoint(ep)) return ep;
+    if (this.isRednoteEndpoint(ep.url)) return fail('UNAVAILABLE', 'Rednote 测试账号仅支持资料读取，不支持发送私信');
     if (!isLoopbackUrl(ep.url)) {
       return fail('UNAVAILABLE', `账号「${instance}」的实例在其他机器上（${ep.url}），本机没有它的登录会话，无法代为发送私信`);
     }
@@ -1195,9 +1275,32 @@ export class McpXhsProvider implements XhsProvider {
   }
 
   /** Concurrent status requests for one instance (console polling, fleet sync) share a single live probe. */
-  private authStatus(accountId: string | null): Promise<ProviderResult<XhsLoginStatus>> {
+  private identityReads = new Map<string, Promise<ProviderResult<XhsLoginStatus>>>();
+  private accountIdentity(accountId: string, full = false): Promise<ProviderResult<XhsLoginStatus>> {
+    const ep=this.authEndpoint(accountId);if(!isEndpoint(ep))return Promise.resolve(ep);
+    const key=ep.key+(full?':profile':':identity');
+    const prior=this.identityReads.get(key);if(prior)return prior;
+    const read=(async(): Promise<ProviderResult<XhsLoginStatus>>=>{
+      const tool=full?'get_my_profile':'get_my_identity';
+      const tools=await this.tools(ep);
+      if(!tools.some(t=>t.name===tool))return this.authStatus(accountId,true);
+      const payload=parseToolJson(await this.call(ep,tool,full?{tab:'note'}:{},'read'));
+      const identity=identityFromMyProfile(payload);
+      const profile=profileFromMyProfile(payload);
+      const root=Array.isArray(payload)?{}:isObject(payload.userBasicInfo)?payload:obj(payload.data);
+      const id=full?identity.platform_user_id:strOrNull(root.userId);
+      if(!id||!profile.nickname||(!full&&!/^[a-f0-9]{24}$/.test(id)))return fail('REQUIRES_AUTH','真实账号身份尚未确认');
+      profile.site=this.isRednoteEndpoint(ep.url)?'rednote':'mainland';
+      if(profile.site==='rednote')profile.notes=profile.notes.map(n=>({...n,url:n.url.replace('https://www.xiaohongshu.com/explore/','https://www.rednote.com/discovery/item/')}));
+      return {ok:true,data:{logged_in:true,username:profile.nickname,platform_user_id:id,red_id:profile.red_id,profile,detail:full?'Own profile loaded':'Identity verified without notes',endpoint_label:ep.label}};
+    })().catch((e:unknown)=>fail('UNAVAILABLE',e instanceof Error?e.message:'身份读取失败',true)).finally(()=>this.identityReads.delete(key));
+    this.identityReads.set(key,read);return read;
+  }
+
+  private authStatus(accountId: string | null, freshIdentity = false): Promise<ProviderResult<XhsLoginStatus>> {
     const ep = this.authEndpoint(accountId);
     if (!isEndpoint(ep)) return Promise.resolve(ep);
+    if (freshIdentity) return (this.statusInFlight.get(ep.key) ?? Promise.resolve()).then(() => this.probeAuthStatus(ep, true));
     const inFlight = this.statusInFlight.get(ep.key);
     if (inFlight) return inFlight;
     const probe = this.probeAuthStatus(ep).finally(() => this.statusInFlight.delete(ep.key));
@@ -1213,7 +1316,7 @@ export class McpXhsProvider implements XhsProvider {
     return false;
   }
 
-  private async probeAuthStatus(ep: Endpoint): Promise<ProviderResult<XhsLoginStatus>> {
+  private async probeAuthStatus(ep: Endpoint, freshIdentity = false): Promise<ProviderResult<XhsLoginStatus>> {
     const login = await this.checkLogin(ep, true);
     if (isFailure(login)) return login;
     if (login.state === 'unknown') {
@@ -1231,7 +1334,7 @@ export class McpXhsProvider implements XhsProvider {
     if (loginReportedLoggedOut && this.loginPending(ep)) return loggedOut('login pending; identity check skipped until the session logs in');
     const nowMs = this.clock.now().getTime();
     const cached = this.identityCache.get(ep.key);
-    if (!loginReportedLoggedOut && cached && cached.username === login.username && nowMs - cached.at < IDENTITY_CACHE_TTL_MS) {
+    if (!freshIdentity && !loginReportedLoggedOut && cached && cached.username === login.username && nowMs - cached.at < IDENTITY_CACHE_TTL_MS) {
       return {
         ok: true,
         data: {
@@ -1258,6 +1361,11 @@ export class McpXhsProvider implements XhsProvider {
         const payload = parseToolJson(await this.call(ep, 'get_my_profile', { tab: 'note' }, 'read'));
         const identity = identityFromMyProfile(payload);
         profile = profileFromMyProfile(payload);
+        if (profile) {
+          const rednote = this.isRednoteEndpoint(ep.url);
+          profile.site = rednote ? 'rednote' : 'mainland';
+          if (rednote) profile.notes = profile.notes.map(note => ({ ...note, url: note.url.replace('https://www.xiaohongshu.com/explore/', 'https://www.rednote.com/discovery/item/') }));
+        }
         platformUserId = identity.platform_user_id;
         redId = identity.red_id;
         identityDetail = platformUserId
@@ -1354,6 +1462,13 @@ export class McpXhsProvider implements XhsProvider {
       if (!fallback) return fail('UNAVAILABLE', NO_PUBLIC_ENDPOINT_REASON);
       return INSTANCE_NAME_RE.test(fallback) ? fallback : fail('UNAVAILABLE', `account id ${JSON.stringify(fallback)} cannot name an instance directory`);
     }
+    // Bound to a provisioned instance: its state directory is the pool name, not the account's.
+    const bound = this.lookupAccount(accountId).ep?.url;
+    if (bound) {
+      for (const [poolName, ep] of Object.entries(this.cfg.instance_pool ?? {})) {
+        if (normalizeEndpointUrl(ep.url) === normalizeEndpointUrl(bound)) return poolName;
+      }
+    }
     let name: string | null;
     try {
       name = this.resolveAccount(accountId) ?? accountId;
@@ -1363,9 +1478,28 @@ export class McpXhsProvider implements XhsProvider {
     return INSTANCE_NAME_RE.test(name) ? name : fail('UNAVAILABLE', `account id ${JSON.stringify(name)} cannot name an instance directory (letters, digits, . _ - only)`);
   }
 
+  private async cancelVisibleLogin(accountId: string): Promise<ProviderResult<{ detail: string }>> {
+    const instance = this.instanceName(accountId);
+    if (typeof instance !== 'string') return instance;
+    const cfg = this.cfg.visible_login!;
+    if (cfg.agent_dir) {
+      const stopped = await requestAgentCancel(cfg.agent_dir, instance);
+      if (!stopped.ok) return fail('UNAVAILABLE', stopped.detail, true);
+    } else {
+      const controller = this.visibleControllers.get(instance);
+      if (!controller && !this.visibleJobs.has(instance)) return fail('UNAVAILABLE', 'cannot confirm the old login process has stopped', true);
+      controller?.abort();
+    }
+    await this.visibleCompletions.get(instance);
+    const now = this.clock.iso();
+    const job = this.visibleJobs.get(instance);
+    this.visibleJobs.set(instance, { ...(job ?? { instance, started_at: now, expires_at: now, qr: null }), state: 'failed', finished_at: now, detail: 'login cancelled' });
+    return { ok: true, data: { detail: 'previous login stopped' } };
+  }
+
   private async startVisibleLogin(accountId: string | null): Promise<ProviderResult<XhsVisibleLoginJob>> {
     const cfg = this.cfg.visible_login;
-    if (!cfg) return fail('UNAVAILABLE', 'visible login is not configured (XHS_LOGIN_HELPER / XHS_MCP_DATA_DIR)');
+    if (!cfg) return fail('UNAVAILABLE', 'visible login is not configured (XHS_LOGIN_HELPER / XHS_MCP_DATA_DIR or XHS_LOGIN_AGENT_DIR)');
     const ep = this.authEndpoint(accountId);
     if (!isEndpoint(ep)) return ep;
     const instance = this.instanceName(accountId);
@@ -1377,17 +1511,31 @@ export class McpXhsProvider implements XhsProvider {
       );
     }
     const running = this.visibleJobs.get(instance);
-    if (running?.state === 'running') return { ok: true, data: { ...running } };
-    try {
-      accessSync(cfg.helper_path, fsConstants.X_OK);
-    } catch {
-      return fail('UNAVAILABLE', `login helper ${cfg.helper_path} is missing or not executable; build it with scripts/xhs-mcp-fleet.sh build-login-helper`);
-    }
-    const instanceDir = join(cfg.data_dir, instance);
-    if (!existsSync(instanceDir)) {
-      return fail('UNAVAILABLE', `no state directory ${instanceDir} for instance ${instance}; start the instance with scripts/xhs-mcp-fleet.sh first`);
-    }
+    if (running?.state === 'running') return { ok: true, data: this.jobView(running) };
     const timeoutMs = cfg.timeout_ms ?? DEFAULT_VISIBLE_LOGIN_TIMEOUT_MS;
+    const controller = new AbortController();
+    this.visibleControllers.set(instance, controller);
+    let qrPath: string;
+    let window: () => Promise<{ ok: boolean; detail: string }>;
+    if (cfg.agent_dir) {
+      // The agent checks the instance directory itself: this process may not even be allowed to see it.
+      const spoolDir = cfg.agent_dir;
+      qrPath = agentQrPath(spoolDir, instance);
+      window = () => this.runAgentLogin({ spoolDir, instance, timeoutMs });
+    } else {
+      const helperPath = cfg.helper_path!;
+      try {
+        accessSync(helperPath, fsConstants.X_OK);
+      } catch {
+        return fail('UNAVAILABLE', `login helper ${helperPath} is missing or not executable; build it with scripts/xhs-mcp-fleet.sh build-login-helper`);
+      }
+      const instanceDir = join(cfg.data_dir!, instance);
+      if (!existsSync(instanceDir)) {
+        return fail('UNAVAILABLE', `no state directory ${instanceDir} for instance ${instance}; start the instance with scripts/xhs-mcp-fleet.sh first`);
+      }
+      qrPath = join(instanceDir, 'login-qr.png');
+      window = () => this.runVisibleLogin({ signal: controller.signal, helperPath, cookiesPath: join(instanceDir, 'cookies.json'), timeoutMs, qrPath });
+    }
     const nowMs = this.clock.now().getTime();
     const job: XhsVisibleLoginJob = {
       state: 'running',
@@ -1395,11 +1543,13 @@ export class McpXhsProvider implements XhsProvider {
       started_at: new Date(nowMs).toISOString(),
       finished_at: null,
       expires_at: new Date(nowMs + timeoutMs).toISOString(),
-      detail: `login window opened on this host for ${ep.label}; scan the QR code in that window`,
+      detail: `login window opened for ${ep.label}; scan the QR code it shows`,
+      qr: null,
     };
     this.visibleJobs.set(instance, job);
+    this.qrPaths.set(instance, qrPath);
     this.pendingLogin.set(ep.key, nowMs + timeoutMs);
-    void this.runVisibleLogin({ helperPath: cfg.helper_path, cookiesPath: join(instanceDir, 'cookies.json'), timeoutMs })
+    const completion = window()
       .catch((err: unknown) => ({ ok: false, detail: `login helper failed: ${(err as Error)?.message ?? String(err)}` }))
       .then((outcome) => {
         job.state = outcome.ok ? 'succeeded' : 'failed';
@@ -1410,7 +1560,16 @@ export class McpXhsProvider implements XhsProvider {
         this.identityCache.delete(ep.key);
         this.pendingLogin.delete(ep.key);
       });
-    return { ok: true, data: { ...job } };
+    this.visibleCompletions.set(instance, completion);
+    return { ok: true, data: this.jobView(job) };
+  }
+
+  /** A copy of the job with the QR code its window shows right now (only while it runs). */
+  private jobView(job: XhsVisibleLoginJob): XhsVisibleLoginJob {
+    const qrPath = this.qrPaths.get(job.instance);
+    const endpoint=Object.entries(this.cfg.instance_pool ?? {}).find(([name])=>name===job.instance)?.[1]?.url;
+    return { ...job, site: (qrPath ? readLoginSite(qrPath+'.site') : null) ?? (endpoint ? this.actualSite(endpoint) : null), qr: job.state === 'running' && qrPath ? readLoginQr(qrPath) : null,
+      progress: job.state === 'running' && qrPath ? readLoginProgress(qrPath) : null };
   }
 
   /**
@@ -1492,7 +1651,7 @@ export class McpXhsProvider implements XhsProvider {
     const instance = this.instanceName(accountId);
     if (typeof instance !== 'string') return null;
     const job = this.visibleJobs.get(instance);
-    return job ? { ...job } : null;
+    return job ? this.jobView(job) : null;
   }
 
   // ── internals ──────────────────────────────────────────────────────────────
@@ -1502,6 +1661,7 @@ export class McpXhsProvider implements XhsProvider {
    * overlapping calls pile browsers onto one session). A failed call does not block the queue.
    */
   private callTool(ep: Endpoint, tool: string, args: Record<string, unknown>): ReturnType<McpHttpClient['callTool']> {
+    if (this.isRednoteEndpoint(ep.url) && !['check_login_status','get_my_profile','get_my_identity','delete_cookies'].includes(tool)) return Promise.reject(new McpError('tool', 'Rednote test reader only permits account profile reads and session cleanup')); 
     const prev = this.lanes.get(ep.lane) ?? Promise.resolve();
     const run = prev.then(() => ep.client.callTool(tool, args));
     const tail = run.catch(() => undefined);
@@ -1619,7 +1779,8 @@ export class McpXhsProvider implements XhsProvider {
     const cached = this.toolCache.get(ep.key);
     if (cached && nowMs - cached.at < TOOL_CACHE_TTL_MS) return cached.tools;
     try {
-      const tools = await ep.client.listTools();
+      const available = await ep.client.listTools();
+      const tools = this.isRednoteEndpoint(ep.url) ? available.filter(t => ['check_login_status','get_my_profile','get_my_identity','delete_cookies'].includes(t.name)) : available;
       this.toolCache.set(ep.key, { tools, at: nowMs });
       return tools;
     } catch (err) {

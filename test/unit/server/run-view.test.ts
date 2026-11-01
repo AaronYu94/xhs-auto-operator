@@ -76,7 +76,7 @@ describe('run view: what an operator sees instead of the raw run record', () => 
       summarizeStep('discover', { runs: [{ status: 'SUCCEEDED', posts_discovered: 2, comments_scanned: 14, users_evaluated: 10, qualified: 4 }, { status: 'FAILED' }] }),
       '搜了 2 次，读了 2 篇笔记、14 条评论，看了 10 个人，找到 4 位像要买车的（有 1 次没搜成）',
     );
-    assert.equal(summarizeStep('prepare_outreach', { prepared: 11, by_status: { READY_FOR_REVIEW: 9, BLOCKED: 2 } }), '写好 11 条私信草稿，9 条等你看一眼，2 条发之前被拦下了');
+    assert.equal(summarizeStep('prepare_outreach', { prepared: 11, by_status: { READY_FOR_REVIEW: 9, BLOCKED: 2 } }), '写好 11 条私信草稿，9 条待审核，2 条发之前被拦下了');
     assert.equal(summarizeStep('assign_leads', {}), null);
     assert.equal(explainProblem('ECONNREFUSED 127.0.0.1:18060'), '这台机器上的账号服务没在运行，去「账号」页点「重新连接」。');
     assert.equal(explainProblem('本次没有发现或更新的线索需要研究'), '本次没有发现或更新的线索需要研究');
@@ -115,11 +115,11 @@ describe('run view: blocked vs nothing to do', () => {
     assert.equal(idle.summary, '没有待生成私信的已分配线索');
     assert.doesNotMatch(v.advice ?? '', /写私信草稿/, 'the idle step is not listed next to the blocked ones');
     // both blocked steps share one cause, said once, and it names the session that logged out
-    assert.equal((v.advice ?? '').match(/找客户用的号掉登录了/g)?.length, 1);
+    assert.equal((v.advice ?? '').match(/研究账号登录已失效/g)?.length, 1);
   });
 
   it('a logged-out search session is named, a logged-out account keeps the generic wording', () => {
-    assert.match(explainProblem(RESEARCH_LOGGED_OUT) ?? '', /找客户用的号/);
-    assert.match(explainProblem('REQUIRES_AUTH: Xiaohongshu session not logged in on account xhs-hz-official') ?? '', /^账号掉登录了/);
+    assert.match(explainProblem(RESEARCH_LOGGED_OUT) ?? '', /研究账号/);
+    assert.match(explainProblem('REQUIRES_AUTH: Xiaohongshu session not logged in on account xhs-hz-official') ?? '', /^账号登录已失效/);
   });
 });

@@ -1,3 +1,4 @@
+import { requireAccountDuty } from '../../../operator/account-duties.ts';
 /**
  * Appointments (spec §13–14): showroom visit proposals coming out of conversations or entered by a salesperson,
  * their confirmation, and the visit / no-show outcome. Every change is audited and keeps the funnel stage
@@ -96,6 +97,7 @@ export function getActiveAppointment(ctx: AppContext, leadId: string): Appointme
 export function upsertAppointment(ctx: AppContext, input: UpsertAppointmentInput): Appointment {
   const leadId = requireText(input?.lead_id, 'lead_id');
   const accountId = requireText(input.account_id, 'account_id');
+  requireAccountDuty(ctx, accountId, 'sales');
   const actor = input.actor?.trim() || DEFAULT_ACTOR;
   const scheduledFor = normalizeIso(input.scheduled_for, 'scheduled_for');
   const timeText = typeof input.time_text === 'string' && input.time_text.trim() ? input.time_text.trim() : null;

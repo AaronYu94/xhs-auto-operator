@@ -47,3 +47,6 @@ cannibalisation / mass templates), checks platform compliance, and applies the p
 CHANGES_REQUIRED, cross-account near-duplicate → CHANGES_REQUIRED with `similar_post_id`, contact info → compliance
 failure, AUTO → SCHEDULED at the account-type slot, customer story stays IN_REVIEW, approve / reject rules, approval
 after offer expiry refused.
+
+## Worker responsibilities and account resources
+See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks require explicitly assigned responsibilities and an authorized account from the same dealer. Accounts remain shared identity/session resources; their legacy duty fields are compatibility metadata. Ordinary business entry points retain their existing identity, capability and review guards. Workers V1 cannot send messages, reply, like or publish, regardless of assigned responsibility.

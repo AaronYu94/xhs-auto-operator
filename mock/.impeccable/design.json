@@ -1,0 +1,168 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-10-27T04:04:35.732609+00:00",
+  "title": "Design System: 驭客 Steer — Mock workspaces",
+  "extensions": {
+    "source": "mock/accounts.html",
+    "scope": {
+      "included": [
+        "mock/accounts.html",
+        "mock/overview.html",
+        "mock/leads.html",
+        "mock/conversations.html",
+        "mock/content.html",
+        "mock/vehicles.html",
+        "mock/intel.html",
+        "mock/settings.html"
+      ],
+      "excluded": [
+        "production",
+        "root design system"
+      ],
+      "sync": "python3 mock/ui/sync.py embeds mock/ui/workspace.css into seven destinations; accounts remains the independent inline reference",
+      "legacyControls": "controls.css and controls.js are no longer embedded"
+    },
+    "shadows": [
+      {
+        "name": "tablet-inspector",
+        "value": "-8px 0 24px #0001",
+        "purpose": "Modal inspector at ≤900px, removed at ≤640px."
+      },
+      {
+        "name": "mobile-navigation",
+        "value": "8px 0 30px #0002",
+        "purpose": "Open mobile navigation."
+      },
+      {
+        "name": "toast",
+        "value": "0 6px 24px #0002",
+        "purpose": "Transient feedback."
+      }
+    ],
+    "motion": [
+      {
+        "name": "button-background",
+        "value": "background .12s",
+        "purpose": "Hover feedback."
+      },
+      {
+        "name": "busy-check",
+        "value": "spin 1s linear infinite",
+        "purpose": "Simulated login check."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "animation:none!important;transition:none!important",
+        "purpose": "Applied under prefers-reduced-motion:reduce."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "compact-desktop",
+        "value": "1200px"
+      },
+      {
+        "name": "modal-inspector",
+        "value": "900px"
+      },
+      {
+        "name": "phone",
+        "value": "640px"
+      }
+    ],
+    "focus": {
+      "value": "2px solid var(--primary)",
+      "offset": "2px",
+      "searchOffset": "3px"
+    },
+    "pageStructures": {
+      "accounts": "Register with on-demand inspector; approved inline source reference",
+      "overview": "Main/side split",
+      "leads": "On-demand inspector; replaces list at ≤900px",
+      "conversations": "Customer list and thread master-detail",
+      "content": "Weekly schedule",
+      "vehicles": "Image grid",
+      "intel": "Tables",
+      "settings": "Local navigation and forms"
+    }
+  },
+  "components": [
+    {
+      "name": "Primary button",
+      "kind": "button",
+      "description": "Primary button extracted from accounts.html.",
+      "html": "<button class=\"ds-button\">添加账号</button>",
+      "css": ".ds-button{height:30px;padding:0 10px;border:1px solid var(--border,#dcdce2);border-radius:5px;font:500 12px var(--font, -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif);cursor:pointer;transition:background .12s;}.ds-button{background:var(--primary,#5d5bd6);color:white;border-color:transparent;}.ds-button:hover{background:var(--primary-hover,#504ec3)}.ds-button:focus-visible{outline:2px solid var(--primary,#5d5bd6);outline-offset:2px}",
+      "refersTo": "button-primary"
+    },
+    {
+      "name": "Secondary button",
+      "kind": "button",
+      "description": "Secondary button extracted from accounts.html.",
+      "html": "<button class=\"ds-button\">检测登录</button>",
+      "css": ".ds-button{height:30px;padding:0 10px;border:1px solid var(--border,#dcdce2);border-radius:5px;font:500 12px var(--font, -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif);cursor:pointer;transition:background .12s;}.ds-button{background:var(--bg,#fff);color:var(--ink,#252529);}.ds-button:hover{background:var(--hover,#f0f0f2)}.ds-button:focus-visible{outline:2px solid var(--primary,#5d5bd6);outline-offset:2px}",
+      "refersTo": "button-secondary"
+    },
+    {
+      "name": "Quiet button",
+      "kind": "button",
+      "description": "Quiet button extracted from accounts.html.",
+      "html": "<button class=\"ds-quiet\">暂停运营</button>",
+      "css": ".ds-quiet{height:30px;padding:0 10px;border:1px solid transparent;border-radius:5px;background:none;color:var(--muted,#686872);font:500 12px var(--font, -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif);cursor:pointer}.ds-quiet:hover{background:var(--hover,#f0f0f2)}.ds-quiet:focus-visible{outline:2px solid var(--primary,#5d5bd6);outline-offset:2px}"
+    },
+    {
+      "name": "Account input",
+      "kind": "input",
+      "description": "Account input extracted from accounts.html.",
+      "html": "<label class=\"ds-label\">小红书昵称<input class=\"ds-input\" placeholder=\"输入账号昵称\"></label>",
+      "css": ".ds-label{display:grid;gap:7px;font:12px var(--font, -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif);color:var(--ink,#252529)}.ds-input{height:34px;padding:0 10px;border:1px solid var(--border,#dcdce2);border-radius:5px;background:var(--bg,#fff);color:var(--ink,#252529);font:12px var(--font, -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif)}.ds-input:focus-visible{outline:2px solid var(--primary,#5d5bd6);outline-offset:2px}"
+    },
+    {
+      "name": "Current navigation",
+      "kind": "nav",
+      "description": "Current navigation extracted from accounts.html.",
+      "html": "<a class=\"ds-nav\" href=\"#accounts\" aria-current=\"page\">账号</a>",
+      "css": ".ds-nav{height:32px;padding:0 10px;display:flex;align-items:center;border-radius:5px;background:var(--selected,#ededf2);color:var(--ink,#252529);font:550 12px var(--font, -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif);text-decoration:none}.ds-nav:hover{background:var(--hover,#f0f0f2)}.ds-nav:focus-visible{outline:2px solid var(--primary,#5d5bd6);outline-offset:2px}",
+      "refersTo": "navigation-current"
+    },
+    {
+      "name": "Model tag",
+      "kind": "chip",
+      "description": "Model tag extracted from accounts.html.",
+      "html": "<span class=\"ds-tag\">i3</span>",
+      "css": ".ds-tag{font:10px var(--font, -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif);padding:2px 6px;border-radius:4px;background:var(--hover,#f0f0f2);color:var(--muted,#686872)}",
+      "refersTo": "tag"
+    },
+    {
+      "name": "Unchecked account state",
+      "kind": "custom",
+      "description": "Unchecked account state extracted from accounts.html.",
+      "html": "<span class=\"ds-state\">登录未检测</span>",
+      "css": ".ds-state{display:inline-flex;align-items:center;gap:6px;font:11px var(--font, -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif);color:var(--muted,#686872)}.ds-state:before{content:\"\";width:7px;height:7px;border:1px dashed currentColor;border-radius:50%}"
+    }
+  ],
+  "narrative": {
+    "northStar": "Operate",
+    "overview": "An operational workspace for comparing account state and acting on one account at a time. Neutral navigation, compact controls and a continuous register establish the hierarchy; the inspector appears only when requested. The approved tokens now govern all eight standalone mocks, with task-specific destination layouts.",
+    "keyCharacteristics": [
+      "Integrated neutral navigation",
+      "Compact toolbar and dense register",
+      "On-demand account inspector",
+      "Preserved logo and fictional account avatars"
+    ],
+    "rules": [],
+    "dos": [
+      "Do preserve the 驭客 name, logo geometry and account identity imagery.",
+      "Do retain explicit unknown, unchecked and mock states.",
+      "Do keep account state and actions readable in both themes.",
+      "Do expose secondary profile, capability and voice detail on demand.",
+      "Do maintain the approved tokens across all eight mocks, preserving each page's task-specific structure."
+    ],
+    "donts": [
+      "Don't reintroduce repeated account cards, KPI hero tiles or oversized page headings on this surface.",
+      "Don't present fictional avatars or simulated checks as verified account data.",
+      "Don't propagate mock changes into production without a separate request.",
+      "Don't place the internal Operate direction contract in browser HTML."
+    ]
+  }
+}

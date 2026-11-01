@@ -136,6 +136,7 @@ alias that logs in as root:
 ```bash
 scripts/deploy.sh setup   <ssh-host>   # once: pinned xiaohongshu-mcp + Chromium + Node 24, users, secrets, systemd units
 scripts/deploy.sh release <ssh-host>   # every release: upload source, npm run build on the server, DB backup, restart
+XHS_MCP_SRC=<xiaohongshu-mcp checkout> scripts/deploy.sh login-helper <ssh-host>   # once (needs Go here): login windows
 ```
 
 - `deploy/server/setup.sh` is idempotent. It installs Node.js 24 from the Aliyun mirror (sha256 checked against
@@ -143,15 +144,23 @@ scripts/deploy.sh release <ssh-host>   # every release: upload source, npm run b
   (pinned sha256) read-only under `/opt/xhs-mcp`, adds 4 GB swap, and creates the service users `xhs` (app) and
   `xhsmcp` (instances).
 - Instances: `xhs-mcp@research` on `127.0.0.1:18060` and `xhs-mcp@slot1…slotN` on `18061…` (`MCP_SLOTS`, default 5),
-  each with its own session in `/var/lib/xhs-mcp/<instance>`. `XHS_MCP_ACCOUNTS` stays empty: bind each account to its
-  slot in the console (账号 → 实例地址 `http://127.0.0.1:1806N/mcp`).
+  each with its own session in `/var/lib/xhs-mcp/<instance>`. `XHS_MCP_ACCOUNTS` stays empty and `XHS_MCP_POOL` lists the
+  slots: 账号 → 准备登录环境 binds an account to a slot no account has ever used (a removed account's slot is never
+  handed out again, its directory may still hold that session).
+- Logging in needs no one at the server: Xiaohongshu rejects QR logins scanned from a headless browser, so
+  `xhs-login-agent.service` (user `xhsmcp`) opens a real browser window under a virtual display (`xvfb-run`) and the
+  console's 扫码登录 dialog shows the QR code that window displays — including the second code Xiaohongshu asks for the
+  first time an account logs in from the server (「请通过验证 … 扫码验证身份」). The console only drops a request into
+  `/var/lib/xhs-login` (`xhsmcp:xhs`, 2770) and reads the QR code and result back; it never writes a session itself.
+  The window helper is built from source (`scripts/deploy.sh login-helper`, against the `MCP_VERSION` setup.sh pins);
+  until it is installed the agent does not start and 扫码登录 says it cannot prepare a QR code.
 - `xhs-operator.service` listens on `127.0.0.1:8080` only; database `/var/lib/xhs-operator/xhs-operator.db`, backups
   (14 newest) in `/var/lib/xhs-operator/backups` before every release.
 - Secrets are generated once into `/etc/xhs-operator/app.env` and `mcp.env` and never printed. Read the console password
   on the server: `grep CONSOLE_PASSWORD /etc/xhs-operator/app.env`.
 - Open the console through a tunnel: `ssh -N -L 8080:127.0.0.1:8080 <ssh-host>` → http://localhost:8080. Only port 22
   needs to be reachable, restricted to your own address.
-- Logs: `journalctl -u xhs-operator -f`, `journalctl -u xhs-mcp@slot1 -f`.
+- Logs: `journalctl -u xhs-operator -f`, `journalctl -u xhs-mcp@slot1 -f`, `journalctl -u xhs-login-agent -f`.
 
 ## 3b. Desktop app for store staff (HTTPS on the server IP)
 

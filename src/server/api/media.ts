@@ -1,13 +1,13 @@
 /**
  * Xiaohongshu images for the console. The console CSP only allows same-origin images, so account avatars and note
  * covers (Xiaohongshu CDN URLs stored in xhs_accounts.platform_profile) are fetched server-side through this proxy:
- * *.xhscdn.com only, always https, no redirects, image content types only, size-capped, small in-memory cache.
+ * *.xhscdn.com and *.rednotecdn.com only, always https, no redirects, image content types only, size-capped, small in-memory cache.
  * Requires a console session like every other route. Note-cover URLs are signed and expire: a failed fetch is a 502,
  * and the next login check stores fresh URLs.
  */
 import type { Reply, Router } from '../http.ts';
 
-export const XHS_IMAGE_HOST_RE = /^(?:[a-z0-9-]+\.)+xhscdn\.com$/;
+export const XHS_IMAGE_HOST_RE = /^(?:[a-z0-9-]+\.)+(?:xhscdn|rednotecdn)\.com$/;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10_000;
 const CACHE_MAX_ENTRIES = 200;

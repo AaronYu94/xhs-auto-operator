@@ -1,0 +1,8 @@
+# Compact login progress and Rednote avatar
+
+- Replaced the five-step checklist with one native progress bar and one current-step caption: login (1/2), then profile reading (2/2). Unknown-duration work is indeterminate; no invented time-based percentage. Ownership confirmation and background note sync remain independent and functional. Recovery actions remain available; unnecessary waiting counters and repeated prose are hidden.
+- Fixed the image proxy whitelist to accept subdomains of rednotecdn.com as well as xhscdn.com. Existing HTTPS, port/credential checks, no redirects, image-only/size limits and session authentication remain intact. Added accepted and deceptive-host rejection tests.
+- Root cause confirmed from stored 地蛋儿 profile: real avatar URL was present but rejected by the old whitelist. Source image returned HTTP200 image/webp. After deployment, computer use visually confirmed the actual avatar in both register and inspector. No database repair or re-login needed.
+- `npm run build`: typecheck, 1432 unit tests, build diagnostic passed. Local browser confirmed compact login, profile/ownership and completed binding with independent background note progress. Production browser confirmed the compact preparation state and actual avatar. The mechanical detector reported only existing backdrop tint and the intentional 2px radius on a 4px progress track.
+- Deployed three source files. Backup `/var/lib/xhs-operator/backups/simple-login-20261031T193934Z`; account rows unchanged. No login helper or MCP processes replaced, no social messages or publication.
+- Screenshot: `/tmp/steer-avatar-restored.png`.

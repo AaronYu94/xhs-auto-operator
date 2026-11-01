@@ -63,3 +63,9 @@ logged in / logged out / unreachable / wrong user / user bound elsewhere, capabi
 accounts, QR login audit without image data, endpoint validation (scheme, credentials, uniqueness, reset of auth state),
 session read model with env/db endpoint sources, simulation provider reported as not applicable, skill input validation.
 Live verification: `XHS_LIVE_MCP_URL=… node --test test/live/xhs-live.test.ts`.
+
+## Worker responsibilities and account resources
+See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks require explicitly assigned responsibilities and an authorized account from the same dealer. Accounts remain shared identity/session resources; their legacy duty fields are compatibility metadata. Ordinary business entry points retain their existing identity, capability and review guards. Workers V1 cannot send messages, reply, like or publish, regardless of assigned responsibility.
+
+## Automatic maintenance
+`syncAccountAuth` shares in-flight checks per database/account. `ensureAccountLoginEnvironment` prepares a missing isolated instance once before either login entry point. Background maintenance checks active bound accounts, defers during visible login, and retries transport failures with backoff. A stale check is system work; only a fresh confirmed authorization failure requires the user's phone.

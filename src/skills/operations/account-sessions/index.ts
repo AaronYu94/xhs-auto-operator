@@ -72,7 +72,17 @@ export interface AccountSessionRow {
   auth_detail: string | null;
   platform_user_id: string | null;
   capabilities: Partial<Record<XhsCapability, CapabilityView>>;
-  provider: { name: string; mode: string; login_api: boolean; login_window: boolean; local_instances: boolean };
+  provider: {
+    name: string;
+    mode: string;
+    login_api: boolean;
+    login_window: boolean;
+    /** the login window opens on the console's own screen (false: only its QR code is shown, e.g. on a server) */
+    login_window_here: boolean;
+    local_instances: boolean;
+    /** instances provisioned ahead of time that an account can be bound to from the console */
+    instance_pool: boolean;
+  };
   /** the account's own Xiaohongshu profile from its last confirmed login check (null until then) */
   platform_profile: XhsOwnProfile | null;
   platform_profile_at: string | null;
@@ -103,7 +113,17 @@ export function recordCapabilitySnapshots(ctx: AppContext, report: CapabilityRep
 }
 
 /** Probe the account's live session and persist its real login state. Never throws for provider failures. */
-export async function syncAccountAuth(ctx: AppContext, accountId: string): Promise<AccountAuthSyncResult> {
+const authChecks = new WeakMap<AppContext['db'], Map<string, Promise<AccountAuthSyncResult>>>();
+export function syncAccountAuth(ctx: AppContext, accountId: string): Promise<AccountAuthSyncResult> {
+  let checks = authChecks.get(ctx.db);
+  if (!checks) { checks = new Map(); authChecks.set(ctx.db, checks); }
+  const existing = checks.get(accountId);
+  if (existing) return existing;
+  const run = syncAccountAuthNow(ctx, accountId).finally(() => checks!.delete(accountId));
+  checks.set(accountId, run);
+  return run;
+}
+async function syncAccountAuthNow(ctx: AppContext, accountId: string): Promise<AccountAuthSyncResult> {
   const account = requireAccount(ctx, accountId);
   const report = await ctx.xhs.capabilities(account.id);
   const search = report.capabilities.search_public_content;
@@ -144,6 +164,10 @@ export async function syncAccountAuth(ctx: AppContext, accountId: string): Promi
         status = 'REQUIRES_AUTH';
         authState = 'requires_auth';
         reason = `${ACCOUNT_MISMATCH_DETAIL}（记录 ${platformUserId}，当前登录 ${verified}${who}），请用正确的账号重新扫码登录`;
+      } else if (platformUserId && !verified) {
+        status = 'REQUIRES_REVIEW';
+        authState = 'unknown';
+        reason = '本次未能核实账号身份，保留原账号资料，稍后自动检查';
       } else if (boundElsewhere) {
         status = 'REQUIRES_AUTH';
         authState = 'requires_auth';
@@ -204,13 +228,28 @@ export async function syncFleetAuth(ctx: AppContext, dealerId: string): Promise<
 }
 
 /** Logging in needs the account's own instance: refuse early, in the operator's language, with the fix. */
+const environmentStarts = new WeakMap<AppContext['db'], Map<string, Promise<void>>>();
+export function ensureAccountLoginEnvironment(ctx: AppContext, accountId: string, actor: string): Promise<void> {
+  let starts = environmentStarts.get(ctx.db);
+  if (!starts) { starts = new Map(); environmentStarts.set(ctx.db, starts); }
+  const existing = starts.get(accountId);
+  if (existing) return existing;
+  const run = (async () => {
+    const account = requireAccount(ctx, accountId);
+    if (ctx.xhs.endpointInfo?.(accountId).source === 'none' && (ctx.xhs.auth?.localInstance || ctx.xhs.auth?.instancePool)) await startAccountInstance(ctx, accountId, actor);
+    requireAccountInstance(ctx, ctx.db.table('xhs_accounts').require(account.id));
+  })().finally(() => starts!.delete(accountId));
+  starts.set(accountId, run);
+  return run;
+}
+
 function requireAccountInstance(ctx: AppContext, account: XhsAccount): void {
   if (!ctx.xhs.endpointInfo || ctx.xhs.endpointInfo(account.id).source !== 'none') return;
   const name = account.platform_account_id ?? account.id;
   throw new PolicyError(
     'xhs_account_no_endpoint',
     // Operator-facing: what to click, not what runs underneath (see src/server/humanize.ts for the same rule in pages).
-    `账号「${account.nickname}」还没有连接：在账号卡片上点「连接这个账号」，或在「高级设置」里填写它的账号服务地址，然后再扫码登录`,
+    `账号「${account.nickname}」还没有连接：登录服务暂不可用，系统正在处理`,
     { account_id: account.id },
   );
 }
@@ -227,7 +266,7 @@ export async function startAccountLogin(ctx: AppContext, accountId: string | nul
       mode: ctx.xhs.mode,
     });
   }
-  if (account) requireAccountInstance(ctx, account);
+  if (account) await ensureAccountLoginEnvironment(ctx, account.id, actor);
   const res = await ctx.xhs.auth.loginQrcode(account?.id ?? null);
   if (!res.ok) {
     throw new PolicyError(`xhs_login_${res.status.toLowerCase()}`, `无法获取登录二维码：${res.reason}`, {
@@ -295,7 +334,7 @@ export async function startLoginWindow(ctx: AppContext, accountId: string | null
       mode: ctx.xhs.mode,
     });
   }
-  if (account) requireAccountInstance(ctx, account);
+  if (account) await ensureAccountLoginEnvironment(ctx, account.id, actor);
   const res = await api.start(account?.id ?? null);
   if (!res.ok) {
     throw new PolicyError(`xhs_login_window_${res.status.toLowerCase()}`, `无法打开登录窗口：${res.reason}`, { status: res.status, account_id: account?.id ?? null });
@@ -329,6 +368,7 @@ export interface AccountInstanceResult {
 export async function startAccountInstance(ctx: AppContext, accountId: string, actor: string): Promise<AccountInstanceResult> {
   const account = requireAccount(ctx, accountId);
   const api = ctx.xhs.auth?.localInstance;
+  if (!api && ctx.xhs.auth?.instancePool) return bindPoolInstance(ctx, account, actor);
   if (!api) {
     throw new PolicyError(
       'xhs_local_instance_not_configured',
@@ -342,6 +382,7 @@ export async function startAccountInstance(ctx: AppContext, accountId: string, a
     const port = portOfUrl(other.mcp_endpoint_url ?? '');
     if (port !== null) reserved.push(port);
   }
+  for (const draft of ctx.db.all<{ endpoint: string }>('SELECT endpoint FROM account_onboarding WHERE endpoint IS NOT NULL')) { const p = portOfUrl(draft.endpoint); if (p !== null) reserved.push(p); }
   const bound = portOfUrl(account.mcp_endpoint_url ?? '');
   const res = await api.start(account.id, { reserved_ports: reserved, ...(bound === null ? {} : { known_port: bound }) });
   if (!res.ok) {
@@ -356,6 +397,49 @@ export async function startAccountInstance(ctx: AppContext, accountId: string, a
   });
   // Env-pinned accounts are refused by the provider, so binding here can only write this account's own new instance.
   return { account: setAccountEndpoint(ctx, account.id, res.data.url, actor), instance: res.data };
+}
+
+/**
+ * Bind the account to a provisioned instance nobody has used: an instance that ever served another account (even a
+ * removed one) is never handed out again, because its directory may still hold that account's session. Idempotent:
+ * an account already bound to a pool instance keeps it.
+ */
+function bindPoolInstance(ctx: AppContext, account: XhsAccount, actor: string): AccountInstanceResult {
+  const pool = ctx.xhs.auth!.instancePool!.list();
+  const own = account.mcp_endpoint_url ? normalizeEndpointUrl(account.mcp_endpoint_url) : null;
+  const mine = own === null ? undefined : pool.find((p) => p.url === own);
+  const view = (p: { instance: string; url: string }, started: boolean): XhsLocalInstance => ({
+    instance: p.instance,
+    url: p.url,
+    port: portOfUrl(p.url) ?? 0,
+    pid: null,
+    started,
+    detail: started ? '已为这个账号分配独立的登录环境' : '这个账号已经有自己的登录环境',
+  });
+  if (mine) return { account, instance: view(mine, false) };
+  const used = new Set(
+    ctx.db
+      .table('xhs_accounts')
+      .query('mcp_endpoint_url IS NOT NULL', [])
+      .map((a) => normalizeEndpointUrl(a.mcp_endpoint_url ?? '')),
+  );
+  for (const draft of ctx.db.all<{ endpoint: string }>('SELECT endpoint FROM account_onboarding WHERE endpoint IS NOT NULL')) used.add(normalizeEndpointUrl(draft.endpoint));
+  const free = pool.find((p) => p.site !== 'rednote' && !used.has(p.url));
+  if (!free) {
+    throw new PolicyError('xhs_instance_pool_exhausted', '准备好的登录环境都已经分给别的账号了：请联系驭客技术支持再加几个', {
+      account_id: account.id,
+      pool_size: pool.length,
+    });
+  }
+  const bound = setAccountEndpoint(ctx, account.id, free.url, actor);
+  ctx.audit.event({
+    actor,
+    action: 'account.instance_assigned',
+    entity_type: 'xhs_account',
+    entity_id: account.id,
+    details: { instance: free.instance, url: free.url },
+  });
+  return { account: bound, instance: view(free, true) };
 }
 
 /** Validate and normalize an instance URL: http(s) only, no embedded credentials (tokens come from env). */
@@ -382,6 +466,7 @@ export function setAccountEndpoint(ctx: AppContext, accountId: string, url: stri
   const next = url === null || !url.trim() ? null : validateEndpointUrl(url);
   const previous = account.mcp_endpoint_url ?? null;
   if (next !== null) {
+    if (ctx.db.get('SELECT id FROM account_onboarding WHERE endpoint = ?', next)) throw new PolicyError('endpoint_reserved', '这个登录环境正在用于扫码绑定，请使用其他环境');
     const clash = ctx.db
       .table('xhs_accounts')
       .query('mcp_endpoint_url IS NOT NULL AND id <> ?', [account.id])
@@ -456,7 +541,9 @@ export function getAccountSessions(ctx: AppContext, dealerId: string): AccountSe
         mode: ctx.xhs.mode,
         login_api: Boolean(ctx.xhs.auth),
         login_window: Boolean(ctx.xhs.auth?.visibleLogin),
+        login_window_here: ctx.xhs.auth?.visibleLogin?.windowHere ?? false,
         local_instances: Boolean(ctx.xhs.auth?.localInstance),
+        instance_pool: Boolean(ctx.xhs.auth?.instancePool),
       },
       platform_profile: account.platform_profile ?? null,
       platform_profile_at: account.platform_profile_at ?? null,

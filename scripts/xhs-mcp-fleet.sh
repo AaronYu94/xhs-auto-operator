@@ -117,11 +117,11 @@ case "$CMD" in
     build="$(mktemp -d)"
     trap 'rm -rf "$build"' EXIT
     # Built against the local source so browser binary and fingerprint seed handling match the running instances.
-    cp "$SCRIPT_DIR/../tools/xhs-visible-login/main.go" "$build/"
+    cp "$SCRIPT_DIR/../tools/xhs-visible-login/"*.go "$build/"
     { sed 's#^module .*#module xhs-visible-login#' "$src/go.mod"
       printf '\nrequire github.com/xpzouying/xiaohongshu-mcp v0.0.0\n\nreplace github.com/xpzouying/xiaohongshu-mcp => %s\n' "$src"; } > "$build/go.mod"
     cp "$src/go.sum" "$build/go.sum"
-    (cd "$build" && GOFLAGS=-mod=mod go build -o "$out" .)
+    (cd "$build" && GOFLAGS=-mod=mod go test ./... && GOFLAGS=-mod=mod go build -o "$out" .)
     echo "built $out"
     echo "Console login window: set XHS_LOGIN_HELPER=$out and XHS_MCP_DATA_DIR=$(cd "$DATA_DIR" 2>/dev/null && pwd || echo "$DATA_DIR")"
     ;;

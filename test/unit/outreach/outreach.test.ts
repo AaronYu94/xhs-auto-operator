@@ -168,19 +168,23 @@ describe('approval, sending and manual send', () => {
     const o = await prepareOutreach(w.ctx, lead.id);
     assert.equal(o.status, 'READY_FOR_REVIEW', 'REVIEW_REQUIRED policy still needs a human');
     assert.deepEqual(o.guard_results.filter((g) => !g.passed).map((g) => g.check), ['approval_policy']);
-    const sent = await approveOutreach(w.ctx, o.id, 'operator:王磊');
+    await approveOutreach(w.ctx, o.id, 'operator:王磊');
+    assert.equal(w.sim.sentMessages().length, 0, 'approval must not send');
+    const sent = await sendOutreach(w.ctx, o.id);
     assert.equal(sent.status, 'SENT');
     assert.match(sent.provider_message_id ?? '', /^sim-msg-/);
     assert.equal(w.sim.sentMessages()[0].to, 'u-send');
     assert.equal(w.ctx.db.table('leads').require(lead.id).stage, 'CONTACTED');
   });
 
-  it('AUTO policy sends immediately at or above auto_send_min_score and routes lower scores to review', async () => {
+  it('legacy AUTO policy always produces an unsent draft for human review', async () => {
     const w = createWorld({ send_messages: true });
     setDealerSetting(w, { outreach_approval_policy: 'AUTO' });
     const hot = await prepareOutreach(w.ctx, seedSignalLead(w, { user: 'u-hot', owner: WANG, score: 96 }).id);
-    assert.equal(hot.status, 'SENT');
-    assert.equal(hot.approved_by, 'policy:AUTO');
+    assert.equal(hot.status, 'READY_FOR_REVIEW');
+    assert.equal(hot.approved_by, null);
+    assert.equal(w.sim.sentMessages().length, 0);
+    await assert.rejects(sendOutreach(w.ctx, hot.id));
     const warm = await prepareOutreach(
       w.ctx,
       seedSignalLead(w, { user: 'u-warm', owner: I3, score: 70, text: '现在i3优惠多少', intent: { brand: 'BMW', model: 'i3', discount_intent: true, purchase_stage: 'price_shopping' } }).id,
@@ -188,7 +192,18 @@ describe('approval, sending and manual send', () => {
     assert.equal(warm.status, 'READY_FOR_REVIEW');
     const policy = warm.guard_results.find((g) => g.check === 'approval_policy')!;
     assert.equal(policy.passed, false);
-    assert.match(policy.detail, /低于自动发送阈值90/);
+    assert.match(policy.detail, /人工审核/);
+  });
+
+  it('legacy automatic approval cannot send until a human reviews it again', async () => {
+    const w = createWorld({ send_messages: true });
+    const o = await prepareOutreach(w.ctx, seedSignalLead(w, { user: 'u-legacy-auto', owner: WANG }).id);
+    w.ctx.db.table('outreach').update(o.id, { status: 'APPROVED', approved_by: 'policy:AUTO', approved_at: w.ctx.clock.iso() });
+    await assert.rejects(sendOutreach(w.ctx, o.id));
+    const reviewed = await approveOutreach(w.ctx, o.id, 'operator:王磊');
+    assert.equal(reviewed.approved_by, 'operator:王磊');
+    assert.equal(w.sim.sentMessages().length, 0);
+    assert.equal((await sendOutreach(w.ctx, o.id)).status, 'SENT');
   });
 
   it('provider failures never become SENT: retryable/unknown stay APPROVED, permanent failures are FAILED', async () => {
@@ -197,7 +212,8 @@ describe('approval, sending and manual send', () => {
     const o = await prepareOutreach(w.ctx, lead.id);
 
     withSend(w, async () => ({ ok: false, status: 'UNAVAILABLE', reason: 'network timeout', retryable: true }));
-    const retry = await approveOutreach(w.ctx, o.id, 'operator:王磊');
+    await approveOutreach(w.ctx, o.id, 'operator:王磊');
+    const retry = await sendOutreach(w.ctx, o.id);
     assert.equal(retry.status, 'APPROVED');
     assert.match(retry.blocked_reason ?? '', /network timeout/);
 

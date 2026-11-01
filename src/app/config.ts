@@ -41,6 +41,7 @@ export interface AppConfig {
   llm_env: Record<string, string | undefined>;
   /** decision-model environment passed to createDecisionProvider (DECISION_PROVIDER, AI_GATEWAY_API_KEY, DECISION_MODEL, AI_GATEWAY_BASE_URL) */
   decision_env: Record<string, string | undefined>;
+  image_env?: Record<string, string | undefined>;
   auth: { console_password: string | null; session_secret: string | null; cookie_secure: boolean };
   scheduler: { enabled: boolean; interval_ms: number };
   juguang: { webhook_token: string | null; default_dealer_id: string | null };
@@ -207,6 +208,7 @@ export function loadConfig(env: Env): AppConfig {
     xhs_default_token: blankToNull(env.XHS_MCP_TOKEN),
     llm_env,
     decision_env,
+    image_env: { IMAGE_PROVIDER: env.IMAGE_PROVIDER, IMAGE_MODEL: env.IMAGE_MODEL, STUDIO_TEXT_MODEL: env.STUDIO_TEXT_MODEL, AI_GATEWAY_API_KEY: env.AI_GATEWAY_API_KEY },
     auth: { console_password, session_secret, cookie_secure },
     scheduler,
     juguang,

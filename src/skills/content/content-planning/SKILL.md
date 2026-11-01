@@ -79,3 +79,6 @@ angle helpers, skill invocation and input validation. `test/unit/content-plannin
 consecutive daily "tomorrow + 7 days" runs keep every account at exactly its cadence in every planned period with one
 post per day and unique topics; an unplanned manual draft counts toward the cadence and keeps its day; replace with a
 shorter period does not let a progressed post outside it consume a slot.
+
+## Worker responsibilities and account resources
+See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks require explicitly assigned responsibilities and an authorized account from the same dealer. Accounts remain shared identity/session resources; their legacy duty fields are compatibility metadata. Ordinary business entry points retain their existing identity, capability and review guards. Workers V1 cannot send messages, reply, like or publish, regardless of assigned responsibility.

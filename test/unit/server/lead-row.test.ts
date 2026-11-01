@@ -138,7 +138,7 @@ describe('lead inbox legend', () => {
     const legend = html.slice(html.indexOf('<details class="legend"'), html.indexOf('</details>', html.indexOf('<details class="legend"')));
     assert.match(legend, /候选<span class="legend-n">1<\/span><\/div><div>分数未到合格线/);
     assert.match(legend, /流失<span class="legend-n">1<\/span>/);
-    assert.match(legend, /AI 看过他的原话：不是本地在市买家<span class="legend-n">1<\/span>/, '内部说法「大模型复核」不出现在页面上');
+    assert.match(legend, /Rovi 看过他的原话：不是本地在市买家<span class="legend-n">1<\/span>/, '内部说法「大模型复核」不出现在页面上');
     assert.doesNotMatch(legend, /已约好到店时间|正在谈价的线索|刚从公开内容里发现/, 'stages this store never reached are not explained');
     assert.match(legend, /关闭的线索不会被删除/);
   });

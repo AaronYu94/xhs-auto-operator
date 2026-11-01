@@ -125,6 +125,7 @@ export function registerOpsRoutes(router: Router, runtime: ServerRuntime): void 
 
   router.post('/api/workflow-runs/:id/resume', (rc) => {
     const { run } = engine.getRun(ctx, rc.params.id);
+    if (run.workflow === 'worker_manual_task') throw new AppError('worker_task_control_required', '请在 Workers 页面暂停 Worker 或手动重试失败任务', 409);
     if (engine.isExecuting(run.id)) throw new AppError('workflow_already_running', '该任务正在运行中', 409);
     if (run.status === 'SUCCEEDED') return json({ run });
     if (!RESUMABLE_STATUSES.includes(run.status)) throw new AppError('workflow_not_resumable', `状态为 ${run.status} 的任务不能恢复`, 409);
@@ -133,6 +134,8 @@ export function registerOpsRoutes(router: Router, runtime: ServerRuntime): void 
   });
 
   router.post('/api/workflow-runs/:id/cancel', async (rc) => {
+    const { run } = engine.getRun(ctx, rc.params.id);
+    if (run.workflow === 'worker_manual_task') throw new AppError('worker_task_control_required', '请在 Workers 页面暂停 Worker 或手动重试失败任务', 409);
     const { reason } = await readBody(rc, reasonBody);
     return json({ run: engine.cancel(ctx, rc.params.id, { actor: rc.actor, reason }) });
   });

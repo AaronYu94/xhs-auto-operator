@@ -1,3 +1,4 @@
+import { hasAccountDuty } from '../../../operator/account-duties.ts';
 /**
  * Content planning (B3, spec §15/§20): for every active, operable account of a dealer build the account strategy
  * and lay out PLANNED post slots for the period — pillar allocation by strategy weights (largest remainder), model
@@ -364,6 +365,7 @@ export function planContent(ctx: AppContext, rawInput: PlanContentInput, opts: P
     const excluded: { account_id: string; nickname: string; reason: string }[] = [];
     const included: XhsAccount[] = [];
     for (const account of accounts) {
+      if (!hasAccountDuty(ctx, account.id, 'content')) { excluded.push({ account_id: account.id, nickname: account.nickname, reason: '未分配内容运营职责' }); continue; }
       if (account.status !== 'active') {
         excluded.push({ account_id: account.id, nickname: account.nickname, reason: `账号状态为${account.status}，不排期` });
         continue;

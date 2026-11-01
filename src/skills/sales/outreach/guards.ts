@@ -191,10 +191,7 @@ export function runSendGuards(ctx: AppContext, input: SendGuardInput): GuardResu
   // 9. approval policy
   if (policy.policy === 'DISABLED') results.push(fail('approval_policy', true, '该账号私信策略为 DISABLED，禁止发送'));
   else if (input.human_approved) results.push(pass('approval_policy', '已审核通过'));
-  else if (policy.policy === 'REVIEW_REQUIRED') results.push(fail('approval_policy', false, '策略要求人工审核后发送'));
-  else if (lead.score < policy.auto_send_min_score)
-    results.push(fail('approval_policy', false, `线索分${lead.score}低于自动发送阈值${policy.auto_send_min_score}，需人工审核`));
-  else results.push(pass('approval_policy', `AUTO 策略且线索分${lead.score}≥${policy.auto_send_min_score}`));
+  else results.push(fail('approval_policy', false, '所有私信均需人工审核后明确确认发送'));
 
   // 10. provider capability
   if (input.capability !== 'AVAILABLE')

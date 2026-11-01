@@ -19,9 +19,15 @@ describe('xiaohongshu image proxy', () => {
   it('only Xiaohongshu CDN images, upgraded to https; everything else is refused', () => {
     assert.equal(xhsImageUrl('http://sns-webpic-qc.xhscdn.com/202609200040/abc/no')?.href, 'https://sns-webpic-qc.xhscdn.com/202609200040/abc/no');
     assert.equal(xhsImageUrl(AVATAR)?.href, AVATAR);
+    const rednote='https://sns-avatar-qc-ae.rednotecdn.com/avatar/example';
+    assert.equal(xhsImageUrl(rednote)?.href,rednote);
+    assert.equal(xhsImageSrc(rednote),'/media/xhs-image?src='+encodeURIComponent(rednote));
     for (const bad of [
       'https://xhscdn.com.evil.example/a.jpg',
       'https://evilxhscdn.com/a.jpg',
+      'https://rednotecdn.com.evil.example/a.jpg',
+      'https://evilrednotecdn.com/a.jpg',
+      'https://rednotecdn.com@127.0.0.1/a.jpg',
       'https://127.0.0.1/a.jpg',
       'file:///etc/passwd',
       'https://user:pw@sns-avatar-qc.xhscdn.com/a',

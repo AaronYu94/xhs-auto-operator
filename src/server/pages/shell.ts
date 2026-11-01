@@ -1,3 +1,5 @@
+import { workQueueCount } from '../work-queue.ts';
+import { isRecentCheck } from './connection-state.ts';
 /** Shared page plumbing: dealer resolution, capability snapshots, honest banners and the page wrapper. */
 import type { AppContext } from '../../app/context.ts';
 import { DEFAULT_TZ } from '../../core/time.ts';
@@ -79,13 +81,7 @@ export function latestCapabilityForDealer(ctx: AppContext, capability: XhsCapabi
 /** Things waiting for a human (cheap counts for the bell dot on every page). */
 export function pendingCount(ctx: AppContext, dealerId: string | null): number {
   if (!dealerId) return 0;
-  const n = (sql: string) => Number(ctx.db.get<{ n: number }>(sql, dealerId)?.n ?? 0);
-  return (
-    n("SELECT COUNT(*) AS n FROM outreach o JOIN leads l ON l.id = o.lead_id WHERE l.dealer_id = ? AND o.status IN ('READY_FOR_REVIEW','APPROVED')") +
-    n('SELECT COUNT(*) AS n FROM conversations c JOIN leads l ON l.id = c.lead_id WHERE l.dealer_id = ? AND c.needs_human = 1 AND c.status <> \'closed\'') +
-    n("SELECT COUNT(*) AS n FROM posts WHERE dealer_id = ? AND status IN ('IN_REVIEW','READY_TO_PUBLISH')") +
-    n("SELECT COUNT(*) AS n FROM appointments WHERE dealer_id = ? AND status = 'proposed'")
-  );
+  return workQueueCount(ctx, dealerId);
 }
 
 export function honestBanners(env: PageEnv, dealer: Dealer | null, active: TabKey | null = null): Banner[] {
@@ -100,28 +96,30 @@ export function honestBanners(env: PageEnv, dealer: Dealer | null, active: TabKe
   } else if (ctx.xhs.mode === 'none' || ctx.xhs.mode === 'manual') {
     out.push({
       tone: 'red',
-      html: `<b>还没连小红书</b>：系统暂时找不了客户。<a class="link" href="${esc(href('/accounts', dealerParam))}">去连账号 →</a>${hint('先在「账号」页添加你们自己的小红书号并扫码登录，系统才能在公开笔记和评论里找买车的人。')}`,
+      html: `<b>未连接小红书</b>：暂时无法搜索公开内容。<a class="link" href="${esc(href('/accounts', dealerParam))}">连接账号 →</a>${hint('先在「账号」页添加你们自己的小红书号并扫码登录，系统才能在公开笔记和评论里找买车的人。')}`,
     });
   } else {
     const search = latestCapabilityForDealer(ctx, 'search_public_content', dealer?.id ?? null);
-    if (!search) {
-      // On 账号 itself the card already says 登录未检测 right next to the button that fixes it.
-      if (active !== 'accounts') {
-        out.push({ tone: 'amber', html: `还没查过小红书能不能用。<a class="link" href="${esc(href('/accounts', dealerParam))}">去账号页点「检测登录状态」→</a>` });
-      }
+    if (!search || !isRecentCheck(search.checked_at, ctx.clock.now().getTime())) {
+      // Stale/absent evidence is background maintenance, not human work.
     } else if (search.status === 'REQUIRES_AUTH') {
       out.push({
         tone: 'amber',
-        html: `<b>账号掉登录了</b>：现在搜不了公开内容——不是没搜到，是要重新扫码。<a class="link" href="${esc(href('/accounts', dealerParam))}">去扫码登录 →</a>`,
+        html: `<b>账号登录已失效</b>：现在搜不了公开内容——不是没搜到，是要重新扫码。<a class="link" href="${esc(href('/accounts', dealerParam))}">去扫码登录 →</a>`,
       });
     } else if (search.status !== 'AVAILABLE') {
       out.push({ tone: 'red', html: `<b>暂时搜不了公开内容</b>：${esc(humanProblem(search.reason) ?? '')}` });
     }
   }
+  if (dealer && ctx.xhs.mode === 'live' && out.length === 0) {
+    const needsLogin = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealer.id, removed_at: null, status: 'active' }).filter(account => account.auth_state === 'requires_auth' && isRecentCheck(account.auth_checked_at, ctx.clock.now().getTime()));
+    if (needsLogin.length) out.push({ tone: 'amber', html: `${needsLogin.length} 个账号需要重新登录。<a class="link" href="${esc(href('/accounts', dealerParam))}">扫码登录 →</a>` });
+  }
+  if (ctx.xhs.mode !== 'simulation') out.forEach(banner => { banner.placement = 'connection'; });
   // The password warning is real but not actionable by a salesperson, and it is not news on every page: it belongs
   // where someone can do something about it.
   if (!env.options.auth_enabled && (dealer === null || active === 'setup')) {
-    out.push({ tone: 'amber', html: `<b>这个控制台还没设密码</b>：谁打开这个网址都能操作。${hint('请让搭系统的同事设置一个登录密码，再把网址发给同事使用。')}` });
+    out.push({ tone: 'amber', html: `<b>控制台未设置登录密码</b>：访问此地址的用户均可操作，请配置登录保护。${hint('请让搭系统的同事设置一个登录密码，再把网址发给同事使用。')}` });
   }
   // Startup warnings are written for whoever runs the deployment; the log has them in full.
   if (config.warnings.length > 0 && active === 'system') {
@@ -151,14 +149,14 @@ export const RAIL_COOKIE = 'st_rail';
 
 /** The operator collapsed the nav to icons. Read server-side so the shell never renders wide and then snaps shut. */
 export function railFromRequest(rc: RequestContext): boolean {
-  return new RegExp(`(?:^|;\\s*)${RAIL_COOKIE}=1(?:;|$)`).test(rc.req.headers.cookie ?? '');
+  return (rc.req.headers.cookie ?? '').split(';').some(value => value.trim() === `${RAIL_COOKIE}=1`);
 }
 
 /** The operator's explicit light / dark choice (cookie set by the theme toggle); null = follow the system. */
 export function themeFromRequest(rc: RequestContext): Theme | null {
   const raw = rc.req.headers.cookie ?? '';
-  const m = new RegExp(`(?:^|;\\s*)${THEME_COOKIE}=(light|dark)(?:;|$)`).exec(raw);
-  return m ? (m[1] as Theme) : null;
+  const value = raw.split(';').map(part => part.trim()).find(part => part.startsWith(`${THEME_COOKIE}=`))?.split('=')[1];
+  return value === 'light' || value === 'dark' ? value : null;
 }
 
 /**
@@ -174,7 +172,7 @@ export function agentStatus(ctx: AppContext, dealerId: string | null): AgentStat
     ...params,
   );
   if (running) {
-    return { running: true, html: `Steer 正在<b>${esc(WORKFLOW_LABEL[running.workflow] ?? running.workflow)}</b>`, since: running.started_at, sinceLabel: `${ago(running.started_at, nowMs)}开始` };
+    return { running: true, html: `正在执行：<b>${esc(WORKFLOW_LABEL[running.workflow] ?? running.workflow)}</b>`, since: running.started_at, sinceLabel: `${ago(running.started_at, nowMs)}开始` };
   }
   const last = ctx.db.get<{ workflow: string; status: string; finished_at: string | null; started_at: string }>(
     `SELECT workflow, status, finished_at, started_at FROM workflow_runs WHERE status <> 'RUNNING' AND ${scope} ORDER BY COALESCE(finished_at, started_at) DESC LIMIT 1`,
@@ -183,9 +181,9 @@ export function agentStatus(ctx: AppContext, dealerId: string | null): AgentStat
   if (last) {
     const at = last.finished_at ?? last.started_at;
     const verb = last.status === 'SUCCEEDED' ? '完成了' : last.status === 'FAILED' ? '运行失败：' : '结束了';
-    return { running: false, html: `Steer 待命，最近${verb}<b>${esc(WORKFLOW_LABEL[last.workflow] ?? last.workflow)}</b>`, since: at, sinceLabel: ago(at, nowMs) };
+    return { running: false, html: `最近任务${verb}<b>${esc(WORKFLOW_LABEL[last.workflow] ?? last.workflow)}</b>`, since: at, sinceLabel: ago(at, nowMs) };
   }
-  return { running: false, html: 'Steer 待命，<b>下达一个经营目标</b>开始工作', since: null, sinceLabel: null };
+  return { running: false, html: '暂无执行记录', since: null, sinceLabel: null };
 }
 
 export function renderPage(env: PageEnv, rc: RequestContext, p: PageInput): Reply {
@@ -203,7 +201,7 @@ export function renderPage(env: PageEnv, rc: RequestContext, p: PageInput): Repl
       theme: themeFromRequest(rc),
       railCollapsed: railFromRequest(rc),
       agent: agentStatus(env.runtime.ctx, p.dealer?.id ?? null),
-      hideHead: p.hideHead,
+      hideHead: p.hideHead ?? (['/operations', '/leads', '/conversations', '/content', '/vehicles', '/accounts', '/workers', '/setup', '/intel', '/system'].includes(rc.path) && rc.query.get('new') !== '1' && !(rc.path === '/setup' && !p.dealer)),
       h1: `${p.h1}${p.help ? hint(p.help) : ''}`,
       subtitle: p.subtitle,
       body: p.body,

@@ -56,3 +56,9 @@ content → lead attribution and optimisation (spec §15 Scheduling/Publishing �
 READY_TO_PUBLISH, simulation publish with images → PUBLISHED with note id, null note id handled, unknown outcome not
 retried + requeue, retryable failure stays scheduled, daily limit, future slots untouched, expired offer at publish,
 manual publish URL parsing / conflicts / reconciliation, performance collection and manual metrics.
+
+## Worker responsibilities and account resources
+See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks require explicitly assigned responsibilities and an authorized account from the same dealer. Accounts remain shared identity/session resources; their legacy duty fields are compatibility metadata. Ordinary business entry points retain their existing identity, capability and review guards. Workers V1 cannot send messages, reply, like or publish, regardless of assigned responsibility.
+
+## Unknown-outcome verification
+System maintenance performs read-only verification against the owning account's own recent notes, requiring exact title/body, verified author and publication time. Unambiguous matches record `post.publication_verified`; no automatic repost occurs. Requeue is blocked until three successful inconclusive reads establish that human confirmation is necessary. Transport failures remain background retries. Existing review and manual-confirmation gates remain unchanged.

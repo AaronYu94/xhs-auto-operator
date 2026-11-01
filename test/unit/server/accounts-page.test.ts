@@ -1,7 +1,8 @@
 /**
- * 账号 page: adding an account has to lead somewhere. On a host that runs the sessions itself the card offers to
- * connect the account with one click; elsewhere it points at 高级设置. Neither claims a login, and neither shows the
- * machinery behind it — no tool names, no ports, no shell commands.
+ * 账号 page: adding an account has to lead somewhere. On a host that runs the sessions itself, or one with sessions
+ * provisioned ahead of time (a server's slots), the card offers to connect the account with one click; elsewhere it
+ * points at 高级设置. Neither claims a login, and neither shows the machinery behind it — no tool names, no ports, no
+ * shell commands. On a server the login window is nobody's screen: the dialog shows the QR code it displays.
  */
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -9,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { McpXhsProvider } from '../../../src/providers/xhs/mcp-provider.ts';
+import { startAccountInstance } from '../../../src/skills/operations/account-sessions/index.ts';
 import { accountsPage } from '../../../src/server/pages/accounts.ts';
 import type { PageEnv } from '../../../src/server/pages/shell.ts';
 import type { RequestContext } from '../../../src/server/http.ts';
@@ -19,20 +21,31 @@ const unreachable = (async () => {
   throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) });
 }) as unknown as typeof fetch;
 
-/** live provider; `local` decides whether this host is configured to run the instances itself */
-function ctxFor(local: boolean): { ctx: TestContext; dealerId: string } {
+type HostKind = 'local' | 'pool' | 'none';
+const POOL = { slot1: { url: 'http://127.0.0.1:18061/mcp' }, slot2: { url: 'http://127.0.0.1:18062/mcp' } };
+
+/**
+ * live provider: 'local' = this host runs the instances itself, 'pool' = a server with provisioned slots and a login
+ * agent, 'none' = neither
+ */
+function ctxFor(kind: HostKind | boolean): { ctx: TestContext; dealerId: string } {
+  const host: HostKind = kind === true ? 'local' : kind === false ? 'none' : kind;
   const ctx = createTestContext();
   const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
-  let localInstances: Record<string, unknown> | undefined;
-  if (local) {
+  const extra: Record<string, unknown> = {};
+  if (host === 'local') {
     const dir = mkdtempSync(join(tmpdir(), 'xhs-accounts-page-'));
     const binary = join(dir, 'xiaohongshu-mcp');
     writeFileSync(binary, '#!/bin/sh\n');
     chmodSync(binary, 0o755);
     mkdirSync(join(dir, 'fleet'), { recursive: true });
-    localInstances = { binary_path: binary, data_dir: join(dir, 'fleet'), bind: '127.0.0.1', token: 'fleet-token' };
+    extra.local_instances = { binary_path: binary, data_dir: join(dir, 'fleet'), bind: '127.0.0.1', token: 'fleet-token' };
   }
-  ctx.xhs = new McpXhsProvider(ctx.clock, { account_endpoints: {}, ...(localInstances ? { local_instances: localInstances } : {}) } as never, {
+  if (host === 'pool') {
+    extra.instance_pool = POOL;
+    extra.visible_login = { agent_dir: mkdtempSync(join(tmpdir(), 'xhs-login-spool-')) };
+  }
+  ctx.xhs = new McpXhsProvider(ctx.clock, { account_endpoints: {}, ...extra } as never, {
     fetchImpl: unreachable,
     resolveAccount: (id) => ctx.db.table('xhs_accounts').get(id)?.platform_account_id ?? null,
     resolveEndpoint: (id) => {
@@ -50,25 +63,42 @@ function render(ctx: TestContext, dealerId: string): string {
 }
 
 describe('账号: giving a new account its own instance', () => {
-  it('offers a one-click connect on a host that runs the sessions, without claiming the account is logged in', () => {
+  it('offers login directly and prepares the environment internally', () => {
     const { ctx, dealerId } = ctxFor(true);
     const html = render(ctx, dealerId);
-    assert.match(html, /data-url="\/api\/accounts\/[^"]+\/instance"/);
-    assert.match(html, /连接这个账号/);
-    assert.match(html, /data-pending="正在准备…"/, 'a connect that takes seconds says it is working');
-    assert.match(html, /登录未检测/, 'login is still unverified until a live probe says otherwise');
+    assert.match(html, /data-action="qr-login"/);
+    assert.doesNotMatch(html, /data-url="\/api\/accounts\/[^"]+\/instance"/);
+    assert.doesNotMatch(html, /disabled title="请先点/);
+    assert.match(html, /自动检查中/);
+
   });
 
   it('elsewhere points at 高级设置 instead of a start button', () => {
     const { ctx, dealerId } = ctxFor(false);
     const html = render(ctx, dealerId);
     assert.doesNotMatch(html, /\/instance"/);
-    assert.doesNotMatch(html, /连接这个账号/);
-    assert.match(html, /高级设置|账号服务地址/);
+    assert.doesNotMatch(html, />准备登录环境< /);
+    assert.match(html, /<details class="acct-adv">/, 'the 高级设置 the hint points at is actually there');
+  });
+
+  it('on a server, connecting hands the account a slot nobody has used, and the login shows the window’s QR code', async () => {
+    const { ctx, dealerId } = ctxFor('pool');
+    const html = render(ctx, dealerId);
+    assert.match(html, /准备登录环境/);
+    assert.match(html, /data-action="window-login"[^>]*>扫码登录</, 'one login button, no “login window” to look for');
+    assert.doesNotMatch(html, /data-here|二维码（备用）/, 'no headless fallback where Xiaohongshu rejects it');
+    const [first, second, third] = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId, removed_at: null }, { orderBy: 'created_at ASC, id ASC' });
+    const a = await startAccountInstance(ctx, first!.id, 'op');
+    assert.deepEqual([a.instance.instance, a.account.mcp_endpoint_url], ['slot1', POOL.slot1.url]);
+    assert.equal((await startAccountInstance(ctx, first!.id, 'op')).instance.instance, 'slot1', 'idempotent');
+    // An account that once used slot2 and was removed keeps it: its session may still be in that directory.
+    ctx.db.table('xhs_accounts').update(second!.id, { mcp_endpoint_url: POOL.slot2.url, removed_at: ctx.clock.iso() });
+    await assert.rejects(startAccountInstance(ctx, third!.id, 'op'), /登录环境都已经分给别的账号了/);
+    assert.equal(ctx.db.table('xhs_accounts').get(third!.id)?.mcp_endpoint_url ?? null, null);
   });
 
   it('never shows the machinery: no tool names, ports, shell commands or internal ids', () => {
-    for (const local of [true, false]) {
+    for (const local of ['local', 'pool', 'none'] as const) {
       const { ctx, dealerId } = ctxFor(local);
       const html = render(ctx, dealerId);
       const hit = /.{60}xiaohongshu-mcp.{60}/s.exec(html);
@@ -78,5 +108,70 @@ describe('账号: giving a new account its own instance', () => {
       assert.doesNotMatch(html, /XHS_[A-Z_]+/, 'environment variable');
       assert.doesNotMatch(html, /cookies\.json|REQUIRES_AUTH|UNAVAILABLE/, 'internal wording');
     }
+  });
+});
+
+describe('账号: what a login dialog says while it waits', () => {
+  it('adds nothing while the session simply is not logged in yet, and never repeats the provider text', async () => {
+    const { loginWaitMessage } = await import('../../../src/server/humanize.ts');
+    // the text a live instance answers with until someone scans (seen on a store's console)
+    const waiting = '❌ 未登录 请使用 get_login_qrcode 工具获取二维码进行登录。; login pending; identity check skipped until the session logs in';
+    assert.equal(loginWaitMessage(waiting), null);
+    assert.equal(loginWaitMessage('REQUIRES_AUTH: Xiaohongshu session not logged in on research (log in via get_login_qrcode)'), null);
+    assert.equal(loginWaitMessage(null), null);
+    const unreachable = loginWaitMessage('no xiaohongshu-mcp endpoint configured for this account');
+    assert.ok(unreachable && !/xiaohongshu-mcp|endpoint|get_login_qrcode|[A-Z_]{6,}/.test(unreachable), unreachable ?? '');
+  });
+
+  it('the dialog script shows only that sentence, and offers the login window only where it exists', async () => {
+    const { CONSOLE_JS } = await import('../../../src/server/assets.ts');
+    assert.doesNotMatch(CONSOLE_JS, /r\.reason \|\| r\.detail/, 'raw provider reasons are not written into the dialog');
+    assert.match(CONSOLE_JS, /r\.message/);
+    assert.match(CONSOLE_JS, /btn\.dataset\.window/);
+  });
+
+  it('the login-window dialog shows the window’s own QR code, and says when it is the identity check', async () => {
+    const { CONSOLE_JS } = await import('../../../src/server/assets.ts');
+    assert.match(CONSOLE_JS, /j\.qr|job\.qr|qr\.image_data_url/);
+    assert.match(CONSOLE_JS, /verify: '第 2 步/);
+    assert.match(CONSOLE_JS, /data:image\/png;base64,/, 'only a PNG data URL is put into the image');
+  });
+});
+
+describe('账号 workspace migration', () => {
+  it('keeps each scoped account reachable with its existing actions and escapes user labels', () => {
+    const { ctx, dealerId } = ctxFor(false);
+    const accounts = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId, removed_at: null });
+    const other = ctx.db.table('xhs_accounts').findMany().find(a => a.dealer_id !== dealerId);
+    const account = accounts[0]!;
+    ctx.db.table('xhs_accounts').update(account.id, { nickname: '<img src=x onerror=alert(1)>' });
+    const html = render(ctx, dealerId);
+    for (const a of accounts) {
+      assert.ok(html.includes(`data-account-open="${a.id}"`), 'every account has a list entry');
+      assert.ok(html.includes(`data-account-panel="${a.id}"`), 'every list entry has its original details');
+      assert.ok(html.includes(`/api/accounts/${a.id}/`), 'original account actions remain reachable');
+    }
+    if (other) assert.ok(!html.includes(`data-account-open="${other.id}"`), 'list respects the selected dealer');
+    assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'));
+    assert.ok(!html.includes('<img src=x onerror=alert(1)>'));
+    assert.match(html, /id="add-account"/);
+  });
+
+  it('ships a parseable combined browser script', async () => {
+    const { CONSOLE_JS } = await import('../../../src/server/assets.ts');
+    assert.doesNotThrow(() => new Function(CONSOLE_JS));
+  });
+});
+
+describe('账号: historical probes are not current readiness', () => {
+  it('flags an old successful login for recheck and puts recovery before historical metrics', () => {
+    const { ctx, dealerId } = ctxFor('none');
+    const account = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId })[0]!;
+    ctx.db.table('xhs_accounts').update(account.id, { auth_state: 'authenticated', auth_checked_at: '2026-08-01T00:00:00.000Z' });
+    const html = render(ctx, dealerId);
+    assert.match(html, /自动检查中/);
+    const panel = html.slice(html.indexOf(`id="account-${account.id}"`));
+    assert.doesNotMatch(panel, />检测登录状态<\/button>/);
+    assert.match(panel, /系统自动准备登录环境/);
   });
 });

@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-10-27T17:27:07.206427+00:00",
+  "title": "Design System: 驭客 Steer — production workspace",
+  "extensions": {
+    "shadows": [
+      {
+        "name": "toast",
+        "value": "0 6px 24px #0002",
+        "purpose": "Transient feedback."
+      },
+      {
+        "name": "mobile-navigation",
+        "value": "8px 0 28px #0002",
+        "purpose": "Mobile navigation overlay."
+      },
+      {
+        "name": "modal",
+        "value": "0 16px 48px #0003",
+        "purpose": "Existing modal cards."
+      }
+    ],
+    "motion": [
+      {
+        "name": "busy-control",
+        "value": ".8s linear infinite",
+        "purpose": "Actual pending operation; disabled by reduced-motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "compact-navigation-max",
+        "value": "1180px"
+      },
+      {
+        "name": "mobile-workspace-max",
+        "value": "900px"
+      },
+      {
+        "name": "phone-max",
+        "value": "540px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary button",
+      "kind": "button",
+      "description": "Production workspace primitive; business behavior remains in the console.",
+      "html": "<button class=\"ds-primary\">添加账号</button>",
+      "css": ".ds-primary{font-family:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"PingFang SC\",\"Hiragino Sans GB\",\"Microsoft YaHei\",\"Noto Sans SC\",\"Segoe UI\",sans-serif;font-size:12px;height:32px;padding:0 12px;border:1px solid transparent;border-radius:5px;background:var(--st-primary-bg,#5d5bd6);color:var(--st-primary-fg,#fff);font-weight:500;cursor:pointer}.ds-primary:hover{background:var(--st-primary-hover,#504ec3)}.ds-primary:active{filter:brightness(.94)}.ds-primary:focus-visible{outline:2px solid var(--st-primary-bg,#5d5bd6);outline-offset:3px}",
+      "refersTo": "button-primary"
+    },
+    {
+      "name": "Secondary button",
+      "kind": "button",
+      "description": "Production workspace primitive; business behavior remains in the console.",
+      "html": "<button class=\"ds-secondary\">检测登录状态</button>",
+      "css": ".ds-secondary{font-family:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"PingFang SC\",\"Hiragino Sans GB\",\"Microsoft YaHei\",\"Noto Sans SC\",\"Segoe UI\",sans-serif;font-size:12px;height:32px;padding:0 12px;border:1px solid var(--st-line-strong,#dcdce2);border-radius:5px;background:var(--st-surface,#fff);color:var(--st-text,#252529);cursor:pointer}.ds-secondary:hover{background:var(--st-hover,#f0f0f2)}.ds-secondary:active{filter:brightness(.94)}.ds-secondary:focus-visible{outline:2px solid var(--st-primary-bg,#5d5bd6);outline-offset:3px}"
+    },
+    {
+      "name": "Search field",
+      "kind": "input",
+      "description": "Production workspace primitive; business behavior remains in the console.",
+      "html": "<input class=\"ds-input\" aria-label=\"搜索账号\" placeholder=\"搜索账号\">",
+      "css": ".ds-input{font-family:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"PingFang SC\",\"Hiragino Sans GB\",\"Microsoft YaHei\",\"Noto Sans SC\",\"Segoe UI\",sans-serif;font-size:12px;height:32px;padding:0 12px;border:1px solid var(--st-line-strong,#dcdce2);border-radius:5px;background:var(--st-surface,#fff);color:var(--st-text,#252529)}.ds-input::placeholder{color:var(--st-muted,#686872)}.ds-input:focus-visible{outline:2px solid var(--st-primary-bg,#5d5bd6);outline-offset:3px}"
+    },
+    {
+      "name": "Current navigation",
+      "kind": "nav",
+      "description": "Production workspace primitive; business behavior remains in the console.",
+      "html": "<a class=\"ds-nav\" href=\"#\" aria-current=\"page\">账号</a>",
+      "css": ".ds-nav{font-family:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"PingFang SC\",\"Hiragino Sans GB\",\"Microsoft YaHei\",\"Noto Sans SC\",\"Segoe UI\",sans-serif;font-size:12px;display:flex;align-items:center;height:32px;padding:0 10px;border-radius:5px;text-decoration:none;background:var(--st-selected,#ededf2);color:var(--st-text,#252529);font-weight:550}.ds-nav:hover{background:var(--st-hover,#f0f0f2)}.ds-nav:focus-visible{outline:2px solid var(--st-primary-bg,#5d5bd6);outline-offset:3px}",
+      "refersTo": "navigation-current"
+    },
+    {
+      "name": "Account inspector",
+      "kind": "custom",
+      "description": "Production workspace primitive; business behavior remains in the console.",
+      "html": "<section class=\"ds-inspector\"><header>账号详情</header><p>选择账号后查看真实资料与操作。</p></section>",
+      "css": ".ds-inspector{font-family:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"PingFang SC\",\"Hiragino Sans GB\",\"Microsoft YaHei\",\"Noto Sans SC\",\"Segoe UI\",sans-serif;font-size:12px;border-left:1px solid var(--st-line,#e9e9ed);padding-left:20px;color:var(--st-text,#252529);background:var(--st-surface,#fff)}.ds-inspector header{font-size:11px;color:var(--st-muted,#686872)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "Operate",
+    "overview": "The approved workspace carries neutral navigation, compact controls and flat separated regions into the production console. It retains the 驭客 name and vector S mark. Restrained violet identifies primary actions and keyboard focus; real operating state remains expressed through existing semantic status colors.\n\nThis record describes the production adaptation in `src/server/workspace-css.ts` and `workspace-js.ts`, appended to the legacy implementation in `assets.ts`. The server continues to render HTML without React or new runtime dependencies. `mock/DESIGN.md` records the standalone reference; its exact page layouts and fictional interactions are not production contracts. `docs/UI_DESIGN.md` retains workflow and truth rules.",
+    "keyCharacteristics": [
+      "Neutral navigation and compact system typography.",
+      "Aligned account register with an on-demand inspector.",
+      "Flat regions, explicit selection and visible keyboard focus."
+    ],
+    "rules": [
+      {
+        "name": "The Selection Rule",
+        "body": "Couple the selected account row with its matching inspector identity.",
+        "section": "colors"
+      },
+      {
+        "name": "The Flat Surface Rule",
+        "body": "Use rules and spacing for working lists and detail regions; reserve shells for actual objects, forms and overlays.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do preserve the 驭客 name and vector logo.",
+      "Do keep account selection, inspector identity and keyboard focus synchronized.",
+      "Do use actual live data and preserve capability and review gates."
+    ],
+    "donts": [
+      "Don't copy fictional mock accounts, metrics or successful action feedback into production.",
+      "Don't treat every mock-specific layout as implemented in the server-rendered console.",
+      "Don't replace existing business handlers or API payloads during visual work."
+    ]
+  }
+}

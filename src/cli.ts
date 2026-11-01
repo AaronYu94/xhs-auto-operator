@@ -12,6 +12,8 @@
  *   node src/cli.ts goal <dealer_id> "<text>" submit an operator goal and wait for it
  *   node src/cli.ts run <workflow> <dealer_id>
  *   node src/cli.ts xhs-login <account_id|research> [--out qr.png]
+ *   node src/cli.ts login-agent               open login windows for the console as the instances' user (servers;
+ *                                             env XHS_LOGIN_AGENT_DIR, XHS_MCP_DATA_DIR, XHS_LOGIN_HELPER)
  *   node src/cli.ts import-content <dealer_id> <file>
  *   node src/cli.ts user add|passwd <name>   password from CONSOLE_USER_PASSWORD or stdin (never argv)
  *   node src/cli.ts user disable|enable <name> · user list
@@ -30,6 +32,7 @@ import { startAccountLogin } from './skills/operations/account-sessions/index.ts
 import { getDealer, importDealerBrain, parseDealerBrainBundle } from './skills/operations/dealer-brain/index.ts';
 import { exportDealerBrainBundle } from './server/api/dealers.ts';
 import { startServer } from './server/app.ts';
+import { DEFAULT_VISIBLE_LOGIN_TIMEOUT_MS, runLoginAgent } from './providers/xhs/index.ts';
 import { createUser, listUsers, setUserDisabled, setUserPassword } from './server/users.ts';
 
 export const DEMO_FIXTURE_PATH = fileURLToPath(new URL('../fixtures/dealers/hangzhou-bmw-group.json', import.meta.url));
@@ -50,6 +53,7 @@ const USAGE = `AI 汽车运营官 — 小红书获客与运营系统
   goal <dealer_id> "<目标>"               下达经营目标并等待执行完成
   run <workflow> <dealer_id>             手动运行一个工作流
   xhs-login <account_id|research> [--out qr.png]   获取账号扫码登录二维码
+  login-agent                            服务器上替控制台打开登录窗口（以实例的系统用户运行）
   import-content <dealer_id> <file>      导入真实公开笔记/评论 JSON（标记为导入数据）
   user add|passwd <姓名>                 新建个人账号 / 改密码（用 ssh -t 运行时隐藏输入并确认两次；不写在命令行里）
   user disable|enable <姓名>             停用 / 恢复个人账号
@@ -316,6 +320,30 @@ function report(checks: Check[], p: Parsed, cfg?: AppConfig): void {
   process.exitCode = failed ? 1 : 0;
 }
 
+/**
+ * Serve the console's login-window requests (src/providers/xhs/login-agent.ts). Needs no database or app config: it
+ * runs as the instances' user, which may not read either. Without a display the window runs under xvfb-run.
+ */
+async function loginAgent(): Promise<void> {
+  const need = (name: string) => {
+    const value = process.env[name]?.trim();
+    if (!value) throw new ConfigError([`${name} is required for login-agent`]);
+    return value;
+  };
+  const spoolDir = need('XHS_LOGIN_AGENT_DIR');
+  const dataDir = need('XHS_MCP_DATA_DIR');
+  const helperPath = need('XHS_LOGIN_HELPER');
+  const seconds = Number(process.env.XHS_LOGIN_TIMEOUT ?? '');
+  const timeoutMs = Number.isInteger(seconds) && seconds > 0 ? seconds * 1000 : DEFAULT_VISIBLE_LOGIN_TIMEOUT_MS;
+  const wrapper = process.env.DISPLAY ? undefined : ['xvfb-run', '-a', '-s', '-screen 0 1280x900x24'];
+  const env: Record<string, string> = {};
+  for (const name of ['XDG_CACHE_HOME', 'TZ', 'PATH']) if (process.env[name]) env[name] = process.env[name]!;
+  const stop = new AbortController();
+  for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => stop.abort());
+  out(`login agent: ${spoolDir} → ${dataDir}/<instance>${wrapper ? ' (virtual display)' : ''}`);
+  await runLoginAgent({ priorHelpersStopped: process.env.XHS_LOGIN_AGENT_MANAGED_GROUP === '1', spoolDir, dataDir, helperPath, timeoutMs, wrapper, env, log: out, signal: stop.signal });
+}
+
 async function main(argv: string[]): Promise<void> {
   const p = parseArgs(argv);
   const [cmd, ...args] = p.positional;
@@ -434,6 +462,8 @@ async function main(argv: string[]): Promise<void> {
       });
       return;
     }
+    case 'login-agent':
+      return loginAgent();
     case 'import-content': {
       const dealerId = need(args[0], '<dealer_id>');
       const file = need(args[1], '<file>');

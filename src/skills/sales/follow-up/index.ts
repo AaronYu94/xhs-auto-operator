@@ -1,3 +1,4 @@
+import { hasAccountDuty } from '../../../operator/account-duties.ts';
 /**
  * Follow-up planner (spec §12): one polite follow-up per silent contacted lead, through the SAME guard pipeline as
  * first touches. Never follows up a user who replied, is on the do-not-contact list, reached the unanswered-touch
@@ -36,6 +37,7 @@ export function findFollowUpCandidates(ctx: AppContext, dealerId: string): Follo
     if (lead.suppressed || isSuppressed(ctx, lead.platform_user_id, lead.platform)) return { ...base, eligible: false, reason: '用户在勿扰名单中' };
     const assignment = getActiveAssignment(ctx, lead.id);
     if (!assignment) return { ...base, eligible: false, reason: '线索没有负责账号' };
+    if (!hasAccountDuty(ctx, assignment.account_id, 'sales')) return { ...base, eligible: false, reason: '未分配销售跟进职责' };
     const policy = effectiveOutreachPolicy(ctx, assignment.account_id);
     const sent = ctx.db.all<{ sent_at: string }>(
       `SELECT sent_at FROM outreach WHERE lead_id = ? AND status IN ('SENT', 'SENT_MANUALLY') AND sent_at IS NOT NULL ORDER BY sent_at DESC`,

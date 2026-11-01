@@ -1,3 +1,7 @@
+import { GLOBAL_TASK_SCRIPT } from './global-task-progress.ts';
+import { ROVI_SCRIPT } from './rovi.ts';
+import { ROVI_DEFS, roviSvg, type RoviState } from './rovi-art.ts';
+import { NAV_ICON } from './navigation-icons.ts';
 /**
  * Server-side rendering helpers for the operator console: escaping, Chinese labels, status pills per
  * docs/UI_DESIGN.md §4, KPI cards, tables and the page layout (top bar, dealer switcher, tabs, honest banners).
@@ -74,7 +78,7 @@ export const PURCHASE_STAGE: Record<PurchaseStage, string> = {
 export const OUTREACH_STATUS: LabelMap<OutreachStatus> = {
   DRAFT: ['草稿', 'neutral'],
   BLOCKED: ['被拦下了', 'red'],
-  READY_FOR_REVIEW: ['等你看一眼', 'amber'],
+  READY_FOR_REVIEW: ['待审核', 'amber'],
   APPROVED: ['你已通过，等发送', 'amber'],
   SENT: ['已发出', 'green'],
   SENT_MANUALLY: ['已由人发出', 'green'],
@@ -86,7 +90,7 @@ export const POST_STATUS: LabelMap<PostStatus> = {
   PLANNED: ['已计划', 'neutral'],
   DRAFTED: ['已生成', 'violet'],
   CHANGES_REQUIRED: ['要改', 'red'],
-  IN_REVIEW: ['等你看一眼', 'amber'],
+  IN_REVIEW: ['待审核', 'amber'],
   APPROVED: ['已批准', 'green'],
   SCHEDULED: ['已排期', 'green'],
   READY_TO_PUBLISH: ['等人去发', 'amber'],
@@ -174,7 +178,7 @@ export const APPOINTMENT_STATUS: LabelMap<AppointmentStatus> = {
 
 export const MESSAGE_STATUS: LabelMap<MessageStatus> = {
   received: ['已收到', 'neutral'],
-  draft: ['等你看一眼', 'amber'],
+  draft: ['待审核', 'amber'],
   sent: ['已发出', 'green'],
   sent_manually: ['已由人发出', 'green'],
   discarded: ['已不用', 'neutral'],
@@ -392,7 +396,18 @@ export function table(headers: string[], rows: string[][], opts: { compact?: boo
     .join('')}</tbody></table></div>`;
 }
 
-export const emptyState = (text: string): string => `<div class="empty">${esc(text)}</div>`;
+/**
+ * Rovi drawn inline. `still` (the default on pages) keeps it from floating: motion is for Rovi's own state changes, not
+ * for every place it appears. `tiny` drops the shadow and glow for sizes under ~32px.
+ */
+export function rovi(state: RoviState = 'idle', opts: { cls?: string; still?: boolean; tiny?: boolean } = {}): string {
+  const mascot = [opts.still === false ? '' : 'is-still', opts.tiny ? 'is-tiny' : ''].filter(Boolean).join(' ');
+  return `<span class="rv-art${opts.cls ? ` ${opts.cls}` : ''}" aria-hidden="true">${roviSvg(state, mascot)}</span>`;
+}
+/** Marks something Rovi wrote or decided: 「Rovi 起草」, 「Rovi 的判断」. */
+export const roviTag = (text: string): string => `<span class="rv-tag">${rovi('idle', { tiny: true, cls: 'rv-tag-pet' })}${esc(text)}</span>`;
+
+export const emptyState = (text: string): string => `<div class="empty rv-empty">${rovi('idle', { cls: 'rv-empty-pet' })}<div>${esc(text)}</div></div>`;
 
 // ── unfinished features ──────────────────────────────────────────────────────
 /**
@@ -439,11 +454,12 @@ export const dataBody = (value: unknown): string => esc(JSON.stringify(value));
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const TABS = [
-  { key: 'overview', label: '今日', path: '/' },
+  { key: 'overview', label: '工作台', path: '/' },
   { key: 'leads', label: '线索', path: '/leads' },
   { key: 'conversations', label: '对话', path: '/conversations' },
   { key: 'content', label: '内容', path: '/content' },
   { key: 'vehicles', label: '车型', path: '/vehicles' },
+  { key: 'workers', label: 'Workers', path: '/workers' },
   { key: 'accounts', label: '账号', path: '/accounts' },
   { key: 'intel', label: '情报', path: '/intel' },
   { key: 'system', label: '系统', path: '/system' },
@@ -456,12 +472,13 @@ export type TabKey = (typeof TABS)[number]['key'];
  * something is wrong. Nine flat icons are unmemorable; three short labelled groups are scannable.
  */
 export const NAV_GROUPS: { label: string; keys: readonly TabKey[] }[] = [
-  { label: '每天', keys: ['overview', 'leads', 'conversations', 'content'] },
+  { label: '每天', keys: ['overview', 'workers', 'leads', 'conversations', 'content'] },
   { label: '门店资料', keys: ['vehicles', 'accounts', 'setup'] },
   { label: '回看', keys: ['intel', 'system'] },
 ];
 
 export interface Banner {
+  placement?: 'connection';
   tone: 'amber' | 'red' | 'violet' | 'green';
   /** trusted HTML */
   html: string;
@@ -494,13 +511,14 @@ export interface LayoutInput {
 
 export function providerModePill(provider: { name: string; mode: string }): string {
   // What the badge means for the store — the integration's own name belongs in the logs, not in the header.
-  if (provider.mode === 'live') return '<span class="mode-pill mode-live" title="内容来自你们自己登录的小红书账号">真实数据</span>';
+  if (provider.mode === 'live') return '';
   if (provider.mode === 'simulation') return '<span class="mode-pill mode-simulation" title="演示语料，不是真实的小红书数据">模拟数据模式</span>';
   return '<span class="mode-pill mode-none" title="还没有连接小红书账号">未连接小红书</span>';
 }
 
 /** Human names of the workflows (status bar, 系统 page). */
 export const WORKFLOW_LABEL: Record<string, string> = {
+  worker_manual_task: 'Worker 手动任务',
   refresh_dealer_data: '刷新门店数据与账号状态',
   market_research: '市场与竞品研究',
   account_planning: '账号内容计划',
@@ -535,18 +553,7 @@ export const markSvg = (cls = 'st-mark'): string => `<svg class="${cls}" aria-hi
 export const iconSvg = (id: 'moon' | 'enter' | 'arrow' | 'rail', cls = 'st-icon'): string => `<svg class="${cls}" aria-hidden="true"><use href="#i-${id}"/></svg>`;
 
 /** Sidebar navigation icons: Feather Icons (MIT, feathericons.com), 24px grid, stroked with currentColor. */
-const NAV_ICON: Record<TabKey, string> = {
-  overview: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
-  leads: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
-  conversations: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
-  content: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>',
-  vehicles:
-    '<path d="M5 17h14"/><path d="M3 17v-4.2a2 2 0 0 1 .3-1L6 7.4A2 2 0 0 1 7.7 6.5h8.6a2 2 0 0 1 1.7.9l2.7 4.4a2 2 0 0 1 .3 1V17"/><circle cx="7.5" cy="17" r="1.8"/><circle cx="16.5" cy="17" r="1.8"/><line x1="3" y1="12.5" x2="21" y2="12.5"/>',
-  accounts: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
-  intel: '<polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/>',
-  system: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
-  setup: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
-};
+
 const navIcon = (key: TabKey) => `<svg class="st-icon" viewBox="0 0 24 24" aria-hidden="true">${NAV_ICON[key]}</svg>`;
 
 /** What Steer is doing right now, from real workflow runs (never a sample feed). */
@@ -563,18 +570,17 @@ export type Theme = 'light' | 'dark';
 export function layout(i: LayoutInput): string {
   const dealerParam = i.dealerId ? { dealer: i.dealerId } : {};
   const byKey = new Map(TABS.map((t) => [t.key as TabKey, t]));
-  const nav = NAV_GROUPS.map((g) => {
-    const items = g.keys
-      .map((key) => {
-        const t = byKey.get(key)!;
-        const badge = key === 'overview' && i.exceptions > 0 ? `<span class="nav-badge" title="需要你处理">${esc(i.exceptions > 99 ? '99+' : i.exceptions)}</span>` : '';
-        const current = key === i.active ? ' aria-current="page"' : '';
-        // The label is the accessible name when the rail is collapsed to icons, and the tooltip either way.
-        return `<a class="nav-item${key === i.active ? ' active' : ''}" href="${esc(href(t.path, dealerParam))}"${current} title="${esc(t.label)}"><span class="nav-glyph">${navIcon(key)}</span><span class="nav-label">${esc(t.label)}</span>${badge}</a>`;
-      })
-      .join('');
-    return `<div class="nav-group"><span class="nav-group-label">${esc(g.label)}</span>${items}</div>`;
-  }).join('');
+  const navItem = (key:TabKey, label?:string) => {
+    const t=byKey.get(key)!;
+    const current=key===i.active ? ' aria-current="page"' : '';
+    return `<a class="nav-item${key===i.active?' active':''}" href="${esc(href(key==='overview'?'/operations':t.path,dealerParam))}"${current} title="${esc(label??t.label)}"><span class="nav-glyph">${navIcon(key)}</span><span class="nav-label">${esc(label??t.label)}</span></a>`;
+  };
+  const nav = `<div class="nav-group"><span class="nav-group-label">日常工作</span>
+    <a class="nav-item" href="${esc(href('/workspace',dealerParam))}#workspace"><span class="nav-glyph">${navIcon('overview')}</span><span class="nav-label">工作台</span></a>
+    <a class="nav-item" href="${esc(href('/workspace',dealerParam))}#attention"><span class="nav-glyph">${navIcon('content')}</span><span class="nav-label">待我处理</span>${i.exceptions?`<span class="nav-badge">${esc(i.exceptions)}</span>`:''}</a>
+    <a class="nav-item" href="${esc(href('/workspace',dealerParam))}#history"><span class="nav-glyph">${navIcon('system')}</span><span class="nav-label">工作记录</span></a></div>
+    <details class="nav-business" data-nav-section="resources" open><summary>管理与资源 ${ICON.chevron}</summary><div class="nav-group">${navItem('overview','经营目标')}${navItem('leads','客户线索')}${navItem('conversations','客户对话')}${navItem('content','内容管理')}${navItem('vehicles','车型资料')}${navItem('accounts','账号与门店')}${navItem('workers','执行分工')}</div></details>
+    <details class="nav-business" data-nav-section="settings" open><summary>设置与记录 ${ICON.chevron}</summary><div class="nav-group">${navItem('setup','门店设置')}${navItem('intel','研究情报')}${navItem('system','系统记录')}</div></details>`;
   const dealerSelect =
     i.dealers.length > 0
       ? `<label class="store-pill"><select class="store-select" data-dealer-switch aria-label="切换门店">${i.dealers
@@ -582,49 +588,57 @@ export function layout(i: LayoutInput): string {
           .join('')}</select></label>`
       : '<span class="store-pill"><span class="store-empty">未配置门店</span></span>';
   const initial = Array.from(i.operator || '运')[0] ?? '运';
-  const banners = i.banners.map((b) => `<div class="banner banner-${b.tone}">${b.html}</div>`).join('');
+  const banners = i.banners.filter(b => b.placement !== 'connection').map((b) => `<div class="banner banner-${b.tone}">${b.html}</div>`).join('');
+  const connectionNotices = i.banners.filter(b => b.placement === 'connection');
+  const connectionIndicator = connectionNotices.length ? `<details class="connection-indicator"><summary aria-label="账号连接需要关注" title="账号连接需要关注"><span aria-hidden="true"></span></summary><div class="connection-popover"><strong>账号连接</strong>${connectionNotices.map(b => `<p>${b.html}</p>`).join('')}</div></details>` : '';
   const agent = i.agent
     ? `<div class="agent-now"><span class="st-dot ${i.agent.running ? 'st-dot-ai is-running' : 'st-dot-idle'}" aria-hidden="true"></span><span class="agent-text">${i.agent.html}</span>${
         i.agent.since ? `<span class="agent-ago" data-since="${esc(i.agent.since)}"${i.agent.running ? ' data-suffix="开始"' : ''}>· ${esc(i.agent.sinceLabel ?? '')}</span>` : ''
       }</div>`
     : '<div class="agent-now"></div>';
   const operatorLink = i.authEnabled
-    ? `<a class="operator" href="/logout" title="操作人：${esc(i.operator)} · 点击退出">${esc(initial)}</a>`
-    : `<a class="operator" href="/login" title="操作人：${esc(i.operator)} · 点击设置操作人">${esc(initial)}</a>`;
+    ? `<a class="operator" href="/logout" title="操作人：${esc(i.operator)} · 点击退出">${navIcon('accounts')}</a>`
+    : `<a class="operator" href="/login" title="操作人：${esc(i.operator)} · 点击设置操作人">${navIcon('accounts')}</a>`;
   return `<!doctype html>
 <html lang="zh-CN"${i.theme ? ` data-theme="${i.theme}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(i.title)} · ${BRAND}</title>
 <link rel="stylesheet" href="/assets/app.css?v=${ASSET_VERSION}">
 <script src="/assets/app.js?v=${ASSET_VERSION}" defer></script>
 </head>
-<body class="app${i.railCollapsed ? ' is-rail' : ''}">
-${SVG_DEFS}
+<body class="app unified-console${i.railCollapsed ? ' is-rail' : ''}">
+${SVG_DEFS}${ROVI_DEFS}
+<a class="skip-link" href="#main">跳至主要内容</a>
 <aside class="sidebar" aria-label="主导航">
   <div class="sidebar-head">
-    <a class="brand" href="${esc(href('/', dealerParam))}" aria-label="${BRAND} 今日">${markSvg()}<span class="brand-name">${BRAND}</span></a>
+    <a class="brand" href="${esc(href('/', dealerParam))}" aria-label="${BRAND} 工作台">${markSvg()}<span class="brand-name">驭客 Steer<small class="brand-subtitle">智能运营工作空间</small></span></a>
     <button class="icon-btn rail-btn" type="button" data-action="rail" title="收起 / 展开导航" aria-label="收起或展开导航">${iconSvg('rail')}</button>
   </div>
+
   <nav class="nav">${nav}</nav>
+  <div class="sidebar-store">${esc(i.dealers.find(d=>d.id===i.dealerId)?.name??'未配置门店')}</div>
   <div class="sidebar-foot">
     <button class="icon-btn" type="button" data-action="theme" title="切换深浅色" aria-label="切换深浅色">${iconSvg('moon')}</button>
     ${operatorLink}
   </div>
 </aside>
+<script src="/assets/navigation-init.js?v=${ASSET_VERSION}"></script>
 <div class="workspace">
+  ${GLOBAL_TASK_SCRIPT}${ROVI_SCRIPT}
   <header class="topbar">
-    ${agent}
+    <div class="workspace-heading"><button class="icon-btn rail-btn" type="button" data-action="rail" title="收起 / 展开导航" aria-label="收起或展开导航">${iconSvg('rail')}</button><button class="icon-btn mobile-nav" type="button" data-action="mobile-nav" aria-label="展开导航" aria-expanded="false">${iconSvg('rail')}</button></div>
     <div class="topbar-right">
       <form class="search" method="get" action="/leads" role="search">${ICON.search}<input name="q" placeholder="搜索线索、用户、车型" aria-label="搜索">${i.dealerId ? `<input type="hidden" name="dealer" value="${esc(i.dealerId)}">` : ''}</form>
-      ${providerModePill(i.provider)}
       ${dealerSelect}
-      <a class="btn btn-primary btn-sm" href="${esc(href('/', dealerParam))}#exceptions">待你处理 <span class="num">${esc(i.exceptions)}</span></a>
+      ${connectionIndicator}
+      <button class="icon-btn" type="button" data-action="theme" aria-label="切换深浅色">${iconSvg('moon')}</button>
     </div>
   </header>
-  <main class="content">
-    ${i.hideHead ? '' : `<section class="page-head"><h1>${i.h1}</h1><p class="subtitle">${esc(i.subtitle)}</p></section>`}
+  <main class="content" id="main" tabindex="-1" data-page="${esc(i.active ?? 'detail')}">
+    ${i.hideHead?`<h1 class="sr-only">${esc(i.title)}</h1>`:`<div class="business-page-head"><h1>${i.h1}</h1><p class="subtitle">${esc(i.subtitle)}</p></div>`}
     ${banners}
-    ${i.body}
+    <div class="business-page-body">${i.body}</div>
   </main>
+  <footer class="workspace-status">${agent}${providerModePill(i.provider)}</footer>
 </div>
 </body></html>`;
 }

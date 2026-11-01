@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
-const NAMES = ['leads.webp', 'lead-score.webp', 'search-terms.webp'] as const;
+const NAMES = ['workspace-current.webp', 'leads-current.webp', 'lead-detail-current.webp'] as const;
 export type SiteImage = (typeof NAMES)[number];
 
 const FILES = new Map<string, Buffer>(NAMES.map((n) => [n, readFileSync(new URL(`./site-images/${n}`, import.meta.url))]));

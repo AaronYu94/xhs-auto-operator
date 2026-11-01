@@ -1,3 +1,4 @@
+import { requireAccountDuty } from '../../../operator/account-duties.ts';
 /**
  * Conversation agent (spec §13, ARCHITECTURE §6 / §8 C3 / §10.4).
  *
@@ -405,6 +406,7 @@ async function trySend(
   const cap = report.capabilities.send_messages;
   if (cap.status !== 'AVAILABLE') return { sent: null, status: cap.status, reason: cap.reason };
   if (leadSuppressed(ctx, requireLead(ctx, lead.id))) return { sent: null, status: 'UNAVAILABLE', reason: 'contact suppressed before sending' };
+  requireAccountDuty(ctx, account.id, 'sales');
   const res = await ctx.xhs.sendMessage(account.id, lead.platform_user_id, message.content);
   if (!res.ok) {
     ctx.audit.event({
@@ -442,6 +444,7 @@ export async function processInboundMessage(ctx: AppContext, rawInput: InboundMe
   const content = input.content.trim();
   if (!content) throw new ValidationError('input.content', 'expected non-empty text');
   const account = requireAccount(ctx, input.account_id);
+  requireAccountDuty(ctx, account.id, 'sales');
   const dealer = getDealer(ctx, account.dealer_id);
   const tz = dealer.settings.timezone;
   const actor = input.actor ?? (input.source === 'manual' ? 'operator:console' : AGENT_ACTOR);
@@ -703,21 +706,8 @@ export async function processInboundMessage(ctx: AppContext, rawInput: InboundMe
   if (conversation.needs_human) conversation = conversations.update(conversation.id, { needs_human: false, handoff_reason: null, status: 'open' });
   actions.push('reply_drafted');
 
-  // 10. automatic send only under AUTO policy with a provider that can really send
-  const policy = effectiveOutreachPolicy(ctx, account.id).policy;
-  let autoSend: Record<string, unknown> = { attempted: false, policy, reason: policy === 'AUTO' ? '' : `approval policy ${policy}` };
-  if (policy === 'AUTO') {
-    const operable = isAccountOperable(ctx, account.id);
-    if (!operable.ok) autoSend = { attempted: false, policy, reason: operable.reason };
-    else {
-      const res = await trySend(ctx, draft, lead, account, AGENT_ACTOR);
-      autoSend = { attempted: res.status === 'AVAILABLE', policy, capability_status: res.status, reason: res.reason, sent: !!res.sent };
-      if (res.sent) {
-        draft = res.sent;
-        actions.push('reply_sent');
-      }
-    }
-  }
+  // Generating a reply never sends, including legacy AUTO configurations.
+  const autoSend = { attempted: false, reason: '等待人工审核并确认发送' };
   recordDecision(
     {
       draft_message_id: draft.id,

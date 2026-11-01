@@ -55,3 +55,15 @@ Dealer Brain rows and every fact sentence carries `FactRef`s whose `claim` is a 
 `node --test test/unit/content/post-generation.test.ts` — every account type × pillar verifies and meets format rules,
 cross-account distinctness, no stock words without stock, expired offers never used, customer-story 征集, status
 policy, LLM accepted / rejected paths, skill registry invocation.
+
+## Worker responsibilities and account resources
+See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks require explicitly assigned responsibilities and an authorized account from the same dealer. Accounts remain shared identity/session resources; their legacy duty fields are compatibility metadata. Ordinary business entry points retain their existing identity, capability and review guards. Workers V1 cannot send messages, reply, like or publish, regardless of assigned responsibility.
+
+## Attached images
+Runtime generation now renders the verified title/body into local PNG text cards and attaches exact-model stored vehicle photos when available. This is deterministic typesetting, not AI vehicle photography. Existing user images and videos are retained; system-owned cards are refreshed with regenerated copy. `generatePostImages` backfills an existing unapproved draft without rewriting text, deduplicates concurrent calls, and returns it to DRAFTED for review. Rendering failures and concurrent edits never claim success or overwrite the post. No media operation approves, sends, or publishes.
+
+
+## Reference-guided visual composition
+Migration 17 stores reviewed model/year/angle/source assets per dealer group, independently of inventory. Exact model/year selection uses the post model/title/angle; interior topics prioritize cabin views, exterior topics use exterior views, and travel/local-life topics request a reference-guided scene. `IMAGE_PROVIDER=vercel` and the existing gateway credential enable the real image edit adapter; no provider means a scene request fails explicitly. Original manufacturer media and AI scenes are tracked separately in `post_visual_jobs`. PNG/JPEG files are attached privately to drafts. `/api/posts/:id/visual-status` exposes progress and provenance. No image generation approves or publishes a post. The importer only accepts reviewed official source manifests; it creates neither prices nor vehicle inventory. Multiple model years require an explicit year. Existing user media remains untouched.
+
+The vehicle material library supports group-scoped PNG/JPEG uploads and optimistic replacement. Uploaded assets preserve model/year/angle classification; generated drafts keep immutable media copies. Selection diversifies angles, prioritizes uploaded assets within each angle, and uses cabin/trunk/wheel views for corresponding topics. User media carries `uploaded` provenance rather than `official`.

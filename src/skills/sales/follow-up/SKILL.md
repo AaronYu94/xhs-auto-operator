@@ -35,3 +35,6 @@ are recorded as skipped, not thrown.
 ## Tests
 `node --test test/unit/outreach/follow-up.test.ts` — spacing, idempotency, unanswered-touch limit, replied leads and
 suppressed leads excluded, guard pipeline applied.
+
+## Worker responsibilities and account resources
+See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks require explicitly assigned responsibilities and an authorized account from the same dealer. Accounts remain shared identity/session resources; their legacy duty fields are compatibility metadata. Ordinary business entry points retain their existing identity, capability and review guards. Workers V1 cannot send messages, reply, like or publish, regardless of assigned responsibility.

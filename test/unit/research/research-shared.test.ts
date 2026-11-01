@@ -16,6 +16,7 @@ import {
   fetchProviderCorpus,
   isQuestionForm,
   loadDbCorpus,
+  makeRelevance,
   mergeCorpora,
   noDataHeadline,
   resolveScope,
@@ -127,6 +128,22 @@ function comment(p: Partial<ResearchComment> & { platform_comment_id: string; co
 }
 
 describe('research shared: scope', () => {
+  it('accepts Chinese brand aliases and all own-brand models for a brand-wide scope', () => {
+    const { ctx, hz } = setup();
+    try {
+      const scope = resolveScope(ctx, { dealer_id: hz });
+      scope.dealer.brands = ['小鹏汽车'];
+      scope.models = [];
+      const relevant = makeRelevance(scope);
+      assert.equal(relevant('舟山小鹏提车体验'), true);
+      assert.equal(relevant('G6 落地价多少'), true);
+      assert.equal(relevant('宝马 i3 落地价'), false);
+      scope.models = ['G6'];
+      const specific = makeRelevance(scope);
+      assert.equal(specific('小鹏 G6 落地价'), true);
+      assert.equal(specific('小鹏 P7 提车'), false);
+    } finally { ctx.db.close(); }
+  });
   it('defaults to carried models prioritized by stock, the dealer city and a 30-day window', () => {
     const { ctx, hz } = setup();
     const scope = resolveScope(ctx, { dealer_id: hz });

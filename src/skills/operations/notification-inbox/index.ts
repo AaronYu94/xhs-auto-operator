@@ -1,3 +1,4 @@
+import { requireAccountDuty } from '../../../operator/account-duties.ts';
 /**
  * notification-inbox — Xiaohongshu's own 消息中心, mirrored per managed account.
  *
@@ -365,6 +366,7 @@ export async function replyToNotification(ctx: AppContext, id: string, text: str
   if (!body) throw new ValidationError('text', '回复内容不能为空');
   if (!row.comment_id) throw new PolicyError('not_repliable', '这条通知没有可回复的评论（点赞、收藏和关注不能回复）', { notification_id: row.id });
   if (!ctx.xhs.replyToNotification) return { notification: row, status: 'UNAVAILABLE', reason: `提供方 ${ctx.xhs.name} 不能回复通知里的评论` };
+  requireAccountDuty(ctx, row.account_id, 'content');
   const res = await ctx.xhs.replyToNotification(row.account_id, row.comment_id, body);
   if (!res.ok) {
     ctx.audit.event({

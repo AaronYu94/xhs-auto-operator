@@ -1,3 +1,5 @@
+import type { SceneImages } from '../providers/scene-images/index.ts';
+import type { ContentImages } from '../providers/content-images/index.ts';
 import { AuditLog } from '../audit/audit.ts';
 import type { Clock } from '../core/clock.ts';
 import { SystemClock } from '../core/clock.ts';
@@ -16,6 +18,9 @@ import { SkillRegistry } from '../skills/registry.ts';
  */
 export interface AppContext {
   db: Db;
+  contentImages?: ContentImages;
+  sceneImages?: SceneImages;
+  creationLlm?: LlmProvider;
   clock: Clock;
   audit: AuditLog;
   xhs: XhsProvider;
@@ -26,6 +31,8 @@ export interface AppContext {
   log: Logger;
   /** workflow run currently executing (decisions/audit are stamped with it) */
   runId: string | null;
+  /** Only manual worker tasks set this; legacy workflows keep their existing policy. */
+  workerScope?: { workerId: string; accountId: string; dealerId: string; assert(duty?: string, accountId?: string): void };
 }
 
 export interface CreateContextOptions {

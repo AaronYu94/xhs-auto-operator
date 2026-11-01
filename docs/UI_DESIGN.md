@@ -1,68 +1,35 @@
 # UI Design System: 驭客 Steer console (binding spec)
 
-Source of truth: **`docs/design/steer-ui-kit.html`** (tokens, components, motion, sample views) and the logo
-`docs/design/steer-logo.png`. This document records how the kit is applied to the running console and the rules the
-kit does not spell out. Implementation: `src/server/assets.ts` (`CONSOLE_CSS`, `CONSOLE_JS`), shell in
-`src/server/render.ts` (`layout`, `SVG_DEFS`), status bar and theme in `src/server/pages/shell.ts`, pages in
-`src/server/pages/`. No CSS framework, no web fonts, no CDN, no inline script (CSP `script-src 'self'`).
+The user approved migrating the standalone workspace to the production console on 2026-10-27. **`DESIGN.md` and `src/server/workspace-css.ts` are the current console visual authority**; `mock/DESIGN.md` documents the mock reference. The 驭客 Steer name and existing S mark are retained. The earlier warm kit (`docs/design/steer-ui-kit.html`) remains a historical brand/public-site reference. `docs/design/ui-reference.png` is retired.
 
-History: the console first followed `docs/design/ui-reference.png` (retired), then a blue B2B system (replaced
-2026-09 by this kit). Neither is a spec any more.
+Implementation remains server-rendered TypeScript: `src/server/assets.ts` appends `WORKSPACE_CSS` and `WORKSPACE_JS` to its existing console CSS and business handlers. Shell markup lives in `render.ts` / `pages/shell.ts`, with business pages in `pages/`. There is no React migration, CSS framework, external font, CDN or new runtime dependency. CSP and the existing API contracts remain in force. The shared shell and controls adopt the approved workspace; accounts gain a register and inspector. Conversations add their own layout and interaction layer in `conversation-css.ts` / `conversation-js.ts`, inheriting the shared tokens. Other pages retain their business-specific structures. This is not a claim that every mock layout or fictional interaction is replicated.
 
-Product name in the UI: **驭客 Steer** (page titles `… · 驭客 Steer`, the agent is "Steer"). The S mark is the kit's
-vector approximation of the logo; replace the `st-mark` symbol in `SVG_DEFS` with the designer's exported SVG.
+## 1. Principles
 
----
+1. **Neutral workspace, restrained violet actions.** White/charcoal working surfaces, compact navigation and hairline divisions support scanning. Existing gold retains its AI/key-state meaning; warning, error and verified-state colors remain semantic.
+2. **Motion reports state.** Busy controls show pending feedback. Workflow animation runs only for actual RUNNING state; reduced-motion preference suppresses animation and transitions.
+3. **No sample data in the product.** Status comes from real workflow runs, decisions and provider capabilities. Mock avatars, metrics and simulated success messages never become production evidence.
+4. **Unverified state is never shown as fact.** Unknown login remains unknown, not verified. Platform-absent metrics read 平台不提供 / 未知, never invented zeroes. Existing live login probes, human-review gates and provider-confirmed outcomes remain authoritative.
 
-## 1. Principles (from the kit, plus the product's honesty rules)
+## 2. Tokens and controls
 
-1. **Calm canvas, black actions, gold for Steer at work.** Warm off-white canvas, white cards, near-black primary
-   buttons (at most one per view). Gold (`--st-gold`, text `--st-gold-ink`) only marks key states and AI execution:
-   立即跟进 / 进行中 badges, the evidence-chip diamond, quote rules, the final pipeline stage, running Steer.
-2. **Motion means Steer is working.** The 2.4s breathing dot and the flow particles on 今日 run only while a
-   workflow is actually RUNNING; otherwise the flow is static and the dot is hollow. `prefers-reduced-motion` stops
-   all animation.
-3. **No sample data in the product.** The kit's rotating status texts, fake activity feed and simulated plan are
-   design samples only. The status bar comes from `workflow_runs` (`agentStatus`), the rail from real
-   `agent_decisions`, the command bar posts a real goal.
-4. **Unverified state is never shown as fact.** Status dots: ok = logged in (verified), warn = needs QR login,
-   hollow = not checked / unknown. Platform-absent metrics read 平台不提供 / 未知, never 0.
+The normative token values are in `DESIGN.md`, extracted from the final workspace layer. Light canvas/surface is `#fff`, navigation `#f7f7f8`, text `#252529`, muted `#686872`, line `#e9e9ed`, strong line `#dcdce2`, selected `#ededf2`, primary `#5d5bd6` and hover `#504ec3`. Dark canvas/surface is `#19191c`, navigation `#141416`, text `#ededef`, muted `#9b9ba5`, line `#29292f`, strong line `#3a3a43`, selected `#292830` and primary `#7774e8` (hover `#8986f1`). Existing semantic status tokens and legacy aliases continue to work.
 
-## 2. Tokens
+Use the system Chinese-capable font stack and the seven `--st-fs-*` roles: micro 11, meta 12, body 13, item 14, head 16, page 22, metric 24px. The shell heading uses item, not page. Controls use 5px corners and 32px height (small 30px), both heights become 36px at ≤900px. Surface radius remains 10px where an actual form or modal needs a shell; avatars remain circular. Tabs use an underline and neutral ink, not floating pills. Focus is a 2px primary outline with 3px offset. Required/invalid fields show associated inline errors and focus the first invalid field; required whitespace-only text is rejected before dispatch. Disabled, readonly and pending controls remain distinguishable.
 
-`--st-*` tokens from the kit, light and dark (`:root[data-theme="dark"]` and `prefers-color-scheme: dark` unless
-`data-theme="light"`). Key values (light): canvas `#F7F6F2`, surface `#FFFFFF`, surface-2 `#FAF9F6`, sunken
-`#F0EEE8`, line `#E8E6E0` / strong `#D5D2CA`, text `#181817` / `#45443F`, muted `#6B6A66`, gold `#B69A70`,
-gold-ink `#7D6440`, ok `#37704A`, warn `#9A6414`, bad `#A8403A`, primary `#181817`. Legacy aliases `--border`,
-`--amber`, `--red`, `--green` map onto them for inline styles in older templates.
+Theme follows the system until the operator chooses; `st_theme` renders server-side as `<html data-theme>`. Existing public/authentication layouts remain separate from `.app` workspace layout rules, though shared root tokens cascade into any consumer of `CONSOLE_CSS`.
 
-**Shape:** hero card and command box 20 · cards, tables, KPI tiles, panels 16 · buttons and inputs 10 (small
-buttons 8) · badges, chips, filter pills full pill · avatars circle. Cards have no shadow; interactive cards lift on
-hover (`--st-lift`).
+## 3. Shell and accounts
 
-**Type:** system font, Chinese first; numbers `.num` / `.st-num` (SF Pro Display, tabular, -0.02em). Page title 24,
-hero title 30, section 16, body 14, helper 12-12.5, lead score 40, KPI 32.
+- The full-height shell uses a 216px neutral sidebar, 32px grouped navigation rows, a header at least 56px high, a scrollable content area with 24px padding, and a bottom status strip for real agent and data-mode state. Header title, help, store selection, search and existing primary action remain available. Navigation labels/routes retain their business meaning.
+- `st_rail` preserves the 60px collapsed rail. At 901–1180px the expanded sidebar is 190px. At ≤900px the sidebar is opened by a menu button; content padding becomes 20px × 16px, then 16px at ≤540px.
+- Accounts open with no selection unless a valid `#account-…` fragment is supplied. Search, state and type filters update the visible register and count; a reset action clears them. Selecting an account opens its existing real detail/actions in a 344px inspector (310px at 901–1180px). Register rows are 58px, with 28px real avatars or initials. Filtering out the selected row closes its inspector.
+- At ≤900px the account inspector fills the viewport as a modal dialog. Background regions become inert, keyboard focus stays inside, Escape closes and restores focus to the opener. Desktop detail is a side region. Adding an account opens the existing add form; account details preserve profile, operating metrics, login, voice, capability, management and advanced controls.
+- Data-table wrappers can receive keyboard focus for horizontal scrolling; tab groups support arrow/Home/End focus movement. These are UI enhancements; existing handlers own API calls, payload collection and business transitions.
 
-**Motion:** ease `cubic-bezier(.2,.8,.2,1)`; 150ms hover/press, 200ms expand, 250ms view enter; 2.4s loop only for
-Steer at work.
+The following workflow descriptions preserve business contracts and earlier design history. If an older measurement, color or container prescription conflicts with §§1–3 or `DESIGN.md`, the current workspace specification wins. Historical descriptions do not require restoring a removed hero, card or navigation layout.
 
-**Theme:** follows the system until the operator clicks the moon button; the choice is stored in cookie
-`st_theme` and rendered server-side as `<html data-theme>` (no flash).
-
-## 3. Shell
-
-- **Sidebar** (76px, sticky): S mark → 今日 home; icon + label nav **今日 · 线索 · 对话 · 内容 · 账号 · 情报 · 系统 ·
-  设置** (Feather icons, MIT); active item = white glyph box + bold label; 今日 carries the needs-you count; footer =
-  theme toggle + operator initial (link to 退出 / 设置操作人). The kit's CRM / 资料库 views map onto the existing 线索 /
-  对话 and 系统 (Dealer Brain) pages; the IA was not changed.
-- **Status bar** (56px, sticky, blurred): Steer dot + what Steer is doing (`agentStatus`) + relative time kept current
-  client-side (`data-since`); right: search, data-source badge (真实数据 / 模拟数据模式 / 未连接小红书), store
-  switcher pill, primary 「待你处理 N」.
-- **Content**: max 1560px, 28px padding; page head (24px title + muted subtitle) except 今日, which has the hero.
-- ≤1280px the 今日 rail stacks under the main column; ≤900px the sidebar becomes a top row with horizontal nav;
-  ≤640px tables become stacked rows.
-
-## 4. 今日 (kit "Today")
+## 4. 今日 (workflow history; current page opens on the work)
 
 Hero card: date + store, 「Steer 今天在替你的门店做什么」, a lede built from today's real counts, the S-shaped flow
 (labels = today's scanned notes / comments, chip = the top lead or 「还没有线索」), five stages (读取公开内容 ·
@@ -74,12 +41,12 @@ Right rail: Steer 动态 from real decisions — each line is `decisionTitle` + 
 shared with 系统 → AI 决策审计): a summary built from the decision's own output (pre-send checks, scores, screening),
 never a raw id; a record with nothing readable shows its title alone. Plus the note that Steer never sends DMs.
 
-## 5. Components (existing class names, kit styling)
+## 5. Workflow and component contracts (current workspace styling applies)
 
-- Buttons: `btn-primary` black; `btn-ink` / `btn-ghost` secondary (bordered surface); `btn-danger` red text.
+- Buttons: `btn-primary` violet; `btn-ink` / `btn-ghost` secondary (bordered surface); `btn-danger` red text.
 - Badges (`pill()`): ok / warn / bad soft fills; `violet` / `coral` = gold (AI, 进行中, 立即跟进); `coral-soft` =
   outline; neutral = sunken.
-- Tables: white 16px container, 12px muted headers, 14px rows separated by hairlines.
+- Tables: neutral surfaces, 34px muted headers, compact rows separated by hairlines; table-specific business columns remain intact.
 - Lead inbox lists open leads only; `显示已流失 / 已成交（N）` switches to the closed ones (`?closed=1`), which keep their
   Chinese lost reason (`已流失：大模型复核：不是本地在市买家`). Nothing is ever deleted.
 - Lead inbox legend (`<details class="legend">` 「这些状态代表什么」, under the filters): explains 意向分层 · 阶段 ·
@@ -102,8 +69,7 @@ never a raw id; a record with nothing readable shows its title alone. Plus the n
   The row preview strips Xiaohongshu topic tags and emoji codes; the stored signal and the detail page stay verbatim.
   Avatars (`.avatar`, people and accounts alike) load through `/media/xhs-image`; with no avatar on the platform the
   circle keeps the first character of the name, never a stock face.
-- Account card: 64px real avatar with the login dot, bio, 粉丝 / 关注 / 获赞与收藏, own notes, 运营定位, footer
-  actions.
+- Account inspector: the existing real account detail, bio, 粉丝 / 关注 / 获赞与收藏, own notes, 运营定位 and management actions, opened from the account register.
 - **移除账号**: the account card's 移除账号 says what happens before it happens (线索回到线索池) and the toast reports
   what the server actually did (how many leads went back, whether the account was deleted or kept for history, via
   `data-success-detail`). 账号 lists only the live fleet; a line under it counts accounts removed for history only.
@@ -113,7 +79,7 @@ never a raw id; a record with nothing readable shows its title alone. Plus the n
   `data-pending="正在启动实例…"` because it waits for the instance's `/health`; 扫码登录 stays disabled until the account
   has an instance, and the card still says 登录未检测 until a live probe confirms the session. Without a local binary the
   card keeps the `scripts/xhs-mcp-fleet.sh start <账号标识>` hint and the 实例地址 field instead.
-- Banners 12px radius tinted (warn / bad / gold for simulation / ok); empty states dashed on surface-2.
+- Banners use control corners and semantic tints; empty states use a quiet surface without a dashed frame.
 - **Honest capability UI**: when `send_messages` is not AVAILABLE, the outreach card shows 复制私信 and
   我已在小红书发送, never "发送成功". Metrics the platform never provides read 平台不提供.
 - **内容页 = 一次只看一件事**: one muted line says the whole page (`AI 排选题 → 写正文 → 事实与合规核查 → 你点头 →
@@ -125,17 +91,52 @@ never a raw id; a record with nothing readable shows its title alone. Plus the n
   board (`.board`): one row per account, one column per day, today's column marked, each account row saying how many
   notes it has that week. A store with no accounts or no vehicles gets an amber banner explaining what that blocks
   (the AI only cites imported dealer facts), separate from the action.
-- **对话页 = 小红书式收件箱** (`.im`): left column 消息 with 全部 / 需要人工 tabs and person rows (40px real avatar, name,
-  last line, owning account + flag, relative time); right column the thread with that person. Rows are ordered
-  needs-human first, then by recency, and include people who were messaged and never wrote back (their row says
-  你已发出私信，等待回复) so the inbox is the whole worklist. The thread carries day dividers, our sent DM as a dark
-  bubble on the right, the customer's words as a bordered bubble on the left, and an AI draft as a gold card with
-  复制 / 审核通过 / 我已发送 on it — a draft never renders as a delivered message. Under the header sit the handoff
-  reason (amber bar) and 已提取信息 as a disclosure. The composer looks like the app's but takes the **customer's**
-  words: its label says 客户说了什么（粘贴原话）, the account and user id are hidden fields, and a do-not-contact
-  customer has no composer at all. With nothing open the right pane explains the page (four-step flow strip, the
-  customer-reply step amber, the AI step gold). `[data-scroll-bottom]` opens a thread at the newest message. Below
-  900px it becomes one column: the list on top, and an open thread hides it behind a ← 消息 link.
+- **对话页 = 会话队列、沟通记录、待处理回复** (`.cv .im`, 2026-10-27): this is a page-specific layout within the
+  approved neutral workspace, preserving its shared palette. A 272px inbox (240px at 701–1100px) sits beside the flexible
+  thread. List rows use 30px real avatars or initials, customer name, last line, responsible account, actual state
+  and relative time. Needs-human conversations come first, then recency; sent outreach awaiting a first reply also
+  appears. 全部 / 需要人工 filters retain the existing routes. Local search matches the rendered customer, account
+  and message preview, updates the visible count and offers 清除搜索 when nothing matches. In dark mode only this
+  page's `.cv .btn-primary` overrides the primary background to `#625fd2` and hover to `#6764d6`, retaining white text;
+  the shared theme tokens remain unchanged.
+- **Conversation history and pending work stay separate.** The thread header identifies the customer and account
+  and links to the lead. 客户透露了什么 discloses extracted needs and up to three recent appointments. History uses
+  dealer-local day dividers, customer messages on the left and recorded outbound messages on the right, both with
+  neutral surfaces, author and time. `[data-scroll-bottom]` opens at the newest record. Every message still stored
+  as `draft` stays in 待处理回复 below the history; it never renders as a delivered bubble. Multiple drafts have
+  separate disclosures, with the newest open initially. Discarded outbound drafts also stay outside history, in
+  the workbench's 已停止使用的草稿 disclosure (`.cv-retired`), explicitly labelled 未发送 and retained for reference.
+  The reply queue and history scroll independently; the workbench is limited to 50% of the thread area (48% at
+  ≤700px). Each draft's action row sticks to the bottom within the scrolling reply queue, including on mobile.
+- **Reply outcomes are evidence-based.** The workbench offers 复制文字, 登记已人工发送 and, where allowed,
+  审核并尝试发送. Approval rechecks the existing ownership, account, suppression and content guards and may attempt
+  a real send. A successful HTTP response can still contain a `draft`: unavailable sending capability produces
+  已审核 · 待人工发送, while a recorded provider failure stays pending. Reload the server-derived result instead of
+  announcing success from HTTP status alone. Only provider-confirmed `sent` or human-recorded `sent_manually`
+  belongs in outbound history. `pages/reply-state.ts` reads the latest relevant audit event to describe pending
+  drafts; an audit event never proves delivery.
+- **Failure recovery never implies a safe repeat.** 重试发送 is offered only for a recorded retryable failure whose
+  status is not `REQUIRES_REVIEW`. An uncertain stored outcome has the summary 回复内容 · 待确认 and state
+  发送结果待确认, is readonly and has no send action. A lost connection,
+  incomplete response, server error or unexpected response outcome disables another send in the current page and
+  asks the operator to refresh records and check Xiaohongshu first. Unknown outcomes must not be automatically
+  retried. Error feedback keeps the text available and names the next useful action; login expiry offers re-login.
+- **Manual send registration records the persisted text.** 登记已人工发送 opens an explicit confirmation that the
+  responsible account already sent that exact text; it does not send a message. The `mark-sent` API takes no edited
+  text. Changing the textarea disables registration and closes its confirmation until it matches the loaded text
+  again. Approval is not a save-only action, so the unsaved-edit warning says it may actually send. Pending requests
+  disable controls and make the textarea readonly to prevent duplicate dispatch.
+- **Inbound capture is a distinct task.** 登记客户新消息 takes the customer's verbatim words through the existing
+  `/api/conversations/inbound` handler; account and user identity are retained for an existing conversation. Both
+  existing- and new-customer forms explicitly say that saving invokes the store's existing rules and may
+  automatically reply when eligible. This is not a save-only workflow. The disclosure opens initially when there
+  are no drafts. A suppressed customer has neither a reply editor nor an inbound form and sees 已停止联系.
+- **Handoff, empty and narrow states remain actionable.** 需要销售跟进 shows the real handoff reason and links to
+  处理线索; there is no takeover API or control. With no conversation selected, the pane offers a link to the first
+  human-needed conversation or most recent one; an empty inbox offers 登记客户消息 and the lead list. New-customer registration
+  requires an actual receiving account, with 添加账号 as the recovery when none exists. At ≤700px list and selected
+  thread become separate views with 返回会话; the empty inbox shows its next action directly. The four message-centre
+  tabs remain available, and notification views retain their existing actions.
 - **账号语言风格** (账号卡片里的折叠块): 学过之后显示 学自 N 篇 + 学到的规则，每条后面跟着依据（「41% 的历史标题带 emoji」），
   再给一条它自己的笔记做样子；没学过时显示 未学习 和一个「学习语言风格」按钮。规则是可执行的写法，不是「专业」「年轻」这种标签。
 - **说人话**: every page speaks the dealer's language. Provider failures become one sentence about what happened and
@@ -153,7 +154,7 @@ never a raw id; a record with nothing readable shows its title alone. Plus the n
   split the prompts use, so it is visible which half may become a number in customer-facing text. 数据来源 and
   更新时间 sit under the hero, and a trim with no stock says 当前没有可售库存 rather than showing nothing.
 - **消息中心 tabs** (对话页顶部): 私信 · 评论和@ · 赞和收藏 · 新增关注 — the same four places the app's 消息 page has, as
-  `.im-tab` pills with the unhandled count (`tab-n`). A notification tab replaces the two-column inbox with one wide
+  underline tabs with the unhandled count (`tab-n`). A notification tab replaces the two-column inbox with one wide
   list (`.ntf`): avatar, nickname, kind pill, the platform's own wording (赞了你的笔记 / 开始关注你了), the comment as a
   quoted block, the account that received it and a link that opens the note on Xiaohongshu with its `xsec_token`.
   Unhandled rows carry an amber dot (they wait for a person). Actions are only the ones that row allows: 回复 (a
@@ -173,7 +174,7 @@ never a raw id; a record with nothing readable shows its title alone. Plus the n
   the 录入客户回复 hint use that place, and the 专业号 channel adds a 打开客服工作台 link
   (`pro.xiaohongshu.com/im/multiCustomerService`, `target="_blank"`) next to 复制私信. It stays a link: the console
   never types into either surface, and 我已在小红书发送 is still how a send gets recorded.
-- **设计系统（2026-09 重做）**: the console is a work tool, so the dials are `DESIGN_VARIANCE 3 / MOTION 2 / VISUAL_DENSITY 7`, not a marketing page's. Concretely: one six-step type scale and no literal `font-size` in any rule; three radii with a documented rule (control 6px / surface 10px / pill = status badge only); two control heights (32 / 26); hairlines and column rules instead of nested card boxes for tables, KPI rows, funnels and pipelines; motion limited to hover, focus and `:active`.
+- **设计系统（2026-09 重做）**: the console is a work tool, so the dials are `DESIGN_VARIANCE 3 / MOTION 2 / VISUAL_DENSITY 7`, not a marketing page's. Concretely: one seven-step type scale and no literal `font-size` in any rule; three radii with a documented rule (control 6px / surface 10px / pill = status badge only); two control heights (38 / 32 desktop; 44 / 40 at ≤900px); hairlines and column rules instead of nested card boxes for tables, KPI rows, funnels and pipelines; motion limited to hover, focus and `:active`.
 - **卡片不是默认容器**: a `.card` is for a real object (vehicle, note, account) or a form. Tables, metric strips, funnels, pipelines, to-do lists, the activity rail and detail `.panel`s carry no fill and no border: `.section-head` draws a rule under the title, rows are separated by hairlines, and the side column is divided by a single vertical rule. Grouping by repetition of the same white box is what made this console read as generated.
 - **元素细节**: customer text goes through `previewText` (Xiaohongshu's own `#话题[话题]#` and `[表情]` markup never reaches a page); stored English brand names go through `zhBrands` before a Chinese sentence prints them; a definition list drops the rows it has no value for and says what is still unknown in one muted line, instead of printing a column of 「—」; evidence shorter than 12 characters is a chip, longer evidence is a read-as-text line; a count is a number, not a bordered badge; a row that opens something says 「去处理 ›」 rather than showing a play triangle.
 - **导航**: a labelled sidebar grouped 每天 / 门店资料 / 回看 (`NAV_GROUPS` in `render.ts`), collapsible to a 60px icon rail. The collapsed state is the cookie `st_rail`, read server-side (`railFromRequest`) so the shell never renders wide and snaps shut. ≤1180px it is the icon rail; ≤900px it becomes one scrollable row above the content. Nav labels and routes are stable — they are muscle memory and analytics keys.
@@ -196,3 +197,25 @@ never a raw id; a record with nothing readable shows its title alone. Plus the n
   status codes, skill/agent names and provider errors never reach a page. Everything user-facing goes through
   `scrubInternals` / `humanProblem` / `humanActor` / `humanAction` / `humanCapability` / `humanProviderMode` first,
   and `test/unit/server/no-internals.test.ts` renders every page with live-shaped ugly data to prove it.
+
+## Interface refinement history (2026-10-26; visual values superseded by §§1–3)
+
+- Shared console type scale: 12 / 13 / 14 / 16 / 18 / 28 / 30px for micro, meta, body, item, head, page, and metric. Preserve the existing warm neutral brand, semantic gold and three radius roles.
+- Navigation uses 38px rows; the header is 68px high. Section hierarchy comes from type and spacing; avoid a rule beneath every heading. Overview sections use one 32px gap, never an additional margin.
+- Account cards show identity, positioning, six operating metrics, login/health state and actions. Profile, model tags, capabilities, voice and advanced settings remain available under 账号资料与能力. The toolbar exposes 添加账号.
+- Login has a page heading, grouped form, accessible error alert and return-to-site link. Authentication behavior is unchanged.
+- Public content uses a 1440px maximum measure, restrained heading sizes and consistent section spacing. Entry text is visible immediately; the existing product imagery retains its depth behavior. Tablet navigation exposes a menu.
+
+### 2026-10-28 使用体验修复
+
+历史账号检测超过15分钟显示待复检（仅展示规则，不替代操作时实时校验）。调度配置与本机运行状态分开；统计明确今日/历史。账号恢复按钮在详情顶部，维护动作折叠。线索姓名入口、筛选返回与当前页连续处理；设置使用摘要和锚点。车型默认阅读，编辑与FAQ校对折叠；查询显示匹配数且保留门店总量。内容使用发布预览及私有图片上传、排序；移动主要控件44px。验证记录见 `.impeccable/review/ux-fixed/verification.md`。
+
+
+### Scan-first binding and configuration fork
+Adding an account prepares an isolated session and shows the real mainland Xiaohongshu QR. After verification,
+show the platform profile, current store, required responsible person and explicit duty choices. No account record
+exists before confirmation. Duties describe their business skills and may be left empty. Separate existing-account
+duty editing uses the same choices. Fork explains its configuration-only boundary, requires a new scan and shows the
+source account at confirmation; it never copies login credentials, customers or learned historical evidence.
+Preparation, phone verification, retryable identity reads, duplicate identity and cancellation have distinct feedback.
+The dialog uses native focus containment, restores its opener on close and stops polling when closed.

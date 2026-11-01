@@ -40,3 +40,6 @@ case the transaction is rolled back and nothing is written.
 `test/unit/qualification/qualification.test.ts`: qualified with model + budget + timeframe (transition + decision exactly once),
 not qualified with model only (missing list), IP-only province ignored, appointment/contact/payment criteria, suppressed and
 closed leads never advanced, deeper stages untouched.
+
+## Worker responsibilities and account resources
+See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks require explicitly assigned responsibilities and an authorized account from the same dealer. Accounts remain shared identity/session resources; their legacy duty fields are compatibility metadata. Ordinary business entry points retain their existing identity, capability and review guards. Workers V1 cannot send messages, reply, like or publish, regardless of assigned responsibility.

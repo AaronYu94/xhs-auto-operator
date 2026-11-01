@@ -87,3 +87,6 @@ signals, BUYER, simulation provenance, explore URLs), spam and managed authors s
 re-run, unavailable provider, REQUIRES_AUTH at capability and mid-run, no-query block, import path provenance and
 validation, a stub live provider with xiaohongshu-mcp payload shapes (live provenance, real explore URL), own-post
 attribution, decisions and skill registration.
+
+## Worker responsibilities and account resources
+See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks require explicitly assigned responsibilities and an authorized account from the same dealer. Accounts remain shared identity/session resources; their legacy duty fields are compatibility metadata. Ordinary business entry points retain their existing identity, capability and review guards. Workers V1 cannot send messages, reply, like or publish, regardless of assigned responsibility.

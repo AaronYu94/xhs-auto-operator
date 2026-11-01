@@ -1,3 +1,5 @@
+import { accountNotesStatus } from '../../operator/account-profile-sync.ts';
+import { isRecentCheck } from './connection-state.ts';
 /** 账号: the dealer's own Xiaohongshu accounts — add, QR login, persona, focus, health, workload and performance. */
 import type { AppContext } from '../../app/context.ts';
 import { ACCOUNT_TYPES, type AuthState, type XhsCapability } from '../../core/types.ts';
@@ -26,10 +28,10 @@ const RECOMMENDED_FLEET = 5;
  * 账号语言风格: what this account's own notes taught the system about how it writes. Shown as the rules a person can
  * check, never as a label like「专业」—— and with the sample it was learned from, so it can be argued with.
  */
-function voiceBlock(ctx: AppContext, accountId: string, nowMs: number): string {
+function voiceBlock(ctx: AppContext, accountId: string, nickname: string, nowMs: number): string {
   const profile = getAccountVoice(ctx, accountId);
   const learn = (label: string, cls: string) =>
-    `<button class="btn ${cls} btn-sm" data-action="call" data-url="/api/accounts/${esc(accountId)}/voice" data-pending="正在读取历史笔记…" data-success-detail="1" data-success="已学习">${label}</button>`;
+    `<button class="btn ${cls} btn-sm" data-rovi="button" data-rovi-label="学习「${esc(nickname)}」的语言风格" data-action="call" data-url="/api/accounts/${esc(accountId)}/voice" data-pending="正在读取历史笔记…" data-success-detail="1" data-success="已学习">${label}</button>`;
   if (!profile) {
     return `<details class="acct-voice"><summary class="tiny muted">语言风格 <span class="veh-flag is-todo">未学习</span></summary>
       <p class="tiny muted">学它自己笔记的写法${hint('读这个账号已经发过的笔记，记下它的标题写法、句式长短、emoji 和结尾引导语的习惯。学完以后，写笔记、发私信、回客户都照它自己的写法来，每个账号各学各的，不会串。')}</p>
@@ -57,9 +59,16 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
   // Xiaohongshu rejects QR logins scanned from the instance's headless browser: prefer the visible login window when this
   // host can open one, keep the in-console QR code as the fallback.
   const loginWindow = sessions[0]?.provider.login_window ?? Boolean(ctx.xhs.auth?.visibleLogin);
+  // On a server nobody sees the window: the console shows the QR code it displays, and the headless fallback (which
+  // Xiaohongshu rejects anyway) is not offered.
+  const windowHere = sessions[0]?.provider.login_window_here ?? (ctx.xhs.auth?.visibleLogin?.windowHere ?? false);
   // This host runs the instances itself: the console can start an account's own instance instead of the fleet script.
   const localInstances = sessions[0]?.provider.local_instances ?? Boolean(ctx.xhs.auth?.localInstance);
+  // Or instances were provisioned ahead of time: the console binds an account to a free one.
+  const instancePool = sessions[0]?.provider.instance_pool ?? Boolean(ctx.xhs.auth?.instancePool);
+  const canConnect = localInstances || instancePool;
 
+  const rows: string[] = [];
   const cards = sessions
     .map((s) => {
       const o = overview.get(s.account_id);
@@ -67,123 +76,134 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
       const persona = brain?.persona;
       const account = brain?.account;
       // Never present an imported / assumed login as fact: until a live probe has run, the state is "not checked".
-      const [authLabel, authTone] = s.auth_checked_at ? AUTH[s.auth_state] : (['登录未检测', 'neutral'] as [string, 'neutral']);
+      const recent = isRecentCheck(s.auth_checked_at, nowMs);
+      const [authLabel, authTone] = recent ? AUTH[s.auth_state] : (['自动检查中', 'neutral'] as [string, 'neutral']);
       const caps = KEY_CAPS.map((cap) => {
         const view = s.capabilities[cap];
-        return `<span class="tiny">${esc(CAPABILITY_NAME[cap])} ${capabilityPill(view?.status, view ? humanCapability(cap, view.status, view.reason) : undefined)}</span>`;
+        return `<span class="tiny">${esc(CAPABILITY_NAME[cap])} ${view && isRecentCheck(view.checked_at, nowMs) ? capabilityPill(view.status, '上次检测：' + humanCapability(cap, view.status, view.reason)) : pill('待复检', 'neutral')}</span>`;
       }).join(' ');
       const needsEndpoint = loginApi && s.endpoint.source === 'none';
       // Where this account's session actually runs is infrastructure: the card says whether it is connected, and the
       // address lives in 高级设置 for the rare case of a session on another machine.
+      const advanced = `<details class="acct-adv"><summary class="tiny muted">高级设置</summary><div class="inline-form" id="ep-${esc(s.account_id)}"><input type="url" name="url" value="${esc(s.configured_endpoint_url ?? '')}" placeholder="留空＝这台电脑" aria-label="这个账号登录在哪台电脑"><button class="btn btn-ghost btn-sm" data-action="call" data-method="PUT" data-url="/api/accounts/${esc(s.account_id)}/endpoint" data-form="#ep-${esc(s.account_id)}" data-success="已保存">保存</button></div><p class="tiny muted">这个账号的登录默认放在这台电脑上，只有放在另一台电脑时才要填。</p></details>`;
       const endpoint = !loginApi
         ? ''
         : needsEndpoint
-          ? ''
+          ? canConnect
+            ? '' // one click below connects it
+            : advanced // the only way to connect it here: say where its session runs
           : s.endpoint.source === 'env' || !s.configured_endpoint_url || LOCAL_ENDPOINT_RE.test(s.configured_endpoint_url)
             ? '' // runs on this machine: no address to show and nothing to set
-            : `<details class="acct-adv"><summary class="tiny muted">高级设置</summary><div class="inline-form" id="ep-${esc(s.account_id)}"><input type="url" name="url" value="${esc(s.configured_endpoint_url ?? '')}" placeholder="留空＝这台电脑" aria-label="这个账号登录在哪台电脑"><button class="btn btn-ghost btn-sm" data-action="call" data-method="PUT" data-url="/api/accounts/${esc(s.account_id)}/endpoint" data-form="#ep-${esc(s.account_id)}" data-success="已保存">保存</button></div><p class="tiny muted">这个账号的登录默认放在这台电脑上，只有放在另一台电脑时才要填。</p></details>`;
+            : advanced;
       // Env-pinned instances are not ours to start or move; everything else on this host can be started from here.
+      // A provisioned instance has nothing to restart from here: the button only appears while the account has none.
       const startInstance =
-        localInstances && s.endpoint.source !== 'env'
+        canConnect && s.endpoint.source !== 'env' && (localInstances || needsEndpoint)
           ? `<button class="btn ${needsEndpoint ? 'btn-primary' : 'btn-ghost'} btn-sm" data-action="call" data-url="/api/accounts/${esc(s.account_id)}/instance" data-pending="正在准备…" data-success="准备好了，接下来扫码登录" title="给这个账号单独准备一个登录环境，和别的账号互不影响">${needsEndpoint ? '准备登录环境' : '重新准备'}</button>`
           : '';
       // No instance yet: logging in cannot work, the hint below says what to do first.
-      const disabled = needsEndpoint ? ` disabled title="请先${localInstances ? '点「准备登录环境」' : '在高级设置里填写这个账号登录在哪台电脑'}"` : '';
+      const disabled = needsEndpoint && !canConnect ? ' disabled title="登录服务暂不可用，系统维护中"' : '';
       const qrButton = (label: string, cls: string) =>
-        `<button class="btn ${cls} btn-sm"${disabled} data-action="qr-login" data-url="/api/accounts/${esc(s.account_id)}/login" data-sync-url="/api/accounts/${esc(s.account_id)}/sync" data-account="${esc(s.nickname)}">${label}</button>`;
+        `<button class="btn ${cls} btn-sm"${disabled} data-action="qr-login" data-url="/api/accounts/${esc(s.account_id)}/login" data-sync-url="/api/accounts/${esc(s.account_id)}/sync" data-account="${esc(s.nickname)}"${loginWindow ? ' data-window="1"' : ''}>${label}</button>`;
       const loginButtons = !loginApi
-        ? '<span class="tiny muted">现在没接小红书，不用登录</span>'
+        ? '<span class="tiny muted">当前服务未启用账号登录连接</span>'
         : loginWindow
-          ? `<button class="btn btn-primary btn-sm"${disabled} data-action="window-login" data-url="/api/accounts/${esc(s.account_id)}/login-window" data-status-url="/api/accounts/${esc(s.account_id)}/login-window/status" data-sync-url="/api/accounts/${esc(s.account_id)}/sync" data-account="${esc(s.nickname)}">扫码登录（登录窗口）</button>${qrButton('二维码（备用）', 'btn-ghost')}`
+          ? `<button class="btn btn-primary btn-sm"${disabled} data-action="window-login" data-url="/api/accounts/${esc(s.account_id)}/login-window" data-status-url="/api/accounts/${esc(s.account_id)}/login-window/status" data-sync-url="/api/accounts/${esc(s.account_id)}/sync" data-account="${esc(s.nickname)}"${windowHere ? ' data-here="1"' : ''}>${windowHere ? '扫码登录（登录窗口）' : '扫码登录'}</button>${windowHere ? qrButton('二维码（备用）', 'btn-ghost') : ''}`
           : qrButton('扫码登录', 'btn-primary');
       // Real Xiaohongshu profile from the account's last confirmed login check; nothing is shown before one ran.
       const profile = s.platform_profile;
+      const notesSync=ctx.db.get<{state:string}>('SELECT state FROM account_profile_sync WHERE account_id=?',s.account_id);
+      const notesPending=notesSync && notesSync.state!=='succeeded';
+      const siteLabel = profile?.site === 'rednote' ? 'Rednote · 资料读取测试' : '小红书';
       const letter = esc(Array.from(profile?.nickname ?? s.nickname)[0] ?? '号');
       const avatarSrc = xhsImageSrc(profile?.avatar_url);
       // Status dot = real login state only; an unchecked session is a hollow dot, never drawn as logged in.
-      const dot = !s.auth_checked_at ? 'st-dot-idle' : s.auth_state === 'authenticated' ? 'st-dot-ok' : s.auth_state === 'requires_auth' ? 'st-dot-warn' : 'st-dot-idle';
+      const dot = !recent ? 'st-dot-idle' : s.auth_state === 'authenticated' ? 'st-dot-ok' : s.auth_state === 'requires_auth' ? 'st-dot-warn' : 'st-dot-idle';
       const avatar = `<span class="acct-avatar">${letter}${avatarSrc ? `<img src="${esc(avatarSrc)}" alt="" loading="lazy">` : ''}<span class="st-dot ${dot}" title="${esc(authLabel)}"></span></span>`;
       const count = (n: number | null) => (n === null ? '未知' : esc(n));
       const xhsBlock = profile
         ? `<div class="acct-xhs">
     ${profile.bio ? `<p class="acct-bio">${esc(profile.bio)}</p>` : ''}
     <div class="acct-stats"><span><b>${count(profile.fans)}</b> 粉丝</span><span><b>${count(profile.follows)}</b> 关注</span><span><b>${count(profile.liked_and_collected)}</b> 获赞与收藏</span></div>
-    <div class="tiny muted">${profile.red_id ? `小红书号 ${esc(profile.red_id)} · ` : ''}${profile.ip_location ? `IP属地 ${esc(profile.ip_location)} · ` : ''}小红书资料 ${esc(ago(s.platform_profile_at, nowMs))}同步</div>
+    <div class="tiny muted">${profile.red_id ? `小红书号 ${esc(profile.red_id)} · ` : ''}${profile.ip_location ? `IP属地 ${esc(profile.ip_location)} · ` : ''}${siteLabel}资料 ${esc(ago(s.platform_profile_at, nowMs))}同步</div>
+    ${notesSync ? `<div class="tiny muted" role="status" data-profile-sync="${esc(s.account_id)}">${esc(accountNotesStatus(ctx,s.account_id).message)}</div>${notesPending ? '<div data-synced-notes class="acct-notes"></div>' : ''}` : ''}
     ${
       profile.notes.length
         ? `<div class="acct-notes">${profile.notes
             .slice(0, 6)
             .map((n) => {
               const cover = xhsImageSrc(n.cover_url);
-              return `<a class="acct-note" href="${esc(n.url)}" target="_blank" rel="noopener noreferrer" title="${esc(n.title)}">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy">` : '<span class="acct-note-empty"></span>'}<span class="acct-note-title">${esc(n.title || '（无标题）')}</span><span class="tiny muted">${n.liked_count === null ? '赞 未知' : `赞 ${esc(n.liked_count)}`}</span></a>`;
+              return `<a class="acct-note" data-image-preview href="${esc(n.url)}" target="_blank" rel="noopener noreferrer" title="${esc(n.title)}">${cover ? `<span class="acct-note-empty" data-image-fallback hidden>封面暂不可用</span><img src="${esc(cover)}" alt="" loading="lazy">` : '<span class="acct-note-empty">封面暂不可用</span>'}<span class="acct-note-title">${esc(n.title || '（无标题）')}</span><span class="tiny muted">${n.liked_count === null ? '赞 未知' : `赞 ${esc(n.liked_count)}`}</span></a>`;
             })
             .join('')}</div>`
-        : '<div class="tiny muted">主页上还没有公开笔记</div>'
+        : notesPending ? '' : '<div class="tiny muted">尚未读取到公开笔记</div>'
     }
     ${unfinishedTag('account_history_ingest')}
   </div>`
-        : `<div class="tiny muted">${s.auth_checked_at ? '登录之后这里会显示它在小红书上的真实资料' : '点下面「检测登录状态」，这里会显示它在小红书上的头像、粉丝和笔记'}</div>`;
+        : `<div class="tiny muted">${s.auth_checked_at ? '登录之后这里会显示它在小红书上的真实资料' : '系统会自动读取账号头像、粉丝和笔记'}</div>`;
       const paused = s.status !== 'active';
-      return `<article class="acct">
+      rows.push(`<tr class="account-row" data-account-row="${esc(s.account_id)}" data-account-name="${esc((profile?.nickname ?? s.nickname) + ' ' + (account?.salesperson_name ?? ''))}" data-account-type="${esc(s.account_type)}" data-account-paused="${paused}" data-account-attention="${!recent || s.auth_state !== 'authenticated'}"><td><button type="button" class="account-row-link" data-account-open="${esc(s.account_id)}" aria-controls="account-${esc(s.account_id)}" aria-expanded="false">${avatar}<span><span class="primary">${esc(profile?.nickname ?? s.nickname)}</span><span class="secondary">${siteLabel} · ${esc(ACCOUNT_TYPE[s.account_type])} · ${esc(account?.city ?? '')}</span></span></button></td><td>${pill(authLabel, authTone)}${paused ? pill('已暂停', 'neutral') : ''}</td><td class="account-owner">${esc(account?.salesperson_name || '未设置负责人')}</td><td>${esc(o?.active_leads ?? 0)}</td></tr>`);
+      return `<article class="acct" id="account-${esc(s.account_id)}" data-account-panel="${esc(s.account_id)}">
   <div class="acct-top">${avatar}<div><div class="primary">${esc(profile?.nickname ?? s.nickname)}</div><div class="secondary">${esc(ACCOUNT_TYPE[s.account_type])}${account?.salesperson_name ? ` · ${esc(account.salesperson_name)}` : ''} · ${esc(account?.city ?? '')}</div>${profile?.nickname && profile.nickname !== s.nickname ? `<div class="tiny muted">控制台记录的昵称：${esc(s.nickname)}</div>` : ''}</div></div>
-  ${xhsBlock}
-  <p class="acct-pos">${persona?.content_positioning || persona?.bio ? `运营定位：${esc(persona?.content_positioning || persona?.bio || '')}` : ''}</p>
-  <div class="chips">${(persona?.focus_models ?? []).map((m) => `<span class="chip-neutral">${esc(m)}</span>`).join('')}${persona?.tone ? `<span class="ev">${esc(persona.tone)}</span>` : ''}</div>
-  <div class="acct-meta">
-    <span>手上客户 ${esc(o?.active_leads ?? 0)}</span><span>30天私信 ${esc(o?.outreach_sent_30d ?? 0)}</span>
-    <span>回复率 ${esc(pct(o?.reply_rate_30d ?? 0))}</span><span>90天预约 ${esc(o?.appointments_90d ?? 0)}</span>
-    <span>90天成交 ${esc(o?.won_90d ?? 0)}</span><span>30天发笔记 ${esc(o?.posts_published_30d ?? 0)}</span>
-  </div>
-  <div class="row">${healthPill(o?.health_state ?? null, o?.health_score ?? null)} ${pill(authLabel, authTone)} ${paused ? pill(s.status === 'paused' ? '已暂停' : s.status, 'red') : ''}</div>
-  ${o?.health_issues?.length ? `<div class="tiny muted">${esc(o.health_issues.join('；'))}</div>` : ''}
-  <div class="tiny muted">${s.auth_checked_at ? `${esc(ago(s.auth_checked_at, nowMs))}查过${s.auth_state === 'authenticated' ? '：已登录' : `：${esc(humanProblem(s.auth_detail) ?? scrubInternals(s.auth_detail) ?? '')}`}` : '尚未检测登录状态'}</div>
-  <div class="stack" style="gap:6px">${caps}</div>
-  ${voiceBlock(ctx, s.account_id, nowMs)}
-  ${endpoint}
-  ${
-        needsEndpoint
-          ? localInstances
-            ? '<div class="tiny" style="color:var(--amber)">这个账号还没连上：点「连接这个账号」，系统会为它准备一个独立的登录环境，然后再扫码登录。</div>'
-            : '<div class="tiny" style="color:var(--amber)">这个账号还没连上：请在「高级设置」里填写它的账号服务地址，再扫码登录。</div>'
-          : ''
-      }
+  <div class="row">${pill(authLabel, authTone)}<span class="small muted">${s.auth_checked_at ? `上次检测：${esc(ago(s.auth_checked_at, nowMs))}` : '尚未检测'} · 操作前会再次校验</span></div>
   <div class="acct-foot">
-    <button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/accounts/${esc(s.account_id)}/sync" data-success="已完成检测">检测登录状态</button>
-    ${startInstance}
-    ${loginButtons}
-    ${loginApi && !needsEndpoint ? `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/accounts/${esc(s.account_id)}/logout" data-confirm="退出后这个账号要重新扫码登录，确认？" data-success-detail="1" data-success="已退出登录" title="清掉这个账号保存下来的登录状态。换人接手、或者登错号了才用">退出登录</button>` : ''}
+    ${needsEndpoint || recent && s.auth_state === 'requires_auth' ? loginButtons : `<span class="small muted">${recent && s.auth_state === 'authenticated' ? '账号已连接，系统会自动维护连接状态' : '系统正在自动检查连接，无需手动操作'}</span>`}
+    <details class="account-maintenance"><summary>重新登录</summary><div class="row">${loginButtons}</div><p class="tiny muted">系统自动准备登录环境；只需扫码并在手机上确认。</p></details>
+    <details class="account-maintenance"><summary>账号管理</summary><div class="row">${loginApi && !needsEndpoint ? `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/accounts/${esc(s.account_id)}/logout" data-confirm="退出后这个账号要重新扫码登录，确认？" data-success-detail="1" data-success="已退出登录" title="清掉这个账号保存下来的登录状态。换人接手、或者登错号了才用">退出登录</button>` : ''}
     <button class="btn btn-ghost btn-sm" data-action="call" data-method="PATCH" data-url="/api/accounts/${esc(s.account_id)}" data-body="${dataBody({ status: paused ? 'active' : 'paused' })}" data-confirm="${paused ? '恢复运营？' : '暂停后该账号不会被分配线索或发布，确认？'}" data-success="已更新">${paused ? '恢复' : '暂停'}</button>
     <button class="btn btn-ghost btn-sm" data-action="call" data-method="DELETE" data-url="/api/accounts/${esc(s.account_id)}" data-confirm="确认移除该账号？它负责的线索会回到线索池，再点一次" data-success-detail="1" data-success="账号已移除，线索保留在门店线索池" title="线索属于门店，不会随账号删除；已联系过客户的账号会保留历史记录">移除账号</button>
+    </div></details>
     ${unfinishedButton('account_persona_edit', '编辑人设')}
     ${unfinishedButton('account_policy_edit', '审批策略与限额')}
   </div>
+  <p class="acct-pos">${persona?.content_positioning || persona?.bio ? `运营定位：${esc(persona?.content_positioning || persona?.bio || '')}` : ''}</p>
+  <div class="acct-meta">
+    <span>手上客户<b>${esc(o?.active_leads ?? 0)}</b></span><span>30天私信<b>${esc(o?.outreach_sent_30d ?? 0)}</b></span>
+    <span>回复率<b>${esc(pct(o?.reply_rate_30d ?? 0))}</b></span><span>90天预约<b>${esc(o?.appointments_90d ?? 0)}</b></span>
+    <span>90天成交<b>${esc(o?.won_90d ?? 0)}</b></span><span>30天发笔记<b>${esc(o?.posts_published_30d ?? 0)}</b></span>
+  </div>
+  <div class="row"><span class="muted small">历史运营评分</span> ${healthPill(o?.health_state ?? null, o?.health_score ?? null)} ${pill(authLabel, authTone)} ${paused ? pill(s.status === 'paused' ? '已暂停' : s.status, 'red') : ''}</div>
+  <details class="acct-details"><summary>账号资料与能力</summary><div class="acct-detail-body">
+  ${xhsBlock}
+  <div class="chips">${(persona?.focus_models ?? []).map((m) => `<span class="chip-neutral">${esc(m)}</span>`).join('')}${persona?.tone ? `<span class="ev">${esc(persona.tone)}</span>` : ''}</div>
+  ${o?.health_issues?.length ? `<div class="tiny muted">${esc(o.health_issues.join('；'))}</div>` : ''}
+  <div class="tiny muted">${s.auth_checked_at ? `${esc(ago(s.auth_checked_at, nowMs))}查过${!recent ? '：系统将自动更新连接状态' : s.auth_state === 'authenticated' ? '：已登录' : s.auth_state === 'requires_auth' ? '：需要本人扫码授权' : '：连接暂未确认，系统将自动重试'}` : '尚未检测登录状态'}</div>
+  <div class="acct-capabilities">${caps}</div>
+  ${voiceBlock(ctx, s.account_id, profile?.nickname ?? s.nickname, nowMs)}
+  ${endpoint}
+  </div></details>
+  ${
+        needsEndpoint
+          ? canConnect
+            ? '<div class="tiny" style="color:var(--amber)">账号尚未连接：点「准备登录环境」，系统会为它准备一个独立的登录环境，然后再扫码登录。</div>'
+            : '<div class="tiny" style="color:var(--amber)">账号尚未连接：请在「高级设置」里填写它的账号服务地址，再扫码登录。</div>'
+          : ''
+      }
+
 </article>`;
     })
     .join('');
 
-  const addForm = `<form class="card stack" id="add-account" data-api="/api/dealers/${esc(dealer.id)}/accounts" data-success="账号已添加，下一步：扫码登录">
-  <h3>添加一个小红书号${hint(['填的昵称和小红书 App 里显示的一致就行，其他的后面都能改。', '添加之后在账号卡片上点「扫码登录」，用这个号本人的手机扫。二维码只出现在弹窗里，不会被保存，也不会写进记录。', '每个号的登录各自独立，不会把内容发到别的号上。'])}</h3>
-  <div class="form-grid">
-    <label>小红书昵称<input type="text" name="nickname" required maxlength="40" placeholder="和小红书 App 里显示的一样"></label>
-    <label>账号类型<select name="account_type">${ACCOUNT_TYPES.map((t) => `<option value="${t}">${esc(ACCOUNT_TYPE[t])}</option>`).join('')}</select></label>
-    <label>这个号是谁在用<input type="text" name="salesperson_name" maxlength="20" data-optional placeholder="销售姓名，门店官方号可不填"></label>
-    <label>所在城市<input type="text" name="city" maxlength="30" data-optional placeholder="不填就按${esc(dealer.city)}算"></label>
-  </div>
-  <div class="row"><span class="spacer"></span><button class="btn btn-primary btn-sm" type="submit">添加账号</button></div>
-</form>`;
+  const rednoteAdd = ctx.xhs.auth?.instancePool?.list().some(p => p.site === 'rednote')
+    ? `<button class="btn btn-ghost btn-sm" type="button" data-account-onboard="${esc(dealer.id)}" data-dealer-name="${esc(dealer.name)}" data-account-site="rednote">添加 Rednote 测试账号</button>` : '';
+  const addForm = `<section class="stack" id="add-account"><h3>连接你的小红书账号</h3><p class="small muted">扫码读取真实资料，再确认负责人。账号作为共享资源，可在 Workers 中授权使用。</p><button class="btn btn-primary" type="button" data-account-onboard="${esc(dealer.id)}" data-dealer-name="${esc(dealer.name)}">添加小红书账号</button>${rednoteAdd}</section>`;
 
   const extra =
-    sessions.length > 0 && sessions.length < RECOMMENDED_FLEET
+    sessions.length > 0 && sessions.length < RECOMMENDED_FLEET && sessions.every(s => isRecentCheck(s.auth_checked_at, nowMs) && s.auth_state === 'authenticated')
       ? [{ tone: 'amber' as const, html: `现在只有 ${sessions.length} 个号，建议加到 ${RECOMMENDED_FLEET} 个以上${hint('门店官方号、几个销售的个人号，再加一个专门讲车或讲本地用车的号：覆盖的人不一样，找到的客户也不一样。同一个号发太多同类内容，曝光还会变差。')}` }]
       : [];
   const research = loginApi
-    ? `<div class="card row"><div><div class="primary" style="font-size:16px">找客户用的号${hint(['系统要在小红书上搜帖子、看评论，才能找到正在看车的人。这件事不用你们的运营号去做，而是用这里单独登录的一个号，免得打扰到正在经营的账号。', '这个号只负责看，不发笔记也不发私信。它一旦掉登录，就搜不到新客户了。'])}</div><div class="tiny muted">专门用来搜帖子、看评论，不发内容</div></div><span class="spacer"></span>
+    ? `<div class="card row"><div><div class="primary" style="font-size:16px">研究账号${hint(['系统要在小红书上搜帖子、看评论，才能找到正在看车的人。这件事不用你们的运营号去做，而是用这里单独登录的一个号，免得打扰到正在经营的账号。', '这个号只负责看，不发笔记也不发私信。它一旦掉登录，就搜不到新客户了。'])}</div><div class="tiny muted">用于公开内容研究</div></div><span class="spacer"></span>
   <button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/research-session/status" data-redirect="none" data-success="已检测，结果见上方提示">检测登录状态</button>
   ${
     loginWindow
-      ? `<button class="btn btn-primary btn-sm" data-action="window-login" data-url="/api/research-session/login-window" data-status-url="/api/research-session/login-window/status" data-sync-url="/api/research-session/status" data-account="找客户用的号">扫码登录（登录窗口）</button>
-  <button class="btn btn-ghost btn-sm" data-action="qr-login" data-url="/api/research-session/login" data-sync-url="/api/research-session/status" data-account="找客户用的号">二维码（备用）</button>`
-      : '<button class="btn btn-primary btn-sm" data-action="qr-login" data-url="/api/research-session/login" data-sync-url="/api/research-session/status" data-account="找客户用的号">扫码登录</button>'
+      ? `<button class="btn btn-primary btn-sm" data-action="window-login" data-url="/api/research-session/login-window" data-status-url="/api/research-session/login-window/status" data-sync-url="/api/research-session/status" data-account="研究账号"${windowHere ? ' data-here="1"' : ''}>${windowHere ? '扫码登录（登录窗口）' : '扫码登录'}</button>${
+          windowHere
+            ? `
+  <button class="btn btn-ghost btn-sm" data-action="qr-login" data-url="/api/research-session/login" data-sync-url="/api/research-session/status" data-account="研究账号" data-window="1">二维码（备用）</button>`
+            : ''
+        }`
+      : '<button class="btn btn-primary btn-sm" data-action="qr-login" data-url="/api/research-session/login" data-sync-url="/api/research-session/status" data-account="研究账号">扫码登录</button>'
   }</div>`
     : '';
   // Accounts removed from the fleet are not hidden away: the count says their history is still here.
@@ -193,18 +213,18 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
   const removedNote = removedCount > 0
     ? `<p class="small muted">另有 ${esc(removedCount)} 个已经不用的号${hint('它们不再接客户、也不发内容，只保留以前发过的私信、对话和笔记，方便回头查。客户是门店的，移走账号时已经回到公共客户池，会重新分给别人。')}</p>`
     : '';
-  const body = `${sectionHead('你们的小红书号', {
+  const body = `${sectionHead('小红书账号', {
     help: [
       '每个号的登录各自独立，系统不会把内容发到别的号上。',
       '二维码只在弹窗里显示，不保存也不写进记录，请用这个号本人的手机扫。',
       '登录状态每次都去小红书实际查一遍；没查过就写「登录未检测」，不会替你猜。',
     ],
     note: sessions.length ? `${sessions.length} 个号` : '还没有账号',
-    right: sessions.length ? `<button class="btn btn-ink btn-sm" data-action="call" data-url="/api/accounts/sync" data-body="${dataBody({ dealer_id: dealer.id })}" data-success="已检测全部账号">检测全部账号</button>` : '',
+    right: sessions.length ? `<div class="section-actions"><button class="btn btn-primary btn-sm" type="button" data-account-onboard="${esc(dealer.id)}" data-dealer-name="${esc(dealer.name)}">添加小红书账号</button>${rednoteAdd}</div>` : '',
   })}
 ${sessions.length ? '' : `<div style="margin-bottom:20px">${addForm}</div>`}
-${research}
-${sessions.length ? `<div class="acct-grid" style="margin-top:20px">${cards}</div><div class="block">${addForm}</div>` : ''}
+${research ? `<details class="account-research"><summary class="btn btn-ghost btn-sm">研究账号</summary>${research}</details>` : ''}
+${sessions.length ? `<div class="account-workspace" data-dealer="${esc(dealer.id)}" data-auth-snapshot="${esc(JSON.stringify(sessions.map(s=>[s.account_id,s.auth_state,s.auth_checked_at])))}"><div class="account-register"><div class="account-tools"><label class="sr-only" for="account-search">搜索账号或负责人</label><input id="account-search" type="search" placeholder="搜索账号或负责人"><select id="account-state" aria-label="筛选账号状态"><option value="all">全部账号</option><option value="attention">需要关注</option><option value="paused">已暂停</option></select><select id="account-type" aria-label="筛选账号类型"><option value="">全部类型</option>${ACCOUNT_TYPES.map((type) => `<option value="${type}">${esc(ACCOUNT_TYPE[type])}</option>`).join('')}</select></div><div class="table-wrap"><table class="data"><thead><tr><th scope="col">账号名称</th><th scope="col">登录状态</th><th scope="col" class="account-owner">负责人</th><th scope="col">客户</th></tr></thead><tbody>${rows.join('')}</tbody></table></div><div class="empty" id="account-empty" hidden>没有符合条件的账号。<button class="btn btn-ghost" data-action="account-reset">清除筛选</button></div><p class="account-register-footer" id="account-results" role="status">共 ${sessions.length} 个账号</p></div><aside class="account-inspector" aria-label="账号详情"><div class="inspector-toolbar"><span>账号详情</span><button class="btn btn-ghost btn-sm" type="button" data-action="account-close">关闭详情</button></div>${cards}</aside></div><details class="account-add"><summary class="btn btn-primary btn-sm">添加账号</summary>${addForm}</details>` : ''}
 ${removedNote}`;
   return renderPage(env, rc, { title: '账号', active: 'accounts', dealer, dealers, h1: '账号',
     help: [

@@ -37,7 +37,7 @@ export const DECISION_TITLE: Record<string, string> = {
 };
 
 // An unmapped decision type is an internal name; it is never printed as one.
-export const decisionTitle = (type: string): string => DECISION_TITLE[type] ?? 'AI 判断';
+export const decisionTitle = (type: string): string => DECISION_TITLE[type] ?? 'Rovi 判断';
 
 const TIER_LABEL: Record<ScoreTier | string, string> = {
   immediate: '立即跟进',
@@ -64,7 +64,7 @@ const SUMMARY: Record<string, (out: Obj) => string | null> = {
     // normal path (Steer never sends DMs itself), so they must not read as "被拦下".
     const blocked = guards.find((g) => g.passed === false && g.blocking === true) ?? (status === 'BLOCKED' ? guards.find((g) => g.passed === false) : undefined);
     if (blocked) return `被拦下了：${scrubInternals(str(blocked.detail)) || humanGuardCheck(str(blocked.check))}`;
-    const next = status === 'READY_FOR_REVIEW' ? '草稿等你看一眼，再由人发出去' : status === 'APPROVED' ? '你已经通过了，等人发出去' : '可以发';
+    const next = status === 'READY_FOR_REVIEW' ? '草稿待审核，再由人发出去' : status === 'APPROVED' ? '你已经通过了，等人发出去' : '可以发';
     return `发送前查了 ${guards.length} 项，都没问题，${next}`;
   },
   lead_score: (out) => {
@@ -97,7 +97,7 @@ const SUMMARY: Record<string, (out: Obj) => string | null> = {
     const buyers = num(screen.buyers) ?? 0;
     const rejected = Object.values(obj(screen.rejected)).reduce<number>((s, n) => s + (num(n) ?? 0), 0);
     const out_of_area = num(screen.out_of_area) ?? 0;
-    const parts = [`AI 看了 ${candidates} 条留言，${buyers} 位像是要买车的`];
+    const parts = [`Rovi 看了 ${candidates} 条留言，${buyers} 位像是要买车的`];
     if (rejected > 0) parts.push(`排掉同行、车主和闲聊 ${rejected} 条`);
     if (out_of_area > 0) parts.push(`${out_of_area} 位不在我们卖车的地方`);
     return parts.join('，');

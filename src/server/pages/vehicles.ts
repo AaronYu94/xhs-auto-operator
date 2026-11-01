@@ -1,3 +1,4 @@
+import { referenceLibrary } from '../vehicle-reference-library.ts';
 /**
  * 在售车型: the store's line-up the way a dealer looks at it — photo cards, not a table row per price-list line.
  *
@@ -41,9 +42,9 @@ const SPEC_LABEL: { key: string; label: string; unit: string }[] = [
 /** The cover: a real photo when the store gave one and it can be displayed, else the model name on a plate. */
 function cover(card: VehicleCard, cls = 'veh-cover'): string {
   const first = (card.vehicle.images ?? []).map((i) => vehicleImageSrc(i)).find(Boolean);
-  if (first) return `<div class="${cls}"><img src="${esc(first)}" alt="${esc(card.display_name)}" loading="lazy"></div>`;
+  if (first) return `<div class="${cls}" data-image-preview><span data-image-fallback hidden>图片暂未加载，请检查素材链接</span><img src="${esc(first)}" alt="${esc(card.display_name)}" loading="lazy"></div>`;
   const local = (card.vehicle.images ?? []).length > 0;
-  return `<div class="${cls} is-empty"><span class="veh-cover-text">${esc(card.vehicle.model_zh)}</span>${local ? '<span class="veh-cover-note">这张图存在本机，网页里看不到</span>' : ''}</div>`;
+  return `<div class="${cls} is-empty"><span class="veh-cover-text">${esc(card.vehicle.model_zh)}</span>${local ? '<span class="veh-cover-note">已配置图片，暂无法预览</span>' : '<span class="veh-cover-note">尚未添加车型图片</span>'}</div>`;
 }
 
 function priceTag(card: VehicleCard): string {
@@ -56,7 +57,7 @@ function priceTag(card: VehicleCard): string {
 function stockLine(card: VehicleCard): string {
   if (card.in_stock > 0) return `<span class="veh-stock is-on">现车 ${esc(card.in_stock)} 台</span>${card.in_transit > 0 ? `<span class="veh-stock">在途 ${esc(card.in_transit)}</span>` : ''}`;
   if (card.in_transit > 0) return `<span class="veh-stock">在途 ${esc(card.in_transit)} 台</span>`;
-  return '<span class="veh-stock is-off">暂无车源</span>';
+  return '<span class="veh-stock is-off">未登记车源</span>';
 }
 
 function specChips(vehicle: Vehicle, max = 4): string {
@@ -85,13 +86,13 @@ function specLine(vehicle: Vehicle): string {
   return parts.join(' · ');
 }
 
-function card(card_: VehicleCard, dealerId: string): string {
+function card(card_: VehicleCard, dealerId: string, query = '', archived = false): string {
   const veh = card_.vehicle;
   const foot = [
     card_.offers.length > 0 ? `${card_.offers.length} 条政策` : '',
-    veh.knowledge_generated_at ? 'AI 已写介绍' : '还没写介绍',
+    veh.knowledge_generated_at ? 'Rovi 已生成 · 待人工核对' : '未添加介绍',
   ].filter(Boolean);
-  return `<a class="veh${card_.archived ? ' is-archived' : ''}" href="${esc(href(`/vehicles/${veh.id}`, { dealer: dealerId }))}">
+  return `<a class="veh${card_.archived ? ' is-archived' : ''}" href="${esc(href(`/vehicles/${veh.id}`, { dealer: dealerId, q: query || undefined, archived: archived ? '1' : undefined }))}">
   ${cover(card_)}
   <div class="veh-body">
     <div class="veh-name">${esc(veh.brand_zh)}${esc(veh.model_zh)}<span class="veh-trim">${esc(veh.model_year)}款 ${esc(veh.trim)}</span></div>
@@ -106,7 +107,7 @@ function card(card_: VehicleCard, dealerId: string): string {
 
 const SOURCE_OF_TRUTH_HELP = [
   '写笔记、发私信、回客户时说的价格、参数、颜色和现车，都只从这一页取。',
-  'AI 只会用你在这里填的数字。价格、参数、颜色、现车台数，它一个都不会自己编——没填的它就不说。',
+  'Rovi 只会用你在这里填的数字。价格、参数、颜色、现车台数，它一个都不会自己编——没填的它就不说。',
   '所以这里改一次，写笔记、发私信、回评论的口径就一起改了；把一款车归档，它也会同时从所有内容里退场。',
 ];
 
@@ -139,7 +140,7 @@ export function vehiclesPage(env: PageEnv, rc: RequestContext): Reply {
   const all = listVehicleCards(ctx, dealer.id, { include_archived: showArchived, query: query || undefined });
   // 「已归档」is a tab, not an addition: the archived view shows archived cards ONLY, never the live line-up again.
   const cards = showArchived ? all.filter((c) => c.archived) : all;
-  const live = all.filter((c) => !c.archived);
+  const live = listVehicleCards(ctx, dealer.id).filter((c) => !c.archived);
   const archivedCount = listVehicleCards(ctx, dealer.id, { include_archived: true }).filter((c) => c.archived).length;
   const withAi = live.filter((c) => c.vehicle.knowledge_generated_at).length;
   const withStock = live.filter((c) => c.in_stock > 0).length;
@@ -149,23 +150,25 @@ export function vehiclesPage(env: PageEnv, rc: RequestContext): Reply {
 
   const empty = showArchived
     ? emptyState(query ? '归档里没有匹配的车型' : '还没有归档的车型。')
-    : emptyState(query ? '没有匹配的车型' : '还没有车型。先在「设置 → 在售车型」添加，或在这里批量导入。');
+    : emptyState(query ? '没有匹配的车型' : '尚未登记车型的价格与库存资料。图片素材可独立用于内容生成。');
 
   // Everything that steers this page sits on one line: which list, how to narrow it, how to add to it.
-  const body = `<div class="toolbar">
+  const body = `${referenceLibrary(ctx, dealer)}<details class="adder" ${query || showArchived ? 'open' : ''}><summary>价格、配置与库存资料</summary><div class="toolbar">
   <div class="view-tabs">${tab('在售', !showArchived, {})}${tab(`已归档${archivedCount > 0 ? ` ${archivedCount}` : ''}`, showArchived, { archived: '1' })}</div>
   <form class="row" method="get" action="/vehicles" style="gap:6px">
     <input type="hidden" name="dealer" value="${esc(dealer.id)}">
     ${showArchived ? '<input type="hidden" name="archived" value="1">' : ''}
     <input type="search" name="q" value="${esc(query)}" placeholder="搜车型、配置、卖点" style="width:200px" aria-label="搜车型">
     <button class="btn btn-ghost btn-sm" type="submit">搜索</button>
+    ${query ? `<a class="btn btn-ghost btn-sm" href="${esc(href('/vehicles', { dealer: dealer.id, archived: showArchived ? '1' : undefined }))}">清除搜索</a>` : ''}
   </form>
   <span class="spacer"></span>
-  <span class="veh-stat-row"><span class="veh-stat"><b>${esc(live.length)}</b> 款在售</span><span class="veh-stat"><b>${esc(withStock)}</b> 款有现车</span><span class="veh-stat"><b>${esc(withAi)}</b> 款有 AI 介绍</span></span>
-  <a class="btn btn-ink btn-sm" href="${esc(href('/setup', { dealer: dealer.id }))}#vehicles">添加车型</a>
+  <span class="veh-stat-row"><span class="veh-stat"><b>${esc(live.length)}</b> 款在售</span><span class="veh-stat"><b>${esc(withStock)}</b> 款已登记现车</span><span class="veh-stat"><b>${esc(withAi)}</b> 款有 Rovi 介绍</span></span>
+  <a class="btn btn-ink btn-sm" href="${esc(href('/setup', { dealer: dealer.id }))}#vehicle-add">添加车型</a>
 </div>
+${query ? `<p role="status" class="small muted">匹配 ${cards.length} 款车型 · 门店总量不随搜索变化</p>` : ''}
 ${importForm(dealer)}
-${cards.length === 0 ? empty : `<div class="veh-grid">${cards.map((c) => card(c, dealer.id)).join('')}</div>`}`;
+${cards.length === 0 ? empty : `<div class="veh-grid">${cards.map((c) => card(c, dealer.id, query, showArchived)).join('')}</div>`}</details>`;
 
   return renderPage(env, rc, {
     title: '在售车型',
@@ -201,7 +204,7 @@ function editForm(card_: VehicleCard): string {
     const value = veh.specs[key];
     return typeof value === 'number' ? String(value) : '';
   };
-  return `<form class="stack" data-api="/api/vehicles/${esc(veh.id)}" data-method="PATCH" data-success="车型已更新">
+  return `<form class="stack" data-vehicle-editor data-api="/api/vehicles/${esc(veh.id)}" data-method="PATCH" data-success="车型已更新">
   <div class="fields">
     <label><span>配置/版本</span><input type="text" name="trim" value="${esc(veh.trim)}" maxlength="60"></label>
     <label><span>年款</span><input type="number" name="model_year" value="${esc(veh.model_year)}" min="1990" max="2100"></label>
@@ -209,13 +212,14 @@ function editForm(card_: VehicleCard): string {
     <label><span>当前售价（元）<span class="opt">选填</span></span><input type="number" name="current_price" value="${esc(veh.current_price ?? '')}" min="1" data-optional placeholder="不填＝按指导价"></label>
     ${SPEC_LABEL.map((s) => `<label><span>${esc(s.label)}（${esc(s.unit)}）<span class="opt">选填</span></span><input type="number" step="any" name="specs.${esc(s.key)}" value="${esc(specValue(s.key))}" data-optional></label>`).join('')}
     <label class="wide"><span>客户常用叫法<span class="opt">选填</span></span><textarea name="aliases" data-type="lines" rows="2" placeholder="每行一个">${esc(veh.aliases.join('\n'))}</textarea></label>
-    <label class="wide"><span>图片${hint('每行放一张图：网页图片链接（https 开头），或这台电脑上的图片文件位置。第一张就是卡片封面。')}<span class="opt">选填</span></span><textarea name="images" data-type="lines" rows="3">${esc((veh.images ?? []).join('\n'))}</textarea></label>
+    <label class="wide" id="vehicle-images"><span>图片${hint('每行放一张图：网页图片链接（https 开头），或这台电脑上的图片文件位置。第一张就是卡片封面。')}<span class="opt">选填</span></span><textarea name="images" data-type="lines" rows="3">${esc((veh.images ?? []).join('\n'))}</textarea></label>
     <label class="wide"><span>核心卖点<span class="opt">选填</span></span><textarea name="highlights" data-type="lines" rows="3" placeholder="每行一条">${esc(veh.highlights.join('\n'))}</textarea></label>
     <label class="wide"><span>适合人群<span class="opt">选填</span></span><textarea name="target_customers" data-type="lines" rows="2" placeholder="每行一条">${esc((veh.target_customers ?? []).join('\n'))}</textarea></label>
     <label class="wide"><span>小红书选题角度<span class="opt">选填</span></span><textarea name="content_angles" data-type="lines" rows="2" placeholder="每行一条">${esc((veh.content_angles ?? []).join('\n'))}</textarea></label>
+    ${veh.faqs?.length ? `<input type="hidden" name="faqs" data-type="json" value="${esc(JSON.stringify(veh.faqs))}"><fieldset class="wide stack"><legend>常见问题 · 校对与修正</legend>${veh.faqs.map((f, i) => `<div class="stack" data-vehicle-faq><label>问题 ${i + 1}<input data-vehicle-faq-question value="${esc(f.question)}" required maxlength="80"></label><label>回答 ${i + 1}<textarea data-vehicle-faq-answer required maxlength="400" rows="3">${esc(f.answer)}</textarea></label></div>`).join('')}</fieldset>` : ''}
     <label class="wide"><span>详细描述<span class="opt">选填</span></span><textarea name="description" rows="5" maxlength="2000">${esc(veh.description ?? '')}</textarea></label>
   </div>
-  <div class="form-actions"><span class="st-help">价格、参数、现车只有人能改，AI 只写文字。</span><button class="btn btn-ink btn-sm" type="submit">保存</button></div>
+  <div class="form-actions"><span class="st-help">价格、参数、现车只有人能改，Rovi 只写文字。</span><button class="btn btn-ink btn-sm" type="submit">保存</button></div>
 </form>`;
 }
 
@@ -241,9 +245,9 @@ export function vehicleDetailPage(env: PageEnv, rc: RequestContext): Reply {
             `<li><span class="veh-color-name">${esc(c.exterior_color)}${c.interior_color ? ` / ${esc(c.interior_color)}` : ''}</span>${pill(c.status === 'in_stock' ? '现车' : '在途', c.status === 'in_stock' ? 'green' : 'amber')}<span class="num">${esc(c.quantity)} 台</span></li>`,
         )
         .join('')}</ul>`
-    : '<p class="muted small">这款车现在没有现车。没有现车时，AI 不会在任何内容里说「现车」。</p>';
+    : '<p class="muted small">未登记现车库存。请先补充库存记录，内容生成不会据此声称有现车。</p>';
 
-  const body = `<div class="veh-detail">
+  const body = `<nav class="toolbar" aria-label="车型导航"><a class="btn btn-ghost btn-sm" href="${esc(href('/vehicles', { dealer: dealer.id, q: queryString(rc.query, 'q') ?? undefined, archived: queryString(rc.query, 'archived') ?? undefined }))}">返回车型列表</a><a class="btn btn-ghost btn-sm" href="#vehicle-edit">编辑资料</a></nav><div class="veh-detail">
   <div class="veh-hero">
     ${cover(card_, 'veh-hero-cover')}
     <div class="veh-hero-body">
@@ -253,17 +257,20 @@ export function vehicleDetailPage(env: PageEnv, rc: RequestContext): Reply {
       <div class="veh-foot">${stockLine(card_)}</div>
       <div class="chips">${specChips(veh, 6)}</div>
       <div class="row">
-        <button class="btn btn-ink btn-sm" data-action="call" data-url="/api/vehicles/${esc(veh.id)}/generate" data-body='${esc(JSON.stringify({ dealer_id: dealer.id }))}' data-pending="正在写…" data-success-detail="1" data-success="介绍已写好">让 AI 写一份介绍</button>
+        <a class="btn btn-ghost btn-sm" href="#vehicle-edit">编辑资料与图片</a>
+        <button class="btn btn-ink btn-sm" data-rovi="button" data-action="call" data-url="/api/vehicles/${esc(veh.id)}/generate" data-body='${esc(JSON.stringify({ dealer_id: dealer.id }))}' data-pending="正在写…" data-success-detail="1" data-success="介绍已写好">让 Rovi 写一份介绍</button>
         ${card_.archived
           ? `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/vehicles/${esc(veh.id)}/restore" data-success-detail="1" data-success="已恢复">恢复在售</button>`
           : `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/vehicles/${esc(veh.id)}/archive" data-confirm="归档后不再用于内容和回复，确认？" data-success-detail="1" data-success="已归档">归档</button>`}
       </div>
       <p class="tiny muted">资料更新于 ${esc(fmtTime(veh.updated_at, tz))} · ${
-        veh.knowledge_generated_at ? `AI 介绍写于 ${esc(fmtTime(veh.knowledge_generated_at, tz))}` : 'AI 还没写介绍'
+        veh.knowledge_generated_at ? `Rovi 介绍写于 ${esc(fmtTime(veh.knowledge_generated_at, tz))}` : 'Rovi 还没写介绍'
       }</p>
     </div>
   </div>
 
+  ${referenceLibrary(ctx, dealer, veh.model, veh.model_year)}
+  <section class="veh-block"><h3>车型图片素材 · ${(veh.images ?? []).length} 张</h3><p class="small muted">保存同一车型的外观、内饰与细节图片，供内容制作时参考。第一张作为车型封面；这些素材不会在此直接发布。</p><a class="link" href="#vehicle-images">管理图片素材</a></section>
   ${gallery.length > 1 ? `<div class="veh-gallery">${gallery.map((g) => `<img src="${esc(g)}" alt="${esc(card_.display_name)}" loading="lazy">`).join('')}</div>` : ''}
 
   <div class="veh-cols">
@@ -287,18 +294,15 @@ export function vehicleDetailPage(env: PageEnv, rc: RequestContext): Reply {
             : '<p class="muted small">当前没有有效优惠。</p>'
         }</div>
       </div>
-      <div class="panel stack">
-        ${sectionHead('修改这款车')}
-        ${editForm(card_)}
-      </div>
+      <details class="panel stack" id="vehicle-edit"><summary class="panel-title">编辑车型资料与文案</summary>${editForm(card_)}</details>
     </div>
 
     <div class="stack">
       <div class="panel stack">
         ${sectionHead('介绍文案', {
-          help: ['这些话 AI 写、你随时可以改，是写笔记和回客户时的说法。', '里面出现的每个数字都要能在左边「事实」里找到，找不到的会被丢掉，不会发出去。'],
+          help: ['这些话 Rovi 写、你随时可以改，是写笔记和回客户时的说法。', '里面出现的每个数字都要能在左边「事实」里找到，找不到的会被丢掉，不会发出去。'],
         })}
-        <div class="veh-block"><h3>车型描述</h3>${veh.description?.trim() ? `<p class="veh-desc">${esc(veh.description)}</p>` : '<p class="muted small">还没有描述。点上面的「让 AI 写一份介绍」，或者在左边自己写。</p>'}</div>
+        <p class="small muted">${veh.knowledge_generated_at ? `介绍生成于 ${esc(fmtTime(veh.knowledge_generated_at, tz))}；` : ''}资料更新于 ${esc(fmtTime(veh.updated_at, tz))}。以下为已保存的介绍文案，请按当前库存与价格核对后使用；历史生成内容不会随资料变更自动改写。</p><div class="veh-block"><h3>车型描述</h3>${veh.description?.trim() ? `<p class="veh-desc">${esc(veh.description)}</p>` : '<p class="muted small">还没有描述。点上面的「让 Rovi 写一份介绍」，或者在左边自己写。</p>'}</div>
         ${listBlock('核心卖点', veh.highlights, '还没有卖点')}
         ${listBlock('适合人群', veh.target_customers ?? [], '还没有人群画像')}
         <div class="veh-block"><h3>竞品对比</h3>${

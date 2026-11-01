@@ -16,6 +16,7 @@ import {
   setAccountEndpoint,
   skill,
   startAccountInstance,
+  ensureAccountLoginEnvironment,
   logoutAccount,
   startAccountLogin,
   startLoginWindow,
@@ -33,6 +34,7 @@ interface FakeServer {
   loggedIn: boolean;
   nickname?: string;
   userId?: string | null;
+  ownId?: string;
   down?: boolean;
 }
 
@@ -55,7 +57,7 @@ function fleetNetwork(servers: Record<string, FakeServer>) {
         return text(s.loggedIn ? `✅ 已登录\n用户名: ${s.nickname ?? '账号'}\n\n你可以使用其他功能了。` : '❌ 未登录\n\n请使用 get_login_qrcode 工具获取二维码进行登录。');
       case 'get_my_profile': {
         const feeds = s.userId ? [{ id: 'own-1', xsecToken: 't', modelType: 'note', noteCard: { displayTitle: '笔记', user: { userId: s.userId, nickname: s.nickname } } }] : [];
-        return text(JSON.stringify({ userBasicInfo: { nickname: s.nickname ?? '', redId: 'red-1' }, interactions: [], feeds }));
+        return text(JSON.stringify({ userId:s.ownId, userBasicInfo: { nickname: s.nickname ?? '', redId: 'red-1' }, interactions: [], feeds }));
       }
       case 'delete_cookies':
         // A real instance without cookies reports logged out AND stops returning an own profile.
@@ -382,6 +384,19 @@ describe('startAccountInstance', () => {
     assert.equal(sessions.find((s) => s.account_id === ids.wang)?.endpoint.url, 'http://127.0.0.1:18062/mcp');
   });
 
+  it('prepares an isolated login environment once for concurrent login requests', async () => {
+    const {ctx,ids,specs}=localHost();
+    await Promise.all([ensureAccountLoginEnvironment(ctx,ids.official,'operator'),ensureAccountLoginEnvironment(ctx,ids.official,'operator')]);
+    assert.equal(specs.length,1);
+    const first=ctx.db.table('xhs_accounts').require(ids.official).mcp_endpoint_url;
+    assert.ok(first);
+    await ensureAccountLoginEnvironment(ctx,ids.official,'operator');
+    assert.equal(specs.length,1);
+    await ensureAccountLoginEnvironment(ctx,ids.wang,'operator');
+    assert.notEqual(ctx.db.table('xhs_accounts').require(ids.wang).mcp_endpoint_url,first);
+    ctx.db.close();
+  });
+
   it('says where to start the instance when this host does not run them', async () => {
     const { ctx, ids } = liveSetup({});
     await assert.rejects(
@@ -433,4 +448,13 @@ describe('account-sessions skill', () => {
     const sessions = await skill.run(ctx, { action: 'sessions', dealer_id: dealerId });
     assert.ok(sessions.action === 'sessions' && sessions.sessions.length >= 5);
   });
+});
+
+it('keeps bound profile when a zero-note session changes authenticated identity',async()=>{
+ const uid='5a5ad21f4eacab4fe4b19852';const other='5b56ebe84eacab7450d67e59';
+ const servers:Record<string,FakeServer>={[URL_OFFICIAL]:{loggedIn:true,nickname:'Original',ownId:uid}};
+ const {ctx,ids}=liveSetup(servers);setAccountEndpoint(ctx,ids.official,URL_OFFICIAL,'operator:ops');
+ const first=await syncAccountAuth(ctx,ids.official);assert.equal(first.account.platform_user_id,uid);
+ servers[URL_OFFICIAL]={loggedIn:true,nickname:'Different',ownId:other};
+ const next=await syncAccountAuth(ctx,ids.official);assert.equal(next.status,'REQUIRES_AUTH');assert.equal(next.account.platform_profile?.nickname,'Original');
 });

@@ -574,6 +574,31 @@ describe('McpXhsProvider hardening', () => {
     assert.deepEqual(all, ['recent-1', 'old-1', '66e1aa']);
   });
 
+  it('retries a missing publish-time UI group on the same account while retaining sort and exact dates', async () => {
+    const now = Date.parse(TEST_NOW);
+    const recent = { ...FEED, id: 'recent', noteCard: { ...FEED.noteCard, time: now - 2 * 86_400_000 } };
+    const old = { ...FEED, id: 'old', noteCard: { ...FEED.noteCard, time: now - 40 * 86_400_000 } };
+    const { provider, net } = setup({ [I3]: { handlers: { search_feeds: (args) =>
+      (args.filters as Record<string, string> | undefined)?.publish_time
+        ? { text: '搜索Feeds失败: 筛选面板里没有「发布时间」这一组', isError: true }
+        : { text: JSON.stringify({ feeds: [recent, old, FEED] }) },
+    } } });
+    const notes = unwrap(await provider.searchNotes('小鹏', { sort: 'latest', published_within_days: 30 }, 'xhs-hz-i3'));
+    assert.deepEqual(notes.map((n) => n.platform_post_id), ['recent', '66e1aa']);
+    assert.deepEqual(net.toolCalls('search_feeds').map((c) => [c.url, c.params.arguments]), [
+      [I3, { keyword: '小鹏', filters: { sort_by: '最新', publish_time: '半年内' } }],
+      [I3, { keyword: '小鹏', filters: { sort_by: '最新' } }],
+    ]);
+  });
+
+  it('does not retry unrelated search errors or send redundant default sorting', async () => {
+    const { provider, net } = setup({ [RESEARCH]: { handlers: { search_feeds: () => ({ text: '搜索Feeds失败: 页面异常', isError: true }) } } });
+    assert.equal((await provider.searchNotes('小鹏', { sort: 'general', published_within_days: 30 })).ok, false);
+    assert.deepEqual(net.toolCalls('search_feeds').map((c) => c.params.arguments), [
+      { keyword: '小鹏', filters: { publish_time: '半年内' } },
+    ]);
+  });
+
   it('sub-comment replying to another sub-comment keeps its real parent (targetComment)', async () => {
     const detail = structuredClone(NOTE_DETAIL);
     const c1 = detail.data.comments.list[0] as Record<string, unknown>;

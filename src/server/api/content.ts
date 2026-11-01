@@ -1,3 +1,6 @@
+import { registerCreationRoutes } from './creations.ts';
+import { registerVehicleReferenceRoutes } from './vehicle-references.ts';
+import { generatePostImages } from '../../skills/content/post-generation/images.ts';
 /** Content operations API: per-account calendar, generation, fact/duplicate/compliance review and approval. */
 import { ValidationError } from '../../core/errors.ts';
 import { POST_STATUSES, type PostStatus } from '../../core/types.ts';
@@ -13,6 +16,8 @@ const dateKey = /^\d{4}-\d{2}-\d{2}$/;
 
 export function registerContentRoutes(router: Router, runtime: ServerRuntime): void {
   const { ctx } = runtime;
+  registerVehicleReferenceRoutes(router, runtime);
+  registerCreationRoutes(router, runtime);
   const post = (id: string) => requireRow(ctx.db.table('posts').get(id), 'post', id);
 
   router.get('/api/posts', (rc) => {
@@ -48,7 +53,17 @@ export function registerContentRoutes(router: Router, runtime: ServerRuntime): v
   });
 
   router.get('/api/posts/:id', (rc) => json({ post: post(rc.params.id) }));
+  router.get('/api/posts/:id/visual-status', rc => {
+    const current = post(rc.params.id);
+    const job = ctx.db.get<{state:string;phase:string;detail:string;manifest:string;updated_at:string}>('SELECT state,phase,detail,manifest,updated_at FROM post_visual_jobs WHERE post_id=?', current.id);
+    if (!job) return json({ job: null });
+    const stale = ['running','ready'].includes(job.state) && ctx.clock.now().getTime() - Date.parse(job.updated_at) > 300000;
+    return json({ job: {...job, state: stale ? 'failed' : job.state, phase: stale ? '配图未完成，已有内容已保留' : job.phase, manifest: JSON.parse(job.manifest)} });
+  });
+
   router.get('/api/content/review-queue', (rc) => json({ posts: listReviewQueue(ctx, dealerFromQuery(rc, ctx)) }));
+
+  router.post('/api/posts/:id/generate-images', async rc => ({ json: { post: await generatePostImages(ctx, rc.params.id, rc.actor) } }));
 
   router.post('/api/posts/:id/generate', async (rc) => {
     post(rc.params.id);

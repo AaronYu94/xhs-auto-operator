@@ -70,9 +70,11 @@ export {
   type McpVisibleLoginConfig,
   type ToolTextVerdict,
 } from './mcp-provider.ts';
+export { agentQrPath, requestAgentLogin, runLoginAgent, type AgentLoginRunner, type LoginAgentOptions } from './login-agent.ts';
 export {
   DEFAULT_VISIBLE_LOGIN_TIMEOUT_MS,
   parseHelperOutput,
+  readLoginQr,
   runVisibleLoginHelper,
   type VisibleLoginOutcome,
   type VisibleLoginRequest,
@@ -136,7 +138,7 @@ function envList(env: Env, key: string): string[] | undefined {
     .filter(Boolean);
 }
 
-function parseAccountEndpoints(raw: string | undefined, defaultToken: string | undefined): Record<string, McpEndpointConfig> {
+function parseAccountEndpoints(raw: string | undefined, defaultToken: string | undefined, field = 'XHS_MCP_ACCOUNTS'): Record<string, McpEndpointConfig> {
   const out: Record<string, McpEndpointConfig> = {};
   if (!raw || !raw.trim()) return out;
   const text = raw.trim();
@@ -145,24 +147,24 @@ function parseAccountEndpoints(raw: string | undefined, defaultToken: string | u
     try {
       parsed = JSON.parse(text);
     } catch (err) {
-      throw new ValidationError('XHS_MCP_ACCOUNTS', `invalid JSON: ${(err as Error).message}`);
+      throw new ValidationError(field, `invalid JSON: ${(err as Error).message}`);
     }
     for (const [account, value] of Object.entries(parsed as Record<string, unknown>)) {
       if (typeof value === 'string') out[account] = { url: value, token: defaultToken };
       else if (value && typeof value === 'object' && typeof (value as { url?: unknown }).url === 'string') {
         const ep = value as { url: string; token?: unknown };
         out[account] = { url: ep.url, token: typeof ep.token === 'string' ? ep.token : defaultToken };
-      } else throw new ValidationError(`XHS_MCP_ACCOUNTS.${account}`, 'expected "url" string or {url, token}');
+      } else throw new ValidationError(`${field}.${account}`, 'expected "url" string or {url, token}');
     }
   } else {
     for (const pair of text.split(/[,;\s]+/).filter(Boolean)) {
       const idx = pair.indexOf('=');
-      if (idx <= 0) throw new ValidationError('XHS_MCP_ACCOUNTS', `expected platformAccountId=url, got ${JSON.stringify(pair)}`);
+      if (idx <= 0) throw new ValidationError(field, `expected platformAccountId=url, got ${JSON.stringify(pair)}`);
       out[pair.slice(0, idx)] = { url: pair.slice(idx + 1), token: defaultToken };
     }
   }
   for (const [account, ep] of Object.entries(out)) {
-    if (!/^https?:\/\//i.test(ep.url)) throw new ValidationError(`XHS_MCP_ACCOUNTS.${account}`, `invalid url ${JSON.stringify(ep.url)}`);
+    if (!/^https?:\/\//i.test(ep.url)) throw new ValidationError(`${field}.${account}`, `invalid url ${JSON.stringify(ep.url)}`);
     if (ep.token === undefined) delete ep.token;
   }
   return out;
@@ -221,7 +223,18 @@ export function xhsProviderConfigFromEnv(env: Env): XhsProviderConfig {
     if (sender && !dataDir) throw new ValidationError('XHS_MCP_DATA_DIR', 'required with XHS_DM_SENDER: the session a DM is sent from is <dir>/<instance>/cookies.json');
     if (dataDir && !helper && !binary && !sender)
       throw new ValidationError('XHS_LOGIN_HELPER', 'required with XHS_MCP_DATA_DIR: path of the built tools/xhs-visible-login binary (or set XHS_MCP_BIN to start instances from the console)');
-    if (helper && dataDir) mcp.visible_login = { helper_path: resolvePath(helper), data_dir: resolvePath(dataDir) };
+    // On a server the login windows are opened by the login agent, as the instances' user (login-agent.ts).
+    const agentDir = env.XHS_LOGIN_AGENT_DIR?.trim();
+    if (agentDir) mcp.visible_login = { agent_dir: resolvePath(agentDir) };
+    else if (helper && dataDir) mcp.visible_login = { helper_path: resolvePath(helper), data_dir: resolvePath(dataDir) };
+    // Instances provisioned ahead of time (systemd slots): the console binds an account to a free one.
+    const pool = parseAccountEndpoints(env.XHS_MCP_POOL, token, 'XHS_MCP_POOL');
+    const rednotePool = parseAccountEndpoints(env.XHS_MCP_REDNOTE_POOL, token, 'XHS_MCP_REDNOTE_POOL');
+    for (const [name, endpoint] of Object.entries(rednotePool)) {
+      if (pool[name]) throw new ValidationError('XHS_MCP_REDNOTE_POOL', 'instance name already belongs to the mainland pool');
+      pool[name] = { ...endpoint, rednote: true };
+    }
+    if (Object.keys(pool).length > 0) mcp.instance_pool = pool;
     if (binary && dataDir) {
       if (!token) {
         throw new ValidationError(

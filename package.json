@@ -21,7 +21,8 @@
     "test:unit": "node --test --test-concurrency=4 \"test/unit/**/*.test.ts\"",
     "test:integration": "node --test \"test/integration/**/*.test.ts\"",
     "test:e2e": "node --test \"test/e2e/**/*.test.ts\"",
-    "build": "npm run typecheck && npm run test:unit && node src/cli.ts doctor --build-check"
+    "build": "npm run typecheck && npm run test:unit && node src/cli.ts doctor --build-check",
+    "build:frontend": "npm run build --prefix frontend"
   },
   "devDependencies": {
     "@types/node": "^26.5.1",

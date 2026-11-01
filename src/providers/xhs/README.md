@@ -11,7 +11,8 @@ success for something it cannot do.**
 | `simulation.ts` | `SimulationXhsProvider`: synthetic corpus for tests and demos (`mode: 'simulation'`) |
 | `mcp-client.ts` | `McpHttpClient`: minimal MCP streamable-HTTP JSON-RPC client, typed `McpError` |
 | `mcp-provider.ts` | `McpXhsProvider`: live adapter for [xpzouying/xiaohongshu-mcp](https://github.com/xpzouying/xiaohongshu-mcp) (`mode: 'live'`) |
-| `visible-login.ts` | `runVisibleLoginHelper`: runs `tools/xhs-visible-login` (login window for a local instance), `parseHelperOutput` |
+| `visible-login.ts` | `runVisibleLoginHelper`: runs `tools/xhs-visible-login` (login window for a local instance), `parseHelperOutput`, `readLoginQr` (the QR code the window shows) |
+| `login-agent.ts` | `runLoginAgent` (`node src/cli.ts login-agent`: opens login windows as the instances' user, under a virtual display) and `requestAgentLogin` (the console's side, through a shared spool directory) |
 | `dm-send.ts` | `runDmSendHelper`: runs `tools/xhs-dm-send` (one reviewed DM from the account's own session), `parseSenderOutput` (verdict + the recipient's `peer_avatar_url`, xhscdn only), `DM_SEND_UNKNOWN_MARK` |
 | `local-instance.ts` | `startLocalInstanceProcess`: starts a new account's own instance on this host (fleet-script layout, free port above the base port, `/health` before it is called started), `findInstancePort`, `isLoopbackHost` |
 | `juguang-webhook.ts` | `parseJuguangLeadPush`: tolerant parser for the official 聚光 "私信API对接" lead push (`red_id`, scoped nested lookup, Shanghai-time parsing) |
@@ -67,6 +68,7 @@ Live detection details:
 
 ## Logged-out honesty, login session API and DB endpoints (v3)
 
+- **Search filter compatibility.** If the platform explicitly reports a missing 发布时间 group, retry once on the same account without that UI filter. Preserve non-default sorting and enforce the requested window on known timestamps; undated results remain undated. Other errors are not retried by this fallback.
 - **Logged-out reads never look like "no results".** A logged-out xiaohongshu-mcp answers `search_feeds` / `get_my_profile`
   with `context deadline exceeded`, `get_feed_detail` with `笔记不可访问`, and `user_profile` with an all-empty *successful*
   profile (verbatim captures in `test/unit/providers/fixtures/xhs-mcp-logged-out.json`). Read methods (`searchNotes`,
@@ -90,8 +92,13 @@ Live detection details:
 - **`provider.auth.visibleLogin`** (only with `visible_login` configured): Xiaohongshu rejects QR logins scanned from the
   headless instance, so `start(accountId | null)` runs the login helper for a **loopback** instance, which opens a visible
   browser window and writes `<data_dir>/<instance>/cookies.json` (`instance` = `research` or the platform account id).
-  `status(…)` → the latest `XhsVisibleLoginJob`. Remote instances, a missing helper or state dir fail with the fix in the
-  reason (`scripts/xhs-mcp-fleet.sh login <instance>` on the instance's host).
+  `status(…)` → the latest `XhsVisibleLoginJob`, with `qr` = the QR code the window shows right now (login, or the
+  identity check Xiaohongshu asks for after a login from a new device), so it can be scanned in the console. Remote
+  instances, a missing helper or state dir fail with the fix in the reason (`scripts/xhs-mcp-fleet.sh login <instance>` on
+  the instance's host). With `agent_dir` the login agent opens the window instead (`windowHere` false): the console
+  process never needs write access to the instances' state.
+- **`provider.auth.instancePool`** (only with `instance_pool`): instances provisioned ahead of time; the console binds an
+  account to one nobody has used, and that account's login window uses the pool name as the instance.
 - **One call at a time per instance**: every `tools/call` is queued per instance URL (`normalizeEndpointUrl`), so browser
   calls on one session never overlap; a failed call does not block the queue.
 - **DB-configured endpoints**: `McpProviderOptions.resolveEndpoint(accountId)` supplies an endpoint when the account has none
@@ -161,6 +168,8 @@ skills can pass internal account ids. Endpoints are keyed by **platform account 
 | `XHS_MCP_TIMEOUT_MS` | per-call timeout (default 120000) |
 | `XHS_MCP_ENABLE_DM_TOOLS` | accepted, but DM-like tools still only reach REQUIRES_REVIEW |
 | `XHS_LOGIN_HELPER` / `XHS_MCP_DATA_DIR` | together: login window for instances on this host (helper built by `scripts/xhs-mcp-fleet.sh build-login-helper`; state dir `<dir>/<instance>/cookies.json`) |
+| `XHS_LOGIN_AGENT_DIR` | login windows through the login agent (server: `/var/lib/xhs-login`, `deploy/systemd/xhs-login-agent.service`); wins over `XHS_LOGIN_HELPER` |
+| `XHS_MCP_POOL` | `name=url,…` instances provisioned ahead of time (server slots); the console binds a new account to an unused one |
 | `XHS_DM_SENDER` (+ `XHS_MCP_DATA_DIR`, optional `XHS_DM_SEND_TIMEOUT_MS`) | opt-in DM sending: `send_messages` becomes AVAILABLE for accounts whose instance runs on this host, and `sendMessage` drives `tools/xhs-dm-send` on that account's `cookies.json`. SENT only with the message read back in the conversation; an unknown outcome is REQUIRES_REVIEW and never retried; a DM-like tool on the instance still forces REQUIRES_REVIEW. Unset = no DM is ever sent |
 | `XHS_MCP_BIN` (+ `XHS_MCP_DATA_DIR`, `XHS_MCP_TOKEN`, optional `XHS_MCP_BIND` / `XHS_MCP_BASE_PORT`) | this host runs the instances: `auth.localInstance.start(accountId)` gives a new account its own instance (own port above the base port, own `cookies.json`, detached, `AUTH_TOKEN` = `XHS_MCP_TOKEN`). Loopback only; env-pinned accounts (`XHS_MCP_ACCOUNTS`) and accounts whose instance process is alive are refused instead of duplicated |
 

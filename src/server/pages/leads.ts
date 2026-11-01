@@ -18,37 +18,12 @@ import { SCREEN_ROLE_LABEL, type ScreenRole } from '../../skills/acquisition/lea
 import { lostReasonText } from '../../skills/operations/crm/index.ts';
 import { UNKNOWN_MODEL_LABEL, getLeadDetail, type LeadDetail } from '../../skills/operations/analytics/index.ts';
 import { listOutreachQueue, type OutreachQueueItem } from '../../skills/sales/outreach/index.ts';
-import type { Reply, RequestContext } from '../http.ts';
+import { queryString, type Reply, type RequestContext } from '../http.ts';
 import { inboxQueryFrom, leadInbox, type LeadCardView } from '../api/leads.ts';
-import {
-  DATA_MODE,
-  LEAD_STAGE,
-  PURCHASE_STAGE,
-  TIER,
-  actorPill,
-  ago,
-  appointmentStatusPill,
-  cny,
-  dataBody,
-  dataModePill,
-  emptyState,
-  esc,
-  fmtTime,
-  href,
-  leadStagePill,
-  messageStatusPill,
-  outreachStatusPill,
-  pill,
-  scoreBars,
-  sectionHead,
-  sourceLink,
-  table,
-  tierPill,
-  previewText,
-  unfinishedButton,
-} from '../render.ts';
+import { DATA_MODE, LEAD_STAGE, PURCHASE_STAGE, TIER, actorPill, ago, appointmentStatusPill, cny, dataBody, dataModePill, emptyState, esc, fmtTime, href, leadStagePill, messageStatusPill, outreachStatusPill, pill, scoreBars, sectionHead, sourceLink, table, tierPill, previewText, unfinishedButton, rovi, roviTag } from '../render.ts';
 import { hint } from '../hint.ts';
 import { humanActor, humanAgent, scrubInternals } from '../humanize.ts';
+import { isRecentCheck } from './connection-state.ts';
 import { decisionText, decisionTitle } from './decision-view.ts';
 import { dealerTz, latestCapability, noDealerBody, renderPage, resolveDealer, type PageEnv } from './shell.ts';
 
@@ -61,9 +36,10 @@ const TIMEFRAME_LABEL: Record<string, string> = { this_week: '本周', soon: '�
  */
 function sayHuman(text: string | null | undefined): string {
   return String(text ?? '')
-    .replace(/(?:大模型|AI )复核（不是本地在市买家）[：:]\s*/g, 'AI 看过他的原话：')
-    .replace(/(?:大模型|AI )复核[：:]\s*/g, 'AI 看过他的原话：')
-    .replace(/(?:大模型|AI )复核/g, 'AI 看过原话')
+    .replace(/信号距今/g, '评分时信号距当时')
+    .replace(/(?:大模型|AI )复核（不是本地在市买家）[：:]\s*/g, 'Rovi 看过他的原话：')
+    .replace(/(?:大模型|AI )复核[：:]\s*/g, 'Rovi 看过他的原话：')
+    .replace(/(?:大模型|AI )复核/g, 'Rovi 看过原话')
     // 「阈值」 is a word from the scoring config, not from a showroom: the number stays, the sentence changes.
     .replace(/线索分\s*(\d+)（[^）]*）达到(候选|合格)阈值\s*(\d+)/g, (_m, score, kind, cut) => `意向 ${score} 分，超过 ${cut} 分就算${kind}`)
     .replace(/达到(候选|合格)阈值\s*[（(]?≥?\s*(\d+)\s*[)）]?/g, (_m, kind, cut) => `超过 ${cut} 分就算${kind}`)
@@ -175,7 +151,7 @@ const STAGE_MEANING: Partial<Record<LeadStage, string>> = {
 
 /** Close reasons (`lost_reason`) and the screen verdicts recorded with them. */
 const CLOSE_MEANING: Record<string, string> = {
-  llm_screen: 'AI 看过他的原话后，判断他不是本地要买车的人，自动关掉（具体判断见下一组）',
+  llm_screen: 'Rovi 看过他的原话后，判断他不是本地要买车的人，自动关掉（具体判断见下一组）',
   industry_account: '研究对方主页时，按账号名认出是门店或销售账号',
   out_of_area: '本人确实在买车，但 IP 属地或本人写明的地点不在经营目标指定的地区',
   owner: '本人已经买了或已下订，不在市场上',
@@ -210,7 +186,7 @@ function legend(ctx: AppContext, dealerId: string): string {
     block('意向分层（数字是当前进行中的线索数）', tiers),
     block('阶段（数字含已关闭线索）', stages),
     block('关闭原因', closed),
-    block('AI 看过原话后的判断', verdicts),
+    block('Rovi 看过原话后的判断', verdicts),
   ].join('');
   if (!body) return '';
   return `<details class="legend"><summary>这些状态代表什么</summary><div class="legend-body">${body}<div class="legend-note">关闭的线索不会被删除。${hint([
@@ -259,6 +235,8 @@ function rowStatus(c: LeadCardView): { text: string; tone: 'wait' | 'stop' | 'ca
   if (c.stage === 'WON') return { text: '已成交', tone: 'calm' };
   const outreach = c.outreach_status ? ROW_STATUS[c.outreach_status] : undefined;
   if (outreach) return outreach;
+  if (c.stage === 'OUTREACH_READY' && !c.outreach_status) return { text: '未找到私信草稿', tone: 'stop' };
+  if (['REPLIED', 'SALES_QUALIFIED', 'CONTACT_ACQUIRED', 'APPOINTMENT', 'VISITED', 'NEGOTIATING'].includes(c.stage)) return { text: LEAD_STAGE[c.stage][0], tone: 'wait' };
   if (!c.assigned_account) return { text: c.tier === 'candidate' || c.tier === 'none' ? '继续观察' : '待分配账号', tone: 'calm' };
   return { text: '待写私信', tone: 'wait' };
 }
@@ -273,16 +251,30 @@ const shortPlace = (label: string): string => label.replace(/^IP属地[:：]\s*/
 /** A model label that only names the brand repeats on every row of a single-brand store: drop it. */
 const namesModel = (label: string): boolean => label !== UNKNOWN_MODEL_LABEL && /[\s\d]/.test(label);
 
-const ROW_COLUMNS = ['意向', '客户与原话', '判断依据', '来源', '负责账号', '状态'] as const;
+/** Recommendation is a triage label, not a promise of purchase or permission to contact. */
+function followUpLabel(c: Pick<LeadCardView, 'suppressed' | 'stage' | 'tier'>): string {
+  if (c.suppressed) return '请勿联系';
+  if (c.stage === 'WON') return '已成交';
+  if (c.stage === 'LOST') return '已结束';
+  if (['REPLIED', 'SALES_QUALIFIED', 'CONTACT_ACQUIRED', 'APPOINTMENT', 'VISITED', 'NEGOTIATING'].includes(c.stage)) return '继续跟进';
+  if (c.tier === 'immediate' || c.tier === 'high_intent') return '优先跟进';
+  if (c.tier === 'qualified') return '可以跟进';
+  return '先观察';
+}
+
+const ROW_COLUMNS = ['跟进建议', '客户与原话', '原因', '来源', '负责账号', '下一步'] as const;
 
 /**
  * Avatar of a person or a managed account. Xiaohongshu images are fetched through the console's own proxy
  * (`/media/xhs-image`, xhscdn only); when the platform never showed an avatar the circle keeps the first character of
  * the name, so an unknown face never looks like a stock photo.
  */
-function leadRow(c: LeadCardView, dealerId: string, nowMs: number): string {
+function leadRow(c: LeadCardView, dealerId: string, nowMs: number, returnTo = ''): string {
   const hot = c.tier === 'high_intent' || c.tier === 'immediate';
   const status = rowStatus(c);
+  const nextLabel = c.suppressed || ['LOST', 'WON'].includes(c.stage) ? '查看记录' : c.stage === 'APPOINTMENT' ? '查看预约' : ['REPLIED', 'SALES_QUALIFIED', 'CONTACT_ACQUIRED', 'VISITED', 'NEGOTIATING'].includes(c.stage) ? '跟进客户' : c.outreach_status === 'READY_FOR_REVIEW' ? '审核私信' : c.stage === 'OUTREACH_READY' && !c.outreach_status ? '核对记录' : !c.assigned_account ? '查看并分配' : '查看跟进';
+  const actionAnchor = c.stage === 'APPOINTMENT' ? '#appointments' : c.outreach_status ? '#outreach' : '';
+
   const facts = [c.username, shortPlace(c.location_label), namesModel(c.model_label) ? zhModelLabel(c.model_label) : '', ago(c.source.signal_at, nowMs)].filter(Boolean);
   const chips = c.intent_chips.slice(0, 2).map(sayHuman);
   const restChips = c.intent_chips.slice(2).map(sayHuman);
@@ -293,15 +285,14 @@ function leadRow(c: LeadCardView, dealerId: string, nowMs: number): string {
   const post = title ? `${esc(sourceType)}《${esc(title)}》` : esc(sourceType);
   return `<div class="lead-row${hot ? ' is-hot' : ''}">
   <div class="lead-col-score">
-    <a class="lead-open" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId }))}"><span class="lead-score${hot ? ' hot' : ''}">${esc(Math.round(c.score))}</span></a>
-    <span class="lead-tier">${esc(TIER[c.tier][0])}</span>
+    <a class="lead-open lead-recommendation" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}">${esc(followUpLabel(c))}</a>
   </div>
   <div class="lead-col-signal">
     ${avatar(c.username, c.avatar_url)}
-    <span class="lead-row-quote">${esc(quote || '（还没有他说的话）')}</span>
+    <a class="lead-row-quote" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}" aria-label="${esc(`查看${c.username}的线索`)}">${esc(c.username)} · ${esc(quote || '（还没有他说的话）')}</a>
     <span class="lead-row-meta">${c.data_mode && c.data_mode !== 'live' ? `<span class="row-flag">${esc(DATA_MODE[c.data_mode][0])}</span>` : ''}${facts.map((f) => esc(f)).join(' · ')}${c.signal_count > 1 ? ` · ${esc(c.signal_count)} 条信号` : ''}</span>
   </div>
-  <div class="lead-col-why">${chips.map((x) => `<span class="ev">${esc(x)}</span>`).join('')}${restChips.length ? `<span class="ev ev-more" title="${esc(restChips.join('；'))}">+${esc(restChips.length)}</span>` : ''}</div>
+  <div class="lead-col-why"><span class="small">${esc(chips[0] || '购车需求待确认')}</span><details class="lead-reason-details"><summary>查看依据</summary><p class="small">${esc([...chips, ...restChips].join('；') || '暂无更多依据')}</p><p class="tiny muted">意向评分 ${esc(Math.round(c.score))} · ${esc(TIER[c.tier][0])}</p></details></div>
   <div class="lead-col-origin">
     <span class="lead-origin-post">${post}</span>
     <span class="lead-origin-query">${c.source.query_text ? `搜索词「${esc(c.source.query_text)}」` : '手动导入'}${c.source.url ? ` · <a class="link" href="${esc(c.source.url)}" target="_blank" rel="noopener noreferrer">原帖</a>` : ''}</span>
@@ -311,7 +302,7 @@ function leadRow(c: LeadCardView, dealerId: string, nowMs: number): string {
       ? `${avatar(c.assigned_account.nickname, c.assigned_account.avatar_url, 'avatar-sm')}<span class="lead-owner-name">${esc(c.assigned_account.nickname)}</span>`
       : '<span class="muted">未分配</span>'
   }</div>
-  <div class="lead-col-status is-${status.tone}">${esc(status.text)}<span class="lead-stage">${esc(LEAD_STAGE[c.stage][0])}</span></div>
+  <div class="lead-col-status is-${status.tone}">${esc(status.text)}<a class="link small" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}${actionAnchor}">${nextLabel}</a></div>
 </div>`;
 }
 
@@ -364,12 +355,12 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
   const next = cards.length === q.limit ? `<a class="btn btn-ghost btn-sm" href="${esc(href('/leads', { ...Object.fromEntries(rc.query), offset: q.offset + q.limit }))}">下一页</a>` : '';
   // Filters, the extra filters and the legend used to sit on three separate lines above the list. They are one row.
   const body = `${sectionHead('线索收件箱', {
-    live: true,
+    live: false,
     help: ['每条线索都留着他自己说过的原话、原帖链接，和判断的依据。', '关掉的线索不会删掉，点「显示已流失 / 已成交」还能看到。'],
     right: legend(ctx, dealer.id),
   })}
 ${filters}
-${cards.length ? `<div class="lead-list"><div class="lead-head">${ROW_COLUMNS.map((h) => `<span>${esc(h)}</span>`).join('')}</div>${cards.map((c) => leadRow(c, dealer.id, nowMs)).join('')}</div>` : emptyState('没有符合条件的线索。')}
+${cards.length ? `<div class="lead-list"><div class="lead-head">${ROW_COLUMNS.map((h) => `<span>${esc(h)}</span>`).join('')}</div>${cards.map((c) => leadRow(c, dealer.id, nowMs, href('/leads', Object.fromEntries(rc.query)))).join('')}</div>` : emptyState('没有符合条件的线索。')}
 <div class="pager">${prev}${next}</div>`;
   return renderPage(env, rc, {
     title: '线索',
@@ -423,7 +414,7 @@ function intentKv(lead: Lead, detail: LeadDetail): string {
   const known = rows.filter((r): r is [string, string] => Boolean(r[1]));
   const missing = rows.filter((r) => !r[1]).map((r) => r[0]);
   return `<dl class="kv">${known.map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join('')}</dl>${
-    missing.length ? `<p class="kv-missing">还不知道：${esc(missing.join('、'))}${hint('这些是他自己还没说过的。等他回复之后，AI 会把新说的内容补到这里。')}</p>` : ''
+    missing.length ? `<p class="kv-missing">还不知道：${esc(missing.join('、'))}${hint('这些是他自己还没说过的。等他回复之后，Rovi 会把新说的内容补到这里。')}</p>` : ''
   }`;
 }
 
@@ -445,21 +436,21 @@ function outreachPanel(ctx: AppContext, env: PageEnv, detail: LeadDetail, queue:
   const lead = detail.lead;
   const assignment = detail.assignment;
   const sendCap = assignment ? latestCapability(ctx, 'send_messages', assignment.account_id) : latestCapability(ctx, 'send_messages', null);
-  const sendAvailable = sendCap?.status === 'AVAILABLE';
+  const sendAvailable = sendCap?.status === 'AVAILABLE' && isRecentCheck(sendCap.checked_at, ctx.clock.now().getTime());
   // What the store can do right now, in one line; why it works that way is behind the 「?」 (never the tool name).
   const capNote = sendAvailable
-    ? `<div class="small muted">这条私信可以直接从这里发出去。${hint([
+    ? `<div class="small muted">最近检测支持发送；提交时会再次核验，平台确认后才记为已发送。${hint([
         '用这个账号自己的登录状态发，跟销售本人在小红书里点发送是一回事。',
         '发出去以后要在小红书的会话里看到这条消息，系统才会标成「已发送」。',
       ])}</div>`
-    : `<div class="small muted">这条私信要由负责账号在${esc(DM_CHANNEL_PLACE[channel])}里自己发。${hint([
-        '小红书没有开放给门店用的发私信接口，所以系统不替你发。',
+    : `<div class="small muted">当前发送能力尚未确认。可由负责账号在${esc(DM_CHANNEL_PLACE[channel])}里自己发。${hint([
+        '发送能力取决于当前账号连接与平台支持，不能以历史检测结果保证可用。',
         `销售在${DM_CHANNEL_PLACE[channel]}发完，回到这里点「我已在小红书发送」登记一下就行。`,
       ])}</div>`;
   const items = [...detail.outreach].sort((a, b) => b.created_at.localeCompare(a.created_at));
   const prepare =
     assignment && !lead.suppressed && !items.some((o) => ['READY_FOR_REVIEW', 'APPROVED', 'SENT', 'SENT_MANUALLY'].includes(o.status) && o.kind === 'first_touch')
-      ? `<button class="btn btn-primary btn-sm" data-action="call" data-url="/api/leads/${esc(lead.id)}/outreach" data-success="已生成个性化私信草稿">生成个性化私信</button>`
+      ? `<button class="btn btn-primary btn-sm" data-rovi="button" data-action="call" data-url="/api/leads/${esc(lead.id)}/outreach" data-success="已生成个性化私信草稿">生成私信草稿</button>`
       : '';
   const rendered = items
     .map((o) => {
@@ -471,11 +462,11 @@ function outreachPanel(ctx: AppContext, env: PageEnv, detail: LeadDetail, queue:
       if (q?.copy_text) buttons.push(`<button class="btn btn-ghost btn-sm" data-action="copy" data-target="#${esc(fieldId)}">复制私信</button>`);
       if (q?.workbench_url)
         buttons.push(`<a class="btn btn-ghost btn-sm" href="${esc(q.workbench_url)}" target="_blank" rel="noreferrer noopener">打开客服工作台</a>`);
-      if (editable) buttons.push(`<button class="btn btn-ink btn-sm" data-action="call" data-url="/api/outreach/${esc(o.id)}/approve" data-form="#wrap-${esc(o.id)}" data-success="已审核通过">审核通过</button>`);
+      if (editable) buttons.push(`<button class="btn btn-ink btn-sm" data-action="call" data-url="/api/outreach/${esc(o.id)}/approve" data-form="#wrap-${esc(o.id)}" data-success="已审核通过，尚未发送">审核通过</button>`);
       // An unknown send outcome is never sent again by a click: the message may already be with the customer.
       const outcomeUnknown = (o.blocked_reason ?? '').includes(DM_SEND_UNKNOWN_MARK);
       if (o.status === 'APPROVED' && sendAvailable && !outcomeUnknown)
-        buttons.push(`<button class="btn btn-primary btn-sm" data-action="call" data-url="/api/outreach/${esc(o.id)}/send" data-success="已提交发送，结果以平台确认为准">通过平台发送</button>`);
+        buttons.push(`<button class="btn btn-primary btn-sm" data-action="call" data-url="/api/outreach/${esc(o.id)}/send" data-confirm="确认将这条已审核私信发送给客户？再点一次发送" data-success="已提交发送，结果以平台确认为准">确认发送</button>`);
       if (sendable) {
         buttons.push(
           `<button class="btn btn-primary btn-sm" data-action="call" data-url="/api/outreach/${esc(o.id)}/mark-sent" data-confirm="确认已由「${esc(q?.account.nickname ?? '负责账号')}」在小红书发出？再点一次" data-success="已登记为人工发送">我已在小红书发送</button>`,
@@ -486,7 +477,7 @@ function outreachPanel(ctx: AppContext, env: PageEnv, detail: LeadDetail, queue:
         ? `<ol class="small" style="margin:8px 0 0;padding-left:18px">${q.manual_send_instructions.map((s) => `<li>${esc(humanInstruction(s, tz))}</li>`).join('')}</ol>`
         : '';
       return `<div class="card stack" id="wrap-${esc(o.id)}" style="box-shadow:inset 0 0 0 1px var(--border)">
-  <div class="row">${outreachStatusPill(o.status, sendAvailable)} ${pill(o.kind === 'first_touch' ? '首次触达' : '跟进', 'neutral')} <span class="small muted">${esc(q?.account.nickname ?? '')} · ${esc(fmtTime(o.created_at, tz))}${o.sent_by ? ` · 发送人 ${esc(humanActor(o.sent_by))}` : ''}</span></div>
+  <div class="row">${roviTag('Rovi 起草')} ${outreachStatusPill(o.status, sendAvailable)} ${pill(o.kind === 'first_touch' ? '首次触达' : '跟进', 'neutral')} <span class="small muted">${esc(q?.account.nickname ?? '')} · ${esc(fmtTime(o.created_at, tz))}${o.sent_by ? ` · 发送人 ${esc(humanActor(o.sent_by))}` : ''}</span></div>
   ${editable ? `<textarea id="${esc(fieldId)}" name="message" maxlength="1000">${esc(o.message)}</textarea>` : `<div class="quote" id="${esc(fieldId)}"><p>${esc(o.message)}</p></div>`}
   ${o.blocked_reason ? `<div class="banner ${outcomeUnknown ? 'banner-amber' : 'banner-red'}" style="margin:0">${esc(scrubInternals(o.blocked_reason))}</div>` : ''}
   ${outcomeUnknown ? `<div class="small muted">这条私信不会自动重发。${hint('去小红书里看看这位客户的会话：已经发出去了就点「我已在小红书发送」登记，没发出去就点「取消」，再重新生成一条。')}</div>` : ''}
@@ -521,12 +512,12 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
   const accountName = new Map(ctx.db.table('xhs_accounts').findMany({ group_id: lead.group_id }).map((a) => [a.id, a.nickname]));
 
   const header = `<div class="panel stack">
-  <div class="lead-top"><span class="lead-score${lead.score >= 80 ? ' hot' : ''}">${esc(Math.round(lead.score))}</span>${tierPill(lead.tier)} ${leadStagePill(lead.stage)} ${lead.data_mode === 'live' ? '' : dataModePill(lead.data_mode)} ${actorPill(lead.actor_type)} ${lead.suppressed ? pill('勿扰', 'red', lead.suppression_reason ?? '') : ''}
+  <div class="lead-top"><strong class="lead-recommendation">${esc(followUpLabel(detail.card))}</strong> ${leadStagePill(lead.stage)} ${lead.data_mode === 'live' ? '' : dataModePill(lead.data_mode)} ${lead.suppressed ? pill('勿扰', 'red', lead.suppression_reason ?? '') : ''}
     <span class="lead-owner">${detail.assignment ? `负责账号：${esc(accountName.get(detail.assignment.account_id) ?? detail.assignment.account_id)}` : '<span class="muted">未分配</span>'}</span></div>
   <div class="primary">${esc(lead.username)} ${sourceLink(lead.profile_url, '查看主页')}</div>
-  <div class="small"><b>下一步：</b>${esc(sayHuman(detail.card.next_action))}</div>
-  ${intentKv(lead, detail)}
-  ${evidenceBlock(lead.evidence, 12)}
+  <div class="small"><b>下一步：</b>${esc(lead.stage === 'OUTREACH_READY' && !detail.outreach.length ? '未找到当前私信草稿，请先核对跟进记录；历史阶段不表示目前有可发送内容。' : sayHuman(detail.card.next_action))}</div>${detail.conversation?.needs_human ? `<div class="notice"><strong>需要人工跟进</strong><p>${esc(detail.conversation.handoff_reason || '请查看客户对话，确认需要人工处理的问题。')}</p><a href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id }))}">查看客户对话</a></div>` : ''}
+  <p class="small muted">${esc(detail.card.intent_chips.slice(0, 2).map(sayHuman).join('；') || '购车需求尚待确认，先查看客户原话。')}</p>
+  <details><summary>客户需求与判断依据</summary>${intentKv(lead, detail)}${evidenceBlock(lead.evidence, 12)}</details>
 </div>`;
 
   const signals = detail.signals
@@ -547,27 +538,23 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
   ]);
   // Unassigned: one button that picks the account. Assigned: one control that moves it. Never both at once.
   const reassign = detail.assignment
-    ? `<div class="inline-form" id="reassign"><select name="reassign_to" aria-label="换成哪个号">${accounts
+    ? `<div class="inline-form" id="reassign"><select name="reassign_to" aria-label="新的负责账号">${accounts
         .map((a) => `<option value="${esc(a.id)}"${detail.assignment?.account_id === a.id ? ' selected' : ''}>${esc(a.nickname)}</option>`)
-        .join('')}</select><input type="text" name="reason" placeholder="为什么换人（选填）" data-optional>
-  <button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/leads/${esc(lead.id)}/assign" data-form="#reassign" data-success="已更新负责账号">换人</button></div>`
+        .join('')}</select><input type="text" name="reason" placeholder="更换账号原因（选填）" data-optional>
+  <button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/leads/${esc(lead.id)}/assign" data-form="#reassign" data-success="已更新负责账号">更换负责账号</button></div>`
     : `<div class="inline-form" id="reassign"><button class="btn btn-ink btn-sm" data-action="call" data-url="/api/leads/${esc(lead.id)}/assign" data-success="已完成分配">自动分配</button></div>`;
 
   const convo = detail.conversation;
   const thread = detail.messages
     .map((m) => {
       const inbound = m.direction === 'inbound';
-      const draftActions =
-        m.status === 'draft'
-          ? `<div class="row" style="margin-top:8px" id="reply-${esc(m.id)}"><textarea name="text" id="reply-text-${esc(m.id)}">${esc(m.content)}</textarea>
-  <button class="btn btn-ghost btn-sm" data-action="copy" data-target="#reply-text-${esc(m.id)}">复制</button>
-  <button class="btn btn-ink btn-sm" data-action="call" data-url="/api/messages/${esc(m.id)}/approve" data-form="#reply-${esc(m.id)}" data-success="回复已审核">审核回复</button>
-  <button class="btn btn-primary btn-sm" data-action="call" data-url="/api/messages/${esc(m.id)}/mark-sent" data-confirm="确认已在小红书发出？再点一次" data-success="已登记人工发送">我已在小红书发送</button></div>`
-          : '';
+      const draftActions = m.status === 'draft'
+        ? `<p>${esc(m.content)}</p><a class="btn btn-ink btn-sm" href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id }))}">查看并处理回复</a><p class="small muted">草稿尚未发送。在对话页核对发送状态、编辑或登记人工发送。</p>`
+        : '';
       return `<div class="msg ${inbound ? 'msg-in' : 'msg-out'}">${m.status === 'draft' ? '' : esc(m.content)}${draftActions}<div class="msg-meta">${inbound ? '客户' : '我方'} · ${messageStatusPill(m.status)} · ${esc(fmtTime(m.created_at, tz))}${m.intents?.length ? ` · ${esc(m.intents.join('/'))}` : ''}${m.sent_by ? ` · ${esc(humanActor(m.sent_by))}` : ''}</div></div>`;
     })
     .join('');
-  const inboundForm = `<form class="stack" data-api="/api/leads/${esc(lead.id)}/inbound" data-success="已登记客户回复，AI 已分析意图"><label>录入客户在小红书中的回复<textarea name="content" required maxlength="5000" placeholder="粘贴客户在私信中的原话"></textarea></label><div class="row"><span class="small muted">由负责账号在${esc(DM_CHANNEL_PLACE[channel])}查看私信后录入（系统无法读取私信收件箱）。</span><span class="spacer"></span><button class="btn btn-ink btn-sm" type="submit">登记回复</button></div></form>`;
+  const inboundForm = lead.suppressed ? '<p class="small muted">该客户已加入勿扰名单，已停止联系。</p>' : !detail.assignment ? '<p class="small muted">尚未分配负责账号。请先在账号分配中确认接收客户消息的账号。</p>' : `<form class="stack" data-api="/api/leads/${esc(lead.id)}/inbound" data-success="客户消息已登记并处理"><label>录入客户在小红书中的回复<textarea name="content" required maxlength="5000" placeholder="粘贴客户在私信中的原话"></textarea></label><div class="row"><span class="small muted">由负责账号在${esc(DM_CHANNEL_PLACE[channel])}查看私信后录入（系统无法读取私信收件箱）。登记后只生成待审回复，不会自动发送。</span><span class="spacer"></span><button class="btn btn-ink btn-sm" type="submit">登记并处理消息</button></div></form>`;
 
   const appointments = detail.appointments.length
     ? detail.appointments
@@ -578,11 +565,11 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
         )
         .join('')
     : `<div class="muted small">暂无预约。${hint('客户在对话里说要来店里看车时，系统会自动生成一条待确认的预约。')}</div>`;
-  const appointmentsBlock = `${appointments}<div class="row" style="margin-top:8px">${unfinishedButton('appointment_cancel_list', '取消预约 · 预约列表')}</div>`;
+  const appointmentsBlock = `<div id="appointments">${appointments}<div class="row" style="margin-top:8px">${unfinishedButton('appointment_cancel_list', '取消预约 · 预约列表')}</div></div>`;
 
   const actions = `<div class="panel stack"><h2 class="panel-title">线索操作</h2>
-  <div class="row"><button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/leads/${esc(lead.id)}/research" data-success="已完成公开主页研究">研究公开主页</button>
-  <button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/leads/${esc(lead.id)}/qualify" data-success="已更新销售资格">判断销售资格</button>
+  <div class="row"><button class="btn btn-ghost btn-sm" data-rovi="menu" data-rovi-detail="读这位客户的公开笔记，补全需求" data-action="call" data-url="/api/leads/${esc(lead.id)}/research" data-success="已完成公开主页研究">研究公开主页</button>
+  <button class="btn btn-ghost btn-sm" data-rovi="menu" data-rovi-detail="按他说过的话判断预算、时间和车型" data-action="call" data-url="/api/leads/${esc(lead.id)}/qualify" data-success="已更新销售资格">判断销售资格</button>
   ${unfinishedButton('lead_stage_negotiating', '标记洽谈中')}</div>
   <div class="inline-form" id="won-form"><input type="number" name="amount" placeholder="成交金额（元）" min="0" data-optional><button class="btn btn-primary btn-sm" data-action="call" data-url="/api/leads/${esc(lead.id)}/won" data-form="#won-form" data-confirm="确认登记成交？" data-success="已登记成交">登记成交</button></div>
   <div class="inline-form" id="lost-form"><input type="text" name="reason" placeholder="流失原因"><button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/leads/${esc(lead.id)}/lost" data-form="#lost-form" data-confirm="确认标记流失？" data-success="已标记流失">标记流失</button></div>
@@ -609,20 +596,29 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
     )
     .join('');
 
-  const body = `<div class="detail-grid">
+  const requestedReturn = queryString(rc.query, 'return') ?? '';
+  const returnUrl = requestedReturn.startsWith('/leads?') && !requestedReturn.includes('\\') ? requestedReturn : href('/leads', { dealer: lead.dealer_id });
+  const siblingQuery = new URLSearchParams(returnUrl.split('?')[1] ?? '');
+  const siblings = leadInbox(ctx, inboxQueryFrom({ ...rc, query: siblingQuery }, lead.dealer_id));
+  const position = siblings.findIndex((item) => item.lead_id === lead.id);
+  const adjacent = (offset: number, label: string) => {
+    const item = position >= 0 ? siblings[position + offset] : undefined;
+    return item ? `<a class="btn btn-ghost btn-sm" href="${esc(href(`/leads/${item.lead_id}`, { dealer: lead.dealer_id, return: returnUrl }))}">${label}</a>` : '';
+  };
+  const body = `<nav class="toolbar" aria-label="线索导航"><a class="btn btn-ghost btn-sm" href="${esc(returnUrl)}">返回线索列表</a>${adjacent(-1, '上一条')}${adjacent(1, '下一条')}<a class="btn btn-ghost btn-sm" href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id }))}">打开对话</a></nav><div class="detail-grid">
   <div class="stack">
     ${header}
-    <div class="panel"><h2 class="panel-title">他说过的话（${esc(detail.signals.length)}）${hint('这些都是他自己在小红书公开发的笔记和评论，原话照抄，没有改动。')}</h2><ul class="timeline">${signals || '<li class="muted">还没有抓到他说的话</li>'}</ul></div>
     ${outreachPanel(ctx, env, detail, queue, channel, tz)}
+    <details class="panel"><summary class="panel-title">查看客户原话与出处（${esc(detail.signals.length)}）</summary><ul class="timeline">${signals || '<li class="muted">暂无已保存的公开内容</li>'}</ul></details>
     <div class="panel stack" id="conversation"><h2 class="panel-title">对话${convo?.needs_human ? ` ${pill('需要人工接管', 'amber', convo.handoff_reason ?? '')}` : ''}</h2>${thread ? `<div class="thread">${thread}</div>` : '<p class="muted small">还没有对话记录。</p>'}${inboundForm}</div>
     <div class="panel stack"><h2 class="panel-title">到店预约</h2>${appointmentsBlock}</div>
   </div>
   <div class="stack">
-    <div class="panel"><h2 class="panel-title">这个分怎么来的${hint('下面几项加起来就是他的购车意向分。分数越高越该先联系，过了合格线才会分一个号去写私信。')}</h2>${latestScore ? `<p class="small muted">意向 ${esc(Math.round(latestScore.score))} · ${esc(fmtTime(latestScore.computed_at, tz))}</p>${scoreBars(humanFactors(latestScore.components))}` : '<p class="muted small">暂无评分</p>'}</div>
-    <div class="panel"><h2 class="panel-title">账号分配</h2>${table(['账号', '得分', '资格', '因素'], assignmentRows, { compact: true, empty: '尚未计算分配排名' })}${reassign}</div>
+    <details class="panel"><summary class="panel-title rv-titled">${rovi('thinking', { tiny: true, cls: 'rv-title-pet' })}Rovi 的意向评分${hint('下面几项加起来就是他的购车意向分。分数越高越该先联系，过了合格线才会分一个号去写私信。')}</summary>${latestScore ? `<p class="small muted">意向 ${esc(Math.round(latestScore.score))} · ${esc(fmtTime(latestScore.computed_at, tz))}</p>${scoreBars(humanFactors(latestScore.components))}` : '<p class="muted small">暂无评分</p>'}</details>
+    <div class="panel"><h2 class="panel-title">账号分配</h2>${reassign}<details><summary>查看账号匹配依据</summary>${table(['账号', '得分', '资格', '因素'], assignmentRows, { compact: true, empty: '尚未计算分配排名' })}</details></div>
     ${actions}
-    <div class="panel"><h2 class="panel-title">这条线索走到哪一步了</h2><ul class="timeline">${transitions || '<li class="muted">无</li>'}</ul></div>
-    <div class="panel"><details><summary class="panel-title" style="cursor:pointer">它为什么这么判断（${esc(detail.decisions.length)}）</summary><ul class="timeline">${decisions}</ul></details></div>
+    <details class="panel"><summary class="panel-title">查看跟进记录</summary><ul class="timeline">${transitions || '<li class="muted">无</li>'}</ul></details>
+    <div class="panel"><details><summary class="panel-title rv-titled" style="cursor:pointer">${rovi('idle', { tiny: true, cls: 'rv-title-pet' })}Rovi 的判断记录（${esc(detail.decisions.length)}）</summary><ul class="timeline">${decisions}</ul></details></div>
   </div>
 </div>`;
   return renderPage(env, rc, {
@@ -630,7 +626,7 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
     active: 'leads',
     dealer,
     dealers,
-    h1: `${esc(lead.username)}<span class="h1-meta">${esc(Math.round(lead.score))} 分</span>`,
+    h1: esc(lead.username),
     subtitle: `${detail.dealer.name} · ${zhModelLabel(detail.card.model_label)} · ${detail.card.location_label} · 首次发现 ${fmtTime(lead.first_seen_at, tz)}`,
     body,
   });

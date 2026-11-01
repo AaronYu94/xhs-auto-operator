@@ -3,8 +3,7 @@
  * and one way in for existing customers (客户登录 → /login).
  *
  * Constraints it keeps: no external fonts, images or CDNs (it must load on a mainland network); one same-origin script
- * that only adds pointer tilt to the 3D pieces, so the page is whole without it (the flow is SMIL, the tilt-on-scroll
- * is a CSS scroll timeline, the mobile menu is <details>); and no invented numbers or quotes. The screenshots and the case figures
+ * that adds menu and form feedback; navigation and form submission still work without it; and no invented numbers or quotes. The screenshots and the case figures
  * come from one customer store that agreed to be named (CASE); every Xiaohongshu user in them is blurred, and the
  * figures carry the dates they were read on.
  */
@@ -46,23 +45,23 @@ const CASE = {
 const CAPABILITIES: [string, string, string[]][] = [
   [
     '私信跟进',
-    '10 道发送前检查，安全触达',
+    '发送前逐项核验，结果可追踪',
     ['勿扰名单、重复联系、账号状态、每日上限、价格准确性，逐项核查', '确认后发送：由账号自动发出，或销售手动发送后登记', '发送结果不明时不重发，杜绝重复打扰客户'],
   ],
   [
     '内容运营',
-    '学习账号风格，笔记不串味',
+    '按账号风格准备内容',
     ['分析每个号的历史笔记：标题长度、语气、表情、结尾引导', '与历史内容过于相似的，自动退回重写', '同车型、同主题，不在多个号重复发布'],
   ],
   [
     '车型库',
     '价格参数，只用门店真实数据',
-    ['指导价、售价、参数、颜色、现车、优惠，一车一档', 'AI 撰写卖点与介绍，无出处的数字自动删除', '车型下架后，笔记、私信、回复同步停用'],
+    ['车型图片、价格、参数、库存与优惠，一车一档', 'AI 撰写卖点与介绍，无出处的数字自动删除', '车型下架后，笔记、私信、回复同步停用'],
   ],
   [
     '多账号管理',
-    '5 个、10 个账号，一人轻松管理',
-    ['每个号独立扫码登录，互不干扰，杜绝发错号', '评论和@、赞和收藏、新增关注统一收取，意向评论自动转为线索', '客户归门店所有，销售离职，客户不流失'],
+    '多个账号，统一归属与分工',
+    ['每个号独立扫码登录，授权范围和联系人分别管理', '评论和@、赞和收藏、新增关注统一收取，意向评论自动转为线索', '客户归门店所有，销售离职，客户不流失'],
   ],
 ];
 
@@ -72,7 +71,7 @@ const DAY: [string, string][] = [
   ['09:00', '为各账号排好当日笔记'],
   ['09:30', '读取公开笔记和评论，筛选意向客户'],
   ['每小时', '分配线索，起草私信，撰写并核查笔记'],
-  ['每 30 分钟', '处理客户回复，起草跟进话术'],
+  ['每 30 分钟', '处理已登记的客户回复，起草跟进话术'],
   ['18:00', '回收已发笔记数据'],
   ['20:00', '晚间复盘，生成经营日报'],
 ];
@@ -88,7 +87,7 @@ const FAQ: [string, string][] = [
   ],
   ['需要准备几个账号？', '1 个账号即可上手。建议逐步扩展到 5 个以上定位不同的账号，例如门店官方号、销售个人号、车型讲解号，覆盖更多人群。'],
   ['价格、库存数据从哪里来？', '全部来自门店自行录入的车型库和库存，支持价格表批量导入，之后可在后台随时修改。未录入的数字，AI 一律不写。'],
-  ['数据存放在哪里？', '部署在贵店自己的服务器上，客户资料和账号登录状态由您掌控。大模型为可选项：不接入也能完整运行；接入后，AI 写的每一句话同样要先经过核查。'],
+  ['数据存放在哪里？', '部署在贵店自己的服务器上，客户资料和账号登录状态由您掌控。大模型可按需配置；内容生成等能力取决于模型与账号配置，生成结果仍需经过核查。'],
   ['多久能上线？', '导入门店资料和车型、完成账号扫码登录后，当天即可开始获客。演示时，我们会用贵店的车型和城市实际运行一遍。'],
   ['如何收费？', '根据门店规模和账号数量定制报价。预约演示后，我们会结合贵店的实际情况提供方案。'],
 ];
@@ -122,59 +121,9 @@ function lockup(mark: string): string {
   return `<a class="lockup" href="/" aria-label="${BRAND} 首页">${mark}<span class="lockup-zh">驭客</span><span class="lockup-en">STEER</span></a>`;
 }
 
-/** A light cut of the mark for the dark band: the shared symbol's gradients are fixed to the page's own theme. */
-const LIGHT_MARK = `<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
-<linearGradient id="lm-u" x1="250" y1="30" x2="60" y2="220" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#F1EEE7"/><stop offset="1" stop-color="#C9C4BA"/></linearGradient>
-<radialGradient id="lm-f" cx="95" cy="205" r="80" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#8E897F"/><stop offset="1" stop-color="#E9E6DF"/></radialGradient>
-<linearGradient id="lm-l" x1="272" y1="205" x2="55" y2="355" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#E6D2AE"/><stop offset=".45" stop-color="#C4A97F"/><stop offset="1" stop-color="#6F6A61"/></linearGradient>
-<symbol id="lm" viewBox="28 12 256 368"><path fill="url(#lm-u)" d="M234 22C256 14 274 36 265 61C261 72 253 80 243 86L101 167L56 202C38 189 28 169 31 147C34 125 46 109 63 100Z"/><path fill="url(#lm-f)" d="M106 171L212 186L108 234L58 205C50 200 44 194 40 187C52 178 78 172 106 171Z"/><path fill="url(#lm-l)" d="M213 184C247 176 276 196 279 226C281 246 272 258 257 267L86 367C64 379 44 372 42 350C40 328 48 309 66 297Z"/></symbol>
-</defs></svg>`;
-
-/** The mark as a solid: the same outline stacked in depth, so it turns like an object rather than a sticker. */
-function solidMark(): string {
-  const layers = Array.from({ length: 18 }, (_, i) => `<svg class="solid-layer" style="--z:${i}" aria-hidden="true"><use href="#lm"/></svg>`).join('');
-  return `<div class="solid" data-tilt><div class="solid-spin">${layers}</div></div>`;
-}
-
-/**
- * The flow from the brand kit, drawn edge to edge with one store's real counts: public notes and comments run into
- * Steer, one lead comes out. The lead on the chip is a real one from that store, reduced to facts that name nobody.
- */
-function flow(): string {
-  const ys = [34, 74, 114, 154, 194, 234, 270];
-  const lanes = ys.map((y, i) => `<path class="lane" id="fl${i}" d="M0 ${y} C300 ${y} 330 150 560 150"/>`).join('');
-  const dots = [
-    [0, 5.2, 0.3], [1, 6.1, 2.2], [2, 5.4, 4.1], [3, 5.8, 1.1], [4, 5.0, 3.3], [5, 6.3, 0.7], [6, 5.6, 2.9],
-    [1, 5.5, 4.6], [3, 6.0, 5.1], [5, 5.1, 1.8], [2, 6.4, 3.7], [4, 5.9, 5.6],
-  ] as const;
-  const particle = (cls: string, r: number, path: string, dur: number, begin: number, peak: number) =>
-    `<circle class="${cls}" r="${r}" opacity="0"><animateMotion dur="${dur}s" begin="-${begin}s" repeatCount="indefinite"><mpath href="#${path}"/></animateMotion><animate attributeName="opacity" values="0;${peak};${peak};0" keyTimes="0;.12;.86;1" dur="${dur}s" begin="-${begin}s" repeatCount="indefinite"/></circle>`;
-  const incoming = dots.map(([lane, dur, begin]) => particle('p-in', 3, `fl${lane}`, dur, begin, 0.65)).join('');
-  const outgoing = [0, 1.4, 2.8].map((b) => particle('p-out', 4.5, 'flOut', 4.2, b, 1)).join('');
-  return `<figure class="flow" aria-label="舟山小鹏：从 111 篇公开笔记和 2,594 条评论中，筛出一位新线索">
-<svg viewBox="0 0 1600 304" preserveAspectRatio="xMinYMid meet" aria-hidden="true">
-  <text class="src" x="70" y="20">公开笔记 111</text>
-  <text class="src" x="70" y="298">评论 2,594</text>
-  ${lanes}
-  <path class="spine" id="flSpine" d="M560 150 L752 150"/>
-  <path class="spine-out" id="flOut" d="M848 150 C960 150 990 206 1110 206 L1226 206"/>
-  <g class="particles">${incoming}${outgoing}</g>
-  <g class="static"><circle class="p-in" r="3" cx="180" cy="36"/><circle class="p-in" r="3" cx="250" cy="120"/><circle class="p-in" r="3" cx="130" cy="232"/><circle class="p-in" r="3" cx="470" cy="150"/><circle class="p-out" r="4.5" cx="1060" cy="190"/></g>
-  <circle class="halo" cx="800" cy="150" r="48"/>
-  <circle class="node" cx="800" cy="150" r="48"/>
-  <use href="#st-mark" x="782" y="124" width="36" height="52"/>
-  <rect class="chip" x="1232" y="164" width="344" height="84" rx="10"/>
-  <text class="chip-t1" x="1260" y="199">新线索</text>
-  <text class="chip-score" x="1334" y="199">意向 77</text>
-  <text class="chip-t2" x="1260" y="229">温州｜意向小鹏｜咨询现车</text>
-</svg>
-<figcaption>${esc(CASE.name)}门店实际运行数据，统计时间 ${esc(CASE.period)}</figcaption>
-</figure>`;
-}
-
 /** A real console screen in a quiet window frame. */
 function screen(src: string, alt: string, w: number, h: number, cls = ''): string {
-  return `<div class="shot ${cls}"><div class="shot-frame"><span class="shot-dots" aria-hidden="true"><i></i><i></i><i></i></span></div><img src="${src}" alt="${esc(alt)}" width="${w}" height="${h}" decoding="async"></div>`;
+  return `<div class="shot ${cls}"><div class="shot-frame"><span>驭客 Steer</span><span>产品界面实拍</span></div><img src="${src}" alt="${esc(alt)}" width="${w}" height="${h}" decoding="async"></div>`;
 }
 
 export function landingPage(state: LandingState = {}): string {
@@ -189,7 +138,7 @@ export function landingPage(state: LandingState = {}): string {
 </head>
 <body class="site">
 ${SVG_DEFS}
-${LIGHT_MARK}
+<a class="skip-link" href="#main">跳至主要内容</a>
 <header class="site-nav">
   <div class="bleed nav-inner">
     ${lockup(mark)}
@@ -199,37 +148,43 @@ ${LIGHT_MARK}
   </div>
 </header>
 
-<main>
+<main id="main">
 <section class="hero">
   <div class="bleed hero-top">
-    <h1><span class="nw">汽车门店的</span><span class="nw">小红书 AI 运营官</span></h1>
+    <h1>把日常运营交给驭客，<br><span>把时间留给客户。</span></h1>
     <div class="hero-side">
-      <p class="kicker">专为多账号运营的汽车门店打造</p>
-      <p class="hero-sub">从公开笔记和评论中筛出真实购车客户，线索自动分配，私信自动起草，笔记按账号风格撰写。多个账号，一个人就能管好。</p>
+      <p class="hero-audience">汽车门店的小红书运营工作空间</p>
+      <p class="hero-sub">研究公开内容、筛选购车线索、准备账号内容。日常任务按规则执行，需要您判断的事项，集中到一个工作台。</p>
       <div class="hero-cta"><a class="btn btn-primary btn-lg" href="#demo">预约演示</a><a class="btn btn-ghost btn-lg" href="#case">查看客户案例</a></div>
     </div>
   </div>
-  ${flow()}
+  <div class="bleed"><ol class="handoff-strip" aria-label="工作方式概览">
+    <li><strong>交代目标</strong><span>指定车型、城市和运营任务</span></li>
+    <li><strong>按职责执行</strong><span>Worker 使用授权账号和门店资料</span></li>
+    <li><strong>处理关键事项</strong><span>集中审核内容、跟进客户、处理异常</span></li>
+  </ol></div>
 </section>
 
 <section class="stage" aria-label="控制台">
-  <div class="bleed stage-inner" data-tilt>
-    <div class="stage-tilt">${screen(siteImageUrl('leads.webp'), `${CASE.name}的线索收件箱`, 2000, 1250, 'shot-stage')}</div>
+  <div class="bleed stage-inner">
+    <div>${screen(siteImageUrl('workspace-current.webp'), '新版工作台：待处理事项、运营进展与工作安排', 1440, 960, 'shot-stage')}</div>
   </div>
-  <p class="bleed stage-cap">线索收件箱实拍（${esc(CASE.name)}），客户信息已打码</p>
+  <p class="bleed stage-cap">历史控制台实拍 · ${esc(CASE.name)} · 2026 年 9 月 · 客户信息已打码；当前界面以实际产品为准</p>
 </section>
 
 <section class="case" id="case">
   <div class="bleed case-grid">
     <div class="case-copy">
-      <p class="case-label">客户案例｜${esc(CASE.name)}</p>
-      <h2><span class="nw">上线 3 天，</span><span class="nw">从 2,594 条评论中</span><span class="nw">筛出 29 位意向客户</span></h2>
+      <h2>客户案例：${esc(CASE.name)}</h2>
+      <p class="case-lede">从公开讨论中，<br>找到值得跟进的购车意向。</p>
       <p class="case-store">${esc(CASE.store)}｜1 个门店号 + 1 个获客号</p>
+      <p class="case-note">历史运行记录，统计时间 ${esc(CASE.period)}。意向客户不等于成交客户，实际结果取决于门店、市场和后续跟进。</p>
+    </div>
+    <div class="case-evidence">
       <ol class="funnel">${CASE.funnel.map(([n, unit, what], i) => `<li${i === CASE.funnel.length - 1 ? ' class="is-end"' : ''}><b>${esc(n)}</b><span class="unit">${esc(unit)}</span><span class="what">${esc(what)}</span></li>`).join('')}</ol>
       <div class="case-more">${CASE.more.map(([n, what]) => `<p><b>${esc(n)}</b><span>${esc(what)}</span></p>`).join('')}</div>
       <p class="case-note">数据来源：门店控制台，统计时间 ${esc(CASE.period)}。每位被排除的用户均有排除理由可查。</p>
     </div>
-    ${solidMark()}
   </div>
 </section>
 
@@ -244,9 +199,9 @@ ${LIGHT_MARK}
         <li>搜索词效果可量化，低效词自动替换</li>
       </ul>
     </div>
-    <div class="fan" data-tilt>
-      <div class="fan-card fan-back">${screen(siteImageUrl('search-terms.webp'), '按搜索词统计带来的客户', 1600, 517)}</div>
-      <div class="fan-card fan-front">${screen(siteImageUrl('lead-score.webp'), '一位客户的意向分拆解', 965, 1094)}</div>
+    <div class="product-evidence">
+      <figure class="evidence-wide">${screen(siteImageUrl('leads-current.webp'), '新版线索收件箱：意向分层与跟进状态', 1440, 960)}<figcaption>线索收件箱 · 客户信息已打码</figcaption></figure>
+      <figure class="evidence-detail">${screen(siteImageUrl('lead-detail-current.webp'), '新版线索详情：购车需求与意向评分依据', 1440, 960)}<figcaption>客户详情与意向评分 · 客户信息已打码</figcaption></figure>
     </div>
   </div>
   <div class="bleed caps">${CAPABILITIES.map(([tag, title, points]) => `<article class="cap"><h3>${esc(tag)}</h3><p class="cap-title">${esc(title)}</p><ul>${points.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></article>`).join('')}</div>
@@ -255,8 +210,8 @@ ${LIGHT_MARK}
 <section class="how" id="how">
   <div class="bleed">
     <div class="how-head">
-      <h2><span class="nw">每日自动运行，</span><span class="nw">关键环节由您把关</span></h2>
-      <p>按门店所在城市的作息自动执行，中断后从断点继续，不会重复发送私信和笔记。<b>私信和笔记经您审核通过后才会发出。</b></p>
+      <h2><span class="nw">日常任务按规则运行，</span><span class="nw">需要判断时，由您接手</span></h2>
+      <p>开启自动调度后，系统按门店时区运行任务；具体计划以门店配置为准。<b>发送与发布受审核规则、账号能力和执行前核验共同约束。</b></p>
     </div>
     <ol class="day">${DAY.map(([t, what]) => `<li><time>${esc(t)}</time><span>${esc(what)}</span></li>`).join('')}</ol>
   </div>
@@ -282,9 +237,9 @@ ${LIGHT_MARK}
       <p class="deploy-lede">客户资料、账号登录状态和操作记录，全部保存在贵店自己的服务器上。</p>
     </div>
     <div class="deploy-groups">
-      <div><h3>使用方式</h3><ul><li>浏览器访问门店专属域名，全程 HTTPS 加密</li><li>支持 Mac、Windows 桌面客户端</li><li>手机端同样可以查看和审批</li></ul></div>
+      <div><h3>使用方式</h3><ul><li>浏览器访问门店专属域名，全程 HTTPS 加密</li><li>通过桌面浏览器访问工作空间</li><li>手机端同样可以查看和审批</li></ul></div>
       <div><h3>权限管理</h3><ul><li>员工使用独立账号登录</li><li>所有操作全程留痕</li><li>人员离职，一键停用</li></ul></div>
-      <div><h3>AI 能力</h3><ul><li>大模型可选配，不接入也能完整运行</li><li>AI 生成的内容须经核查后才会使用</li></ul></div>
+      <div><h3>AI 能力</h3><ul><li>按需配置大模型，生成内容受门店事实约束</li><li>AI 生成的内容须经核查后才会使用</li></ul></div>
     </div>
   </div>
 </section>

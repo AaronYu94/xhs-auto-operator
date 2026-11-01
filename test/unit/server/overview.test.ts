@@ -24,13 +24,16 @@ describe('今日: dealer / sales accounts found by lead research are not today�
     transitionLead(ctx, seller.id, 'LOST', { reason: 'industry_account', actor: 'test' });
 
     const html = render(ctx, dealerId);
+    assert.match(html, /经营目标/);
+    assert.ok(html.indexOf('目标与范围') < html.indexOf('运营统计与历史概览'));
+    assert.doesNotMatch(html, /今天要你处理/);
     const tile = html.slice(html.indexOf('now-main'), html.indexOf('now-side'));
     assert.match(tile, /now-n st-num">1</, 'one buyer today, not two');
     assert.match(tile, /已排除 <span class="st-num">1<\/span> 位/);
     assert.match(tile, /另有 1 位核实下来不是本地要买车的人/, 'why they were left out is one click away, not in the sentence');
     assert.ok(tile.includes(`/leads/${buyer.id}`));
     assert.ok(!tile.includes(`/leads/${seller.id}`), 'the closed seller account is not listed as a buyer');
-    assert.match(html, /<span class="num">1<\/span><span class="tiny muted">像要买车的人/, "today's strip counts buyers only");
+    assert.match(html, /<span class="num">1<\/span><span class="tiny muted">购车意向用户/, "today's strip counts buyers only");
   });
 
   it('without excluded accounts the counts are unchanged and no note is shown', () => {

@@ -1,3 +1,4 @@
+import { requireAccountDuty } from '../../../operator/account-duties.ts';
 /**
  * engagement (spec §15 Engagement, ARCHITECTURE §3): public replies to comments left on OUR OWN published notes.
  *
@@ -301,6 +302,7 @@ async function replyCapability(ctx: AppContext, accountId: string): Promise<{ st
 }
 
 async function deliver(ctx: AppContext, reply: EngagementReply, item: OwnComment, fallback: 'READY_FOR_REVIEW' | 'APPROVED'): Promise<EngagementReply> {
+  requireAccountDuty(ctx, reply.account_id, 'content');
   const res = await ctx.xhs.replyToComment(
     reply.account_id,
     {

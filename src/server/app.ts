@@ -1,3 +1,8 @@
+import { startSystemMaintenance } from '../operator/system-maintenance.ts';
+import { NAVIGATION_INIT } from './navigation-init.ts';
+import { startAccountNotesSync } from '../operator/account-profile-sync.ts';
+import { registerWorkerRoutes } from './api/workers.ts';
+import { registerAccountOnboardingRoutes } from './api/account-onboarding.ts';
 /**
  * HTTP server for the operator console and JSON API (ARCHITECTURE §10.5).
  * Pipeline: route match → session → auth → CSRF → handler → JSON/HTML reply, with structured request logs,
@@ -53,15 +58,17 @@ function loginPage(options: ServerOptions, next: string, error: string | null): 
   return bareLayout(
     '登录',
     `<div class="login-card stack">
-  <div class="login-brand">${markSvg()}驭客 Steer</div>
-  <p class="muted small">${options.auth_enabled ? '请输入您的姓名和密码。有个人账号的用自己的密码，没有的用门店的控制台密码。' : '开发模式未设置控制台密码：填写姓名即可，姓名用于审计记录。'}</p>
-  ${error ? `<div class="banner banner-red">${esc(error)}</div>` : ''}
+  <a class="login-brand" href="/welcome" aria-label="驭客 Steer 官网">${markSvg()}驭客 Steer</a>
+  <div class="login-intro"><h1>登录工作台</h1>
+  <p class="muted small">${options.auth_enabled ? '请输入您的姓名和密码。有个人账号的用自己的密码，没有的用门店的控制台密码。' : '开发模式未设置控制台密码：填写姓名即可，姓名用于审计记录。'}</p></div>
+  ${error ? `<div class="banner banner-red" role="alert">${esc(error)}</div>` : ''}
   <form class="stack" method="post" action="/login">
     <input type="hidden" name="next" value="${esc(next)}">
     <label>姓名<input type="text" name="name" required maxlength="40" autocomplete="username"></label>
     ${options.auth_enabled ? '<label>密码<input type="password" name="password" required autocomplete="current-password"></label>' : ''}
     <button class="btn btn-primary" type="submit">登录</button>
   </form>
+  <div class="login-footer"><a class="link" href="/welcome">返回官网</a><span>驭客 · 门店运营工作台</span></div>
 </div>`,
   );
 }
@@ -88,6 +95,7 @@ export function buildRouter(runtime: ServerRuntime, options: ServerOptions): Rou
   const limiter = new LoginLimiter();
 
   router.get('/assets/app.css', () => ({ body: CONSOLE_CSS, contentType: 'text/css; charset=utf-8', cacheSeconds: 300 }), { public: true });
+  router.get('/assets/navigation-init.js', () => ({ body: NAVIGATION_INIT, contentType: 'text/javascript; charset=utf-8', cacheSeconds: 300 }), { public: true });
   router.get('/assets/app.js', () => ({ body: CONSOLE_JS, contentType: 'text/javascript; charset=utf-8', cacheSeconds: 300 }), { public: true });
   router.get('/assets/site.css', () => ({ body: SITE_CSS, contentType: 'text/css; charset=utf-8', cacheSeconds: 300 }), { public: true });
   router.get('/assets/site.js', () => ({ body: SITE_JS, contentType: 'text/javascript; charset=utf-8', cacheSeconds: 300 }), { public: true });
@@ -196,6 +204,8 @@ export function buildRouter(runtime: ServerRuntime, options: ServerOptions): Rou
   registerVehicleRoutes(router, runtime);
   registerSalesRoutes(router, runtime, options);
   registerSetupRoutes(router, runtime);
+  registerAccountOnboardingRoutes(router, runtime);
+  registerWorkerRoutes(router, runtime);
   registerContentRoutes(router, runtime);
   registerPublishingRoutes(router, runtime);
   // A vehicle photo is proxied only when the URL is one this installation actually stored on a vehicle.
@@ -336,6 +346,8 @@ export async function startServer(
       resolve();
     });
   });
+  const stopNotesSync=startAccountNotesSync(runtime.ctx);
+  const stopMaintenance=startSystemMaintenance(runtime.ctx);
   const addr = server.address() as AddressInfo;
   const shownHost = addr.address === '0.0.0.0' || addr.address === '::' ? 'localhost' : addr.address.includes(':') ? `[${addr.address}]` : addr.address;
   const url = `http://${shownHost}:${addr.port}`;
@@ -343,10 +355,13 @@ export async function startServer(
     server,
     url,
     options: server.consoleOptions,
-    close: () =>
-      new Promise<void>((resolve) => {
+    close: async () => {
+      await stopMaintenance();
+      await stopNotesSync();
+      return new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections();
-      }),
+      });
+    },
   };
 }

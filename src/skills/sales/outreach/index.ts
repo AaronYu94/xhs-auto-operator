@@ -1,7 +1,8 @@
+import { requireAccountDuty } from '../../../operator/account-duties.ts';
 /**
  * Outreach engine (spec §12, ARCHITECTURE §6 / §8 C2 / §10.4).
  *
- * Lifecycle: prepareOutreach → guards → BLOCKED | READY_FOR_REVIEW | APPROVED(AUTO) → sendOutreach (provider) |
+ * Lifecycle: prepareOutreach → guards → BLOCKED | READY_FOR_REVIEW | APPROVED(human) → sendOutreach (provider) |
  * markOutreachSentManually (a human sends it in the Xiaohongshu app) | cancelOutreach.
  * SENT is recorded ONLY with a provider-confirmed provider_message_id. When send_messages is not AVAILABLE (the live
  * xiaohongshu-mcp integration has no DM tool) an approved message waits as APPROVED for the owning account to send
@@ -226,6 +227,7 @@ export async function prepareOutreach(ctx: AppContext, leadId: string, opts: Pre
     throw new PolicyError('lead_not_assigned', `线索阶段为${lead.stage}，需达到ASSIGNED后才能生成私信`, { lead_id: lead.id, stage: lead.stage });
 
   const account = requireAccount(ctx, assignment.account_id);
+  requireAccountDuty(ctx, account.id, 'sales');
   const pending = ctx.db
     .table('outreach')
     .findOne({ lead_id: lead.id, account_id: account.id, kind, status: [...PENDING_STATUSES] }, { orderBy: 'created_at DESC' });
@@ -343,26 +345,25 @@ export async function prepareOutreach(ctx: AppContext, leadId: string, opts: Pre
     return inserted;
   });
 
-  if (row.status === 'APPROVED') return sendOutreach(ctx, row.id);
   refreshNextAction(ctx, lead.id);
   return row;
 }
 
 /**
  * Human approval (optionally with an edited text). All guards are re-run on the final text; a blocking failure
- * blocks the outreach. When every guard passes and the provider can send, it is sent immediately; otherwise it
- * stays APPROVED for the owning account to send by hand.
+ * blocks the outreach. Approval never sends. A separate explicit send action is required.
  */
 export async function approveOutreach(ctx: AppContext, outreachId: string, actor: string, editedMessage?: string): Promise<Outreach> {
   const who = requireActor(actor);
   const o = requireOutreach(ctx, outreachId);
   const edited = typeof editedMessage === 'string' && editedMessage.trim() && editedMessage.trim() !== o.message ? editedMessage.trim() : null;
-  if (o.status === 'APPROVED' && !edited) return o;
+  if (o.status === 'APPROVED' && !edited && o.approved_by && o.approved_by !== AUTO_APPROVER && o.approved_at) return o;
   if (!(o.status === 'READY_FOR_REVIEW' || o.status === 'DRAFT' || o.status === 'APPROVED'))
     throw new PolicyError('outreach_not_reviewable', `状态为${o.status}的私信不能审核`, { outreach_id: o.id, status: o.status });
 
   const lead = requireLead(ctx, o.lead_id);
   const message = edited ?? o.message;
+  requireAccountDuty(ctx, o.account_id, 'sales');
   const capability = await sendCapability(ctx, o.account_id);
   const guards = runSendGuards(ctx, {
     lead,
@@ -399,7 +400,6 @@ export async function approveOutreach(ctx: AppContext, outreachId: string, actor
     if (!blocked) advanceLead(ctx, o.lead_id, 'OUTREACH_READY', '私信已审核通过', who);
     return ctx.db.table('outreach').require(o.id);
   });
-  if (!blocked && !guards.some((g) => !g.passed)) return sendOutreach(ctx, row.id);
   refreshNextAction(ctx, o.lead_id);
   return row;
 }
@@ -414,7 +414,11 @@ export async function sendOutreach(ctx: AppContext, outreachId: string): Promise
   if (o.status !== 'APPROVED')
     throw new PolicyError('outreach_not_approved', `状态为${o.status}的私信不能发送，需先审核通过`, { outreach_id: o.id, status: o.status });
 
+  if (!o.approved_by || o.approved_by === AUTO_APPROVER || !o.approved_at)
+    throw new PolicyError('outreach_not_approved', '这条私信尚未经人工审核，请先重新审核');
+
   const lead = requireLead(ctx, o.lead_id);
+  requireAccountDuty(ctx, o.account_id, 'sales');
   const capability = await sendCapability(ctx, o.account_id);
   const guards = runSendGuards(ctx, {
     lead,

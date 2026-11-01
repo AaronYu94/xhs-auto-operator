@@ -217,7 +217,7 @@ and turns `McpProviderConfig.dm_sender` on. Then, for an account whose instance 
 `cookies.json` exists, `send_messages` becomes AVAILABLE and `sendMessage` runs the helper: open the recipient's
 profile → open the conversation → type the reviewed text → send → **read the message back in the thread**. Only that
 read-back id makes an outreach `SENT`. The helper also reports the recipient's avatar as their conversation header
-shows it (`peer_avatar=`, accepted only from `*.xhscdn.com`); `sendOutreach` stores it on a lead that had none, which
+shows it (`peer_avatar=`, accepted only from `*.xhscdn.com / *.rednotecdn.com`); `sendOutreach` stores it on a lead that had none, which
 is the only way a lead first seen in a DM ever gets a face. A pre-send failure is UNAVAILABLE + retryable (nothing was sent); anything
 after typing is `REQUIRES_REVIEW` carrying `DM_SEND_UNKNOWN_MARK`, never retryable, and the console then hides
 「通过平台发送」 for that outreach — a human checks Xiaohongshu and either registers or cancels it. A DM-like tool on
@@ -838,7 +838,17 @@ export async function runOptimization(ctx, dealerId: string): Promise<Record<str
   (instance = `research` or the platform account id; the running instance reads it on its next call). Skill:
   `startLoginWindow(ctx, accountId|null, actor)` (audit `account.login_window_opened`) / `loginWindowStatus(ctx, …)`;
   API `POST /api/accounts/:id/login-window[/status]`, `POST /api/research-session/login-window[/status]`. Remote
-  instances: `scripts/xhs-mcp-fleet.sh login <instance>` on their own host.
+  instances: `scripts/xhs-mcp-fleet.sh login <instance>` on their own host. The job also carries
+  `qr: {stage: login|verify, image_data_url} | null` — the QR code the real window shows right now (the helper's `-qr`
+  copy; `verify` = Xiaohongshu's identity check after a login from a new device), so the console dialog can be scanned
+  where the window cannot be seen. `visibleLogin.windowHere` is false where nobody watches the window: with
+  `XHS_LOGIN_AGENT_DIR` the windows are opened by the login agent (`node src/cli.ts login-agent`,
+  `src/providers/xhs/login-agent.ts`), which runs as the instances' user and talks to the console only through that spool
+  directory (`<instance>.request` → `.running` → `.result`, `<instance>.qr.png`).
+- Instance pool (additive): `XHS_MCP_POOL` (`name=url,…`, e.g. a server's systemd slots) → `auth.instancePool.list()`.
+  `startAccountInstance` binds an account without an instance to a pool instance no account row (removed ones included)
+  has ever used (audit `account.instance_assigned`, PolicyError `xhs_instance_pool_exhausted` when none is left); an
+  account bound to a pool URL logs in under the pool name.
 - Removing an account (migration v6, additive): `removeAccount` always succeeds. It first releases every lead the
   account owns (`releaseAccountLeads`) and cancels that account's undelivered drafts. An account that never contacted a
   customer and published nothing is then deleted outright; one that did (sent DM, conversation, appointment, post,
@@ -863,7 +873,7 @@ export async function runOptimization(ctx, dealerId: string): Promise<Record<str
   liked_and_collected, own notes with cover / likes; counts the web leaves empty are null, never 0).
   `syncAccountAuth` stores it on `xhs_accounts.platform_profile` (JSON) + `platform_profile_at` only when the account's own
   session is confirmed (never on a wrong-account or bound-elsewhere login). The console renders images through
-  `GET /media/xhs-image?src=` (session required; `*.xhscdn.com` only, https, no redirects, image types, ≤ 2 MB) because
+  `GET /media/xhs-image?src=` (session required; `*.xhscdn.com / *.rednotecdn.com` only, https, no redirects, image types, ≤ 2 MB) because
   the console CSP allows same-origin images only; signed cover URLs expire and are refreshed by the next login check.
 - One call at a time per instance: the live provider queues `tools/call` per instance URL; concurrent `auth.status`
   probes of one instance share one probe; while a QR / window login is pending, a logged-out status skips
@@ -895,3 +905,109 @@ export async function runOptimization(ctx, dealerId: string): Promise<Record<str
   one operating the largest active account fleet.
 - **Live login checks are never reused**: capability probes and `auth.status` always ask the instance, so a session that
   just logged in or expired is seen immediately (syncing N accounts on one shared instance costs N browser checks).
+
+### Console-owned post image uploads (2026-10-28)
+
+`POST /api/posts/:id/upload-image` accepts one binary PNG/JPEG/WebP raster, at most 2 MiB, through the existing authenticated and CSRF-protected console router. The server assigns a random filename in `DATA_DIR/post-media` and attaches it through the existing `setPostImages` status guard and audit path. SVG and arbitrary files are refused. Upload does not approve or publish a post. Existing `/images` JSON contract remains unchanged and handles ordering/removal.
+
+`GET /api/posts/:id/image/:name` is authenticated and serves only server-managed raster files still attached to that exact post. It cannot read arbitrary supplied filesystem paths. Uploads are stored on the console host; a publisher running on a different host must use shared storage or existing URL-based image inputs. Video remains the existing publisher-host file-path workflow; no browser video upload is claimed.
+
+
+### 10.7 Scan-first account binding and explicit duties (migration v13)
+
+`account_onboarding` reserves a private login endpoint independently of `xhs_accounts`. POST
+`/api/dealers/:id/account-onboarding` accepts optional `source_account_id` for configuration fork; GET and DELETE
+`/api/account-onboarding/:id` inspect/cancel the actor-owned attempt. POST `.../:id/confirm` accepts
+`salesperson_name`, optional `account_type`, and explicit `duties`. It creates a managed account only after a fresh
+platform identity probe and transactional duplicate check. Confirmation is idempotent. Identity/profile/endpoint
+are never accepted from client input. Login attempts expire after 15 minutes. Cancelled reservations are released
+only after the helper ends and logout succeeds; interrupted cleanup is quarantined until 15 minutes beyond attempt
+expiry before retry. Reservation tombstones survive dealer deletion to prevent accidental session reuse.
+
+`auth.status(accountId, {freshIdentity:true})` bypasses nickname-based identity caching and waits for existing normal
+probes before starting a new identity read. Scan verification and confirmation both use it. The confirmation step
+cannot resurrect a cancelled attempt. Legacy manual-add APIs remain supported.
+
+The v13 account `duties` and `forked_from_account_id` columns remain for compatibility. V14 moves operational responsibilities and the user-facing Fork operation to Workers (§10.8). Scan confirmation now needs identity and owner only; old clients may still supply duties or a source account. No binding operation enables the scheduler or grants sending/publishing approval.
+
+The onboarding GET starts identity verification in the background and reports an additive `phase` immediately; subsequent polls return the verified identity or an actionable error. Observable helper progress distinguishes waiting for scan, phone confirmation, extra security checks, session saving, and unresolved page transitions. Absence of a QR never implies success. Confirmation still performs a fresh identity check, and completion is shown only after persisted binding succeeds. The client shows a compact progress bar with separate login and profile-reading stages, hides stale QR images, bounds requests, and reconciles uncertain POST results with GET rather than automatic resubmission.
+
+### 10.8 Workers and shared account resources (migration v14)
+
+Workers are dealer-scoped execution configurations, independent of platform accounts. `workers` stores name, instructions, explicit duties, active/paused status and fork ancestry; `worker_account_grants` records many-to-many access to managed accounts. `worker_tasks` stores explicit requests, account/target, request key, status, attempts, actual output/error and workflow run linkage. Existing account/business tables are preserved. Legacy explicit account duties become paused worker configurations; archived accounts do not become runnable resources.
+
+Worker Fork copies configuration and selected grants into a paused worker. Credentials, account identities, history and live jobs are never copied. Account onboarding remains scan → fresh platform identity → owner confirmation. The account page no longer assigns duties or offers account Fork.
+
+Management API: GET/POST `/api/dealers/:id/workers`, PATCH `/api/workers/:id`, POST `/api/workers/:id/fork`. Execution API: GET/POST `/api/workers/:id/tasks`, POST `/api/worker-tasks/:id/retry`. All use existing console authentication, CSRF and actor audit. Task request keys prevent duplicate submissions; reusing a key with different inputs is rejected.
+
+Global task tray: authenticated GET `/api/dealers/:id/task-progress` is a read-only presentation projection of that dealer's Workers. It includes active tasks plus terminal results from the previous 24 hours (up to 50 rows), sanitized worker/account names, recorded result summaries, timing, recovery state and dealer-scoped task/result links. It never schedules, retries, sends or publishes. Queue/running/result stages reflect persisted task status only; no synthetic percentage or invented provider sub-stage is exposed. The shared header component preserves the last snapshot during network failure, uses a bounded request timeout and pauses polling in hidden pages. Task links use `view=history#task-<id>`; the Worker history opens that exact record. Draft results link to the existing draft review page and never imply publication.
+
+V1 allows only manual `research`, `discovery`, `voice`, `draft` and `qualification` actions, mapped to existing skills. Duties select eligible actions; grants select eligible accounts. Draft/qualification targets must belong to the same dealer and selected account where applicable. Jobs run serially and persist workflow evidence. Failed or restart-interrupted jobs require explicit retry; creating, activating or forking a worker starts no task.
+
+The scoped provider allows selected-account reads and denies platform writes, including messages, publication, comments, likes and session mutation. Runtime authorization is rechecked around provider calls and before local mutations. Removing grants, pausing a worker or deactivating an account blocks subsequent operations, without pretending to undo already completed work. Ordinary non-worker business interfaces retain their existing review/capability protections. A configured responsibility does not imply platform availability or permission to send.
+
+Instructions supplement supported model prompts; deterministic skills retain typed contracts. Workers V1 does not expose arbitrary skill/tool calls, recursive subagents or autonomous scheduling. Results must disclose actual data/provider availability rather than infer successful live execution from a completed task alone. See `docs/WORKERS.md` for operation.
+
+
+### Dual-site read-only account testing
+
+`XHS_MCP_REDNOTE_POOL` adds explicitly designated Rednote instances alongside the unchanged `XHS_MCP_POOL`. Onboarding accepts `site: mainland|rednote` (default mainland), reserves only a matching site's endpoint, and refuses a different-site active attempt. The Rednote instance uses its own cookie directory, sidecar and isolated reader binary; no cookie domains are translated and no existing mainland process is replaced. Verified profiles persist `site` metadata and own-note URLs use that site. Fresh identity checks, owner confirmation, duplicate identity detection and cancellation quarantine remain mandatory. The Rednote test reader advertises only login status, own profile/notes, and logout for session cleanup; searches, messages, notifications and publication are unavailable. Legacy account preparation only allocates mainland slots.
+
+### Replacing unfinished login attempts
+
+A new onboarding POST supersedes unfinished attempts for the same actor/store, including another site. Starts and explicit cancellation are serialized per actor/store. Old attempts are invalidated before replacement, and late identity/confirmation results cannot resurrect them. Cleanup is shared per runtime and an in-progress cleanup claim is never overwritten. A reserved endpoint is released only after acknowledged helper termination and successful logout. The login agent consumes cancellation requests, aborts the helper process group, removes stale QR artifacts and acknowledges only after exit. Unknown detached helpers after an unmanaged agent restart remain quarantined. The production unit explicitly uses `KillMode=control-group` and declares `XHS_LOGIN_AGENT_MANAGED_GROUP=1` so startup can trust service-manager termination of the previous invocation. Standalone operators must stop orphan helpers before manually resolving orphan markers. UI replaces the previous dialog, labels the site, displays preparation progress and offers “更换二维码”. Completed accounts and other operators' attempts are not superseded.
+
+### Onboarding recovery
+The console supplies a random `bind_<UUID>` request ID for provisional creation. Retrying a lost creation response reuses that ID; the server validates actor/store and request parameters before replaying the existing attempt. A replaced/cancelled attempt cannot be revived by retry. Client polling discards responses for older attempts. Transient failures use bounded backoff; repeated identity verification failures keep their recovery budget across no-progress responses. Opted-in dual-site instances retain the same browser and onboarding attempt across trusted HTTPS Xiaohongshu/Rednote redirects. The helper verifies the actual site on a fresh page before committing its site marker; cookies are never translated between sites. The agent publishes only the verified site marker to the provider, which restores restrictions after restart. Rednote calls remain limited to own-profile/status reads and session cleanup. Existing single-site instances are not automatically opted in. Confirmation response uncertainty triggers GET reconciliation only, never automatic confirmation resubmission. Phone authorization and explicit account ownership confirmation remain user actions.
+
+### 10.11 Identity-first binding and background notes (migration v15)
+
+Optional `XhsAuthApi.identity(accountId)` reads basic authenticated identity without feeds; `profile(accountId)` reads full own-profile/notes. The MCP adapter exposes `get_my_identity` and shares concurrent reads per endpoint/kind. Binding and confirmation each perform a fresh lightweight check, with legacy-provider fallback. Root authenticated `userId` supports zero-note accounts; missing/mismatched IDs cannot overwrite a bound profile.
+
+The binding transaction queues `account_profile_sync` with the bound identity and endpoint snapshot. The server processes one readonly profile read at a time, rechecks that snapshot before and after the call, and never changes binding success on note failures. Jobs retry at most three times with delay and recover interrupted reads on restart. `GET /api/accounts/:id/profile-sync` exposes queued/running/succeeded/failed states and proxied note previews through existing authentication. Both the completion dialog and account page show independent note progress; no scheduler, messaging, or publishing is enabled.
+
+### Live workspace aggregate (2026-10-31)
+
+Authenticated `GET /api/workspace?dealer=…` returns a read-only dealer-scoped aggregate for the React workspace. It explicitly selects display fields, proxies account avatars and excludes connection credentials. Unknown dealers return 404; an omitted dealer follows the console default. Content is bounded to 200 records with pending review first, goals to 50 and runs to 20. Counts cover the full dealer. Loading the endpoint starts no workflow. Existing mutation/CSRF/capability APIs remain unchanged; operational UI links retain dealer context. `/operations` retains the previous goal console. `frontend/dist` contains only build assets and is served under `/assets/workspace/`.
+
+`operations` is the workspace's read-only operational projection. Today counts use `ctx.clock` and the dealer timezone (created leads/content and actual published timestamps, never inferred qualified leads). Activity is the latest 12 of 20 dealer runs with existing step/Worker output summaries and measured finished duration. Attention includes the latest observed failure/blockage per workflow+goal or Worker+action in those 20 runs and active accounts requiring authentication; it is a review aid, not an unresolved-incident ledger. Subsequent success for the same responsibility suppresses its earlier failure. Running and pending jobs remain distinct. Schedule descriptions use the existing evaluator; disabled scheduling never advertises a next execution timestamp. Reading this projection neither schedules nor executes work.
+
+Queue item display context includes the owning account nickname (scoped to the selected dealer) and stored customer handoff/appointment context. Appointment titles identify the customer rather than only the requested vehicle. Single-item workspace actions deep-link directly to the item; multi-item categories retain counted queue navigation. Activity business links are explicitly general work surfaces unless a precise association exists; an aggregate count never implies a run-specific set of customers.
+
+### Business-page review and recovery presentation
+
+The CRM lead detail delegates pending reply editing/sending to the conversation workbench so the same failed/unknown-send protections apply at both entry points. Missing conversation links show a recovery destination scoped to the selected dealer. Do-not-contact reply drafts remain stored but are excluded from the actionable reply-approval queue; human handoff records remain visible for review.
+
+Content approval remains the existing `IN_REVIEW → SCHEDULED` transition after revalidation. The console states this consequence and shows configured media, schedule freshness, current scheduler availability, and the latest recorded publishing failure; these are presentation facts, not a promise of successful publication. Failed posts retain the existing manual publication reconciliation route.
+
+`/operations` is the operating-goal register and creation entry. It shows all stored goals and separates goal status from the latest run. Prior analytics remain in an auxiliary disclosure; the shared workspace queue owns current intervention counts. Account authorization and account enabled status do not imply a fresh authenticated session or available platform capabilities.
+
+## Mandatory human review for private messages (supersedes legacy AUTO behavior)
+Generating outreach or processing an inbound message only creates an unsent draft, even when stored policy is AUTO.
+DISABLED remains blocking. Outreach approval records the human reviewer and does not send; sending requires a
+separate explicit action. Legacy policy:AUTO approvals cannot send until reviewed again by a human. Conversation
+reply submission requires review and explicit confirmation in the console. No generation, polling, or scheduled
+workflow may send a private message as a side effect. Existing content publication policies are unchanged.
+
+### System maintenance and human attention (2026-11)
+
+`operator/system-maintenance.ts` owns a serialized background loop independent of business scheduling. It never sends or publishes. Migration 16 stores maintenance attempts, backoff and results. Active, non-removed account sessions are checked automatically; concurrent manual/background checks share one request. Network/identity uncertainty is not a logout. Login entry points prepare a missing isolated environment before presenting the QR code. Explicit phone authorization remains human.
+
+Interrupted read/research/qualification tasks can recover within three total attempts, subject to current Worker grants, account scope and pause state. A completed workflow is reconciled without rerunning. A started draft is retained, never automatically overwritten. Outbound sends and publishes are excluded from recovery.
+
+Unknown publication outcomes are read back from the verified owning profile, then matched using exact title/body, author and publication time. Only unambiguous evidence marks publication successful. Three successful but inconclusive reads request human confirmation; transport failures back off automatically. Requeue is blocked during verification. Missing data, reviews and final send/publish decisions remain human; stale checks and historical technical failures do not belong in the action queue. No global scheduler or approval policy is enabled by this maintenance loop.
+
+### Draft image composition
+The optional `AppContext.contentImages` renderer produces private PNG text cards under `DATA_DIR/post-media`. Runtime wires an isolated headless browser renderer; its documents have no scripts or external resources. Post generation attaches rendered cards plus same-group, matching-model vehicle photos and records provenance in `post.images_generated`. This is typesetting of existing verified copy, not a claim that a generative image model is configured. `POST /api/posts/:id/generate-images` backfills DRAFTED / CHANGES_REQUIRED / IN_REVIEW copy, preserves user media, deduplicates in-flight work, rejects concurrent edits, and clears review by returning to DRAFTED. Existing authenticated post-image serving and publication approval gates apply.
+
+
+### Reference-based draft media (migration 17)
+`AppContext.sceneImages?: SceneImages` provides `generate(prompt, references): Promise<{path, model}>`; `ContentImages.attach` copies reviewed reference files to private post media. Reference assets are dealer-group scoped, with brand/model/year/angle/source provenance. `composeVisuals` chooses official images or reference-guided AI scenes, and `post_visual_jobs` records running/ready/succeeded/failed phases and manifests. `GET /api/posts/:id/visual-status` follows existing post authorization. No generation path sends, approves or publishes. Gateway configuration is opt-in through `IMAGE_PROVIDER=vercel`, `IMAGE_MODEL` and the existing private gateway credential.
+
+The vehicle reference library adds authenticated `POST /api/vehicle-references?dealer&brand&model&year&angle`, `POST /api/vehicle-references/:id/replace?dealer&version`, and `GET /api/vehicle-references/:id/image?dealer`. Upload bodies are bounded PNG/JPEG bytes; replacement checks a path-derived version before and after I/O. Prior source files and already-copied draft media are retained. No inventory or publication state is changed.
+
+### Content creation workspace (migration 18)
+`operator/content-creation.ts` owns manual, persistent creation jobs independently of autonomous Workers. `/content/create` and authenticated `/api/creations` create 1–3 reference-guided portrait images with optional copy. Dealer-scoped idempotency keys deduplicate requests; references are snapshotted, generated image versions are immutable, and one active job per creation is enforced in SQLite. The queue processes jobs after the response and persists each image before the next. Restart interrupts uncertain in-flight requests without recharging automatically, while queued work resumes. Explicit retries preserve completed images and versions. Images-only results persist without a platform account; saving a post requires an active account in the same dealer, complete images and copy. Saved posts always return to DRAFTED with REVIEW_REQUIRED; content review cannot auto-schedule studio posts even on an AUTO account. No creation route sends or publishes. Copy uses the configured LLM or the existing AI Gateway through the compatible adapter (`STUDIO_TEXT_MODEL`, default `openai/gpt-4.1-mini`).
+
+### Expanded reference catalog (migration 19)
+Reference assets carry optional `caption` and `color` metadata. Imports validate every image and source before a single transactional append, deduplicate by group/source URL, and never update existing assets or inventory. The library groups by model, shows one cover, and loads the year/angle gallery on disclosure. Filters update covers without expanding every model. Creation deep links carry model/year; automatic references distinguish model suffixes (e.g. `+`) and prefer distinct angles and an explicitly requested color. Secondary references explain geometry; the first reference controls paint/trim.

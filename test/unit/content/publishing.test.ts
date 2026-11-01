@@ -129,6 +129,8 @@ describe('publishing', () => {
     assert.ok(readyReason(s, post.id)[0].startsWith(UNKNOWN_OUTCOME_REASON));
     await publishDuePosts(s.ctx, s.dealerId);
     assert.equal(calls, 1, 'not retried');
+    assert.throws(() => requeuePost(s.ctx, post.id, 'operator:li'), /正在核实/);
+    s.ctx.db.run("INSERT INTO system_maintenance(key,state,attempts,next_at,detail,updated_at) VALUES(?,'human',3,?,'需要人工确认',?)", 'publish:' + post.id, s.ctx.clock.iso(), s.ctx.clock.iso());
     const requeued = requeuePost(s.ctx, post.id, 'operator:li');
     assert.equal(requeued.status, 'SCHEDULED');
     assert.throws(() => requeuePost(s.ctx, post.id, 'operator:li'), PolicyError);

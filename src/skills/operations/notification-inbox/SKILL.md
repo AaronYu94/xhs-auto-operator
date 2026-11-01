@@ -68,3 +68,6 @@ the warmest signal there is, and before this it was visible only if the discover
 - `test/unit/providers/xhs-notifications.test.ts` — parsing real `list_notifications` / `get_unread_count` payloads,
   kind classification, epoch seconds vs milliseconds, and the provider's capability state.
 - `test/unit/server/notifications-page.test.ts` — the 对话 page tabs and rows.
+
+## Worker responsibilities and account resources
+See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks require explicitly assigned responsibilities and an authorized account from the same dealer. Accounts remain shared identity/session resources; their legacy duty fields are compatibility metadata. Ordinary business entry points retain their existing identity, capability and review guards. Workers V1 cannot send messages, reply, like or publish, regardless of assigned responsibility.

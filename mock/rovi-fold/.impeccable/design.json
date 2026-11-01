@@ -1,0 +1,112 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-01T06:00:24.805813+00:00",
+  "title": "Design System: Rovi · Fold",
+  "extensions": {
+    "source": "../rovi-fold.html",
+    "scope": "Standalone pinned-reference mock only; preserves shared and production systems.",
+    "shadows": [
+      {
+        "name": "paper-fold",
+        "value": "SVG feDropShadow dx=0 dy=6 stdDeviation=5 flood-color=#8570ce flood-opacity=.14",
+        "purpose": "Character paper depth."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease",
+        "value": "cubic-bezier(.16,1,.3,1)",
+        "purpose": "Pose transitions."
+      },
+      {
+        "name": "idle",
+        "value": "3.8s ease-in-out infinite",
+        "purpose": "Floating."
+      },
+      {
+        "name": "working",
+        "value": ".46s ease-in-out infinite",
+        "purpose": "Execution feedback."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "animation:none!important; transition-duration:.01ms!important",
+        "purpose": "Stable expressive poses under reduced-motion preference."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "compact-desktop",
+        "value": "1380px"
+      },
+      {
+        "name": "demo-below-board",
+        "value": "1100px"
+      },
+      {
+        "name": "single-column-panels",
+        "value": "800px"
+      },
+      {
+        "name": "phone",
+        "value": "600px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary action",
+      "kind": "button",
+      "description": "Extracted from the standalone Rovi prototype.",
+      "html": "<button class=\"ds-primary\">开始处理</button>",
+      "css": ".ds-primary{border:0;border-radius:10px;padding:10px 17px;color:#fff;background:linear-gradient(115deg,#7654fa,#6250e9);font:13px sans-serif;cursor:pointer}.ds-primary:hover{filter:brightness(1.07)}.ds-primary:focus-visible{outline:2px solid #6366f1;outline-offset:4px}"
+    },
+    {
+      "name": "Chat input",
+      "kind": "input",
+      "description": "Extracted from the standalone Rovi prototype.",
+      "html": "<input class=\"ds-input\" placeholder=\"向 Rovi 提问…\" aria-label=\"向 Rovi 提问\">",
+      "css": ".ds-input{height:42px;border:1px solid #e0e1f1;border-radius:11px;padding:0 13px;background:#fff;color:#0f1029;font:13px sans-serif;caret-color:#6366f1}.ds-input::placeholder{color:#686f89}.ds-input:focus-visible{outline:2px solid #6366f1;outline-offset:4px}"
+    },
+    {
+      "name": "Navigation selection",
+      "kind": "nav",
+      "description": "Extracted from the standalone Rovi prototype.",
+      "html": "<button class=\"ds-nav\" aria-current=\"page\">首页</button>",
+      "css": ".ds-nav{border:0;border-radius:11px;background:#f1eeff;color:#6548ff;padding:11px 10px;font:13px sans-serif;cursor:pointer}.ds-nav:hover{background:#f4f2ff}.ds-nav:focus-visible{outline:2px solid #6366f1;outline-offset:4px}"
+    },
+    {
+      "name": "Specification panel",
+      "kind": "card",
+      "description": "Extracted from the standalone Rovi prototype.",
+      "html": "<section class=\"ds-panel\"><h2>表情系统</h2><p>面部</p></section>",
+      "css": ".ds-panel{border:1px solid #ececfc;border-radius:15px;background:#ffffffa8;color:#0f1029;padding:13px 25px;font:14px sans-serif}.ds-panel h2{font-size:17px;font-weight:650;margin:0}.ds-panel p{font-size:12px;color:#646b89}"
+    },
+    {
+      "name": "State selection",
+      "kind": "button",
+      "description": "Extracted from the standalone Rovi prototype.",
+      "html": "<button class=\"ds-state\" aria-pressed=\"true\">默认</button>",
+      "css": ".ds-state{border:1px solid #e6e0ff;border-radius:12px;background:#f6f4ff;color:#0f1029;padding:12px;font:14px sans-serif;cursor:pointer}.ds-state:hover{background:#f1efff}.ds-state:focus-visible{outline:2px solid #6366f1;outline-offset:4px}"
+    }
+  ],
+  "narrative": {
+    "northStar": "Fold",
+    "overview": "This record applies only to `mock/rovi-fold.html`, a standalone reconstruction of the user-supplied reference. It preserves the reference’s white and lavender specification board, crisp origami companion and embedded fictional Steer workflow. Existing console and shared mock design systems remain separate authorities.",
+    "keyCharacteristics": [
+      "Soft lavender paper with precise folded edges.",
+      "Expressive dark face and luminous white eyes.",
+      "Selectable motion states with explicit playback controls."
+    ],
+    "rules": [],
+    "dos": [
+      "Do use the supplied image as visual authority for this artifact.",
+      "Do retain the fictional-data label and local-only interactions.",
+      "Do preserve manual playback and reduced-motion behavior."
+    ],
+    "donts": [
+      "Don't infer exact original motion timing from a still image.",
+      "Don't apply this specification board’s palette or fictional data to production without a separate integration request."
+    ]
+  }
+}

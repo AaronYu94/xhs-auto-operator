@@ -7,15 +7,26 @@
  * for the scan and writes the instance's cookies file. The running instance loads that file on its next browser launch,
  * so it does not need a restart.
  *
- * Helper protocol: `<helper> -timeout <seconds>` with COOKIES_PATH in the environment; its output contains exactly one
- * of LOGIN_OK / LOGIN_TIMEOUT / LOGIN_FAILED.
+ * Helper protocol: `<helper> -timeout <seconds> [-qr <png>]` with COOKIES_PATH in the environment; its output contains
+ * exactly one of LOGIN_OK / LOGIN_TIMEOUT / LOGIN_FAILED. With -qr it also copies the QR code its window shows to <png>
+ * and the step it belongs to ('login' / 'verify') to <png>.stage, and removes both when it exits: the console shows that
+ * image, so the window can be scanned where nobody can see it (a server under a virtual display, see login-agent.ts).
  */
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { LOGIN_QR_STAGES, type LoginQrStage, type XhsVisibleLoginJob } from './types.ts';
 
 export interface VisibleLoginRequest {
+  signal?: AbortSignal;
   helperPath: string;
   cookiesPath: string;
   timeoutMs: number;
+  /** where the helper copies the window's QR code (absent = it does not) */
+  qrPath?: string;
+  /** extra environment for the helper (the login agent sets the instance's HOME / TMPDIR) */
+  env?: Record<string, string>;
+  /** run the helper through this wrapper, e.g. ['xvfb-run', '-a'] for a virtual display */
+  wrapper?: string[];
 }
 
 export interface VisibleLoginOutcome {
@@ -30,7 +41,32 @@ export const DEFAULT_VISIBLE_LOGIN_TIMEOUT_MS = 5 * 60_000;
 export const INSTANCE_NAME_RE = /^[A-Za-z0-9._-]+$/;
 
 const MARKER_RE = /LOGIN_(OK|TIMEOUT|FAILED)/;
+
+/** The QR code a running helper copied out of its window, or null when there is none (yet). Never throws. */
+export function readLoginQr(qrPath: string): { stage: LoginQrStage; image_data_url: string } | null {
+  try {
+    const stage = readFileSync(`${qrPath}.stage`, 'utf8').trim();
+    const png = readFileSync(qrPath);
+    if (!(LOGIN_QR_STAGES as readonly string[]).includes(stage) || png.length === 0 || png.length > 256 * 1024) return null;
+    // Only a PNG is ever shown (the helper decodes the page's data: URL); anything else is not ours.
+    if (png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') return null;
+    return { stage: stage as LoginQrStage, image_data_url: `data:image/png;base64,${png.toString('base64')}` };
+  } catch {
+    return null;
+  }
+}
 const MAX_OUTPUT_CHARS = 64 * 1024;
+export function readLoginSite(path: string): 'mainland' | 'rednote' | null {
+  try { const site=readFileSync(path,'utf8').trim();return site==='mainland'||site==='rednote'?site:null; } catch { return null; }
+}
+
+export function readLoginProgress(qrPath: string): XhsVisibleLoginJob['progress'] {
+  try {
+    const stage = readFileSync(qrPath + '.progress', 'utf8').trim();
+    return ['waiting_scan','waiting_confirmation','security_check','saving_session','checking_session','unsupported_site','continuing_session'].includes(stage)
+      ? stage as XhsVisibleLoginJob['progress'] : null;
+  } catch { return null; }
+}
 
 /** Pull the helper's verdict line out of its (logrus) output. */
 export function parseHelperOutput(output: string, exitCode: number | null): VisibleLoginOutcome {
@@ -45,7 +81,7 @@ export function parseHelperOutput(output: string, exitCode: number | null): Visi
 /** Run the helper as a child process; never throws. */
 export const runVisibleLoginHelper: VisibleLoginRunner = (req) =>
   new Promise((resolve) => {
-    const env: NodeJS.ProcessEnv = { ...process.env, COOKIES_PATH: req.cookiesPath };
+    const env: NodeJS.ProcessEnv = { ...process.env, ...req.env, COOKIES_PATH: req.cookiesPath };
     // Same rule as the fleet script: no proxies, no pinned fingerprint seeds (the seed lives in the cookies file).
     delete env.XHS_PROXY;
     delete env.XHS_FP_SEED;
@@ -60,11 +96,18 @@ export const runVisibleLoginHelper: VisibleLoginRunner = (req) =>
       clearTimeout(killTimer);
       resolve(outcome);
     };
-    const child = spawn(req.helperPath, ['-timeout', String(Math.ceil(req.timeoutMs / 1000))], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const args = ['-timeout', String(Math.ceil(req.timeoutMs / 1000)), ...(req.qrPath ? ['-qr', req.qrPath] : [])];
+    const [command, ...prefix] = [...(req.wrapper ?? []), req.helperPath];
+    const child = spawn(command!, [...prefix, ...args], { env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+    let forceTimer: ReturnType<typeof setTimeout> | undefined;
+    const kill = (signal: NodeJS.Signals) => { try { if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, signal); else child.kill(signal); } catch { /* already stopped */ } };
+    const cancel = () => { kill('SIGTERM'); forceTimer ??= setTimeout(() => kill('SIGKILL'), 3000); };
+    req.signal?.addEventListener('abort', cancel, { once: true });
+    if (req.signal?.aborted) cancel();
     // The helper enforces its own deadline; this is only a backstop for a hung process.
-    const killTimer = setTimeout(() => child.kill('SIGTERM'), req.timeoutMs + 60_000);
+    const killTimer = setTimeout(cancel, req.timeoutMs + 60_000);
     child.stdout.on('data', collect);
     child.stderr.on('data', collect);
     child.on('error', (err) => done({ ok: false, detail: `could not start the login helper ${req.helperPath}: ${err.message}` }));
-    child.on('close', (code) => done(parseHelperOutput(output, code)));
+    child.on('close', (code) => { clearTimeout(forceTimer); req.signal?.removeEventListener('abort', cancel); done(req.signal?.aborted ? { ok: false, detail: 'login cancelled' } : parseHelperOutput(output, code)); });
   });

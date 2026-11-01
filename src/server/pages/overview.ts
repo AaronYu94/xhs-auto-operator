@@ -1,3 +1,4 @@
+import { isRecentCheck } from './connection-state.ts';
 /** 今日: Steer hero (real counts, command bar), needs-you bento, pipeline, account fleet, goals, briefing, activity rail. */
 import type { AppContext } from '../../app/context.ts';
 import type { AgentDecision, Dealer, LeadStage, OperatorGoal, WorkflowRun } from '../../core/types.ts';
@@ -10,28 +11,7 @@ import { enteredStageSql } from '../../skills/operations/analytics/filters.ts';
 import { getLatestReport } from '../../skills/operations/reporting/index.ts';
 import type { Reply, RequestContext } from '../http.ts';
 import { xhsImageSrc } from '../api/media.ts';
-import {
-  ACCOUNT_TYPE,
-  ICON,
-  ago,
-  cny,
-  emptyState,
-  esc,
-  fmtTime,
-  href,
-  iconSvg,
-  markSvg,
-  pad2,
-  pct,
-  pill,
-  sectionHead,
-  stat,
-  table,
-  unfinishedButton,
-  unfinishedTag,
-  previewText,
-  workflowStatusPill,
-} from '../render.ts';
+import { ACCOUNT_TYPE, ICON, ago, cny, emptyState, esc, fmtTime, href, iconSvg, markSvg, pad2, pct, pill, sectionHead, stat, table, unfinishedButton, unfinishedTag, previewText, workflowStatusPill, rovi } from '../render.ts';
 import { hint } from '../hint.ts';
 import { scrubInternals } from '../humanize.ts';
 
@@ -98,16 +78,16 @@ const UNFILTERED_EXCEPTION_LINKS = new Set([
 ]);
 
 function goalRows(ctx: AppContext, dealer: Dealer): string[][] {
-  const goals: OperatorGoal[] = ctx.db.table('operator_goals').findMany({ dealer_id: dealer.id }, { orderBy: 'created_at DESC', limit: 5 });
+  const goals: OperatorGoal[] = ctx.db.table('operator_goals').findMany({ dealer_id: dealer.id }, { orderBy: 'created_at DESC' });
   const nowMs = ctx.clock.now().getTime();
   return goals.map((g) => {
     const run: WorkflowRun | undefined = ctx.db.table('workflow_runs').findOne({ goal_id: g.id }, { orderBy: 'started_at DESC' });
     const models = g.spec.models.length ? g.spec.models.join('、') : '全部在售车型';
     return [
       `<div class="primary" style="font-size:15px">${esc(g.text)}</div><div class="secondary">${esc(models)}${g.spec.location ? ` · ${esc(g.spec.location)}` : ''}${g.spec.timeframe ? ` · ${esc(g.spec.timeframe.label)}` : ''}</div>`,
-      pill(g.status === 'active' ? '进行中' : g.status === 'completed' ? '已完成' : g.status === 'paused' ? '已暂停' : '失败', g.status === 'active' ? 'violet' : g.status === 'completed' ? 'green' : g.status === 'failed' ? 'red' : 'neutral'),
-      run ? `${workflowStatusPill(run.status)} <a class="link small" href="${esc(href(`/system/runs/${run.id}`, { dealer: dealer.id }))}">任务详情</a>` : '<span class="muted small">未启动</span>',
-      `<span class="small muted">${esc(ago(g.created_at, nowMs))}</span>`,
+      pill(g.status === 'active' ? '已启用' : g.status === 'completed' ? '已完成' : g.status === 'paused' ? '已暂停' : '失败', g.status === 'active' ? 'violet' : g.status === 'completed' ? 'green' : g.status === 'failed' ? 'red' : 'neutral'),
+      run ? `<span class="goal-field-label">最近执行：</span><time class="small muted">${esc(fmtTime(run.started_at, dealerTz(dealer)))}</time> ${workflowStatusPill(run.status)} <a class="link small" href="${esc(href(`/system/runs/${run.id}`, { dealer: dealer.id }))}">任务详情</a>` : '<span class="goal-field-label">最近执行：</span><span class="muted small">未启动</span>',
+      `<span class="goal-field-label">创建：</span><span class="small muted">${esc(ago(g.created_at, nowMs))}</span>`,
       unfinishedButton('goal_pause', '暂停 / 恢复'),
     ];
   });
@@ -117,7 +97,7 @@ export function overviewPage(env: PageEnv, rc: RequestContext): Reply {
   const { ctx } = env.runtime;
   const { dealer, dealers } = resolveDealer(ctx, rc);
   if (!dealer) {
-    return renderPage(env, rc, { title: '今日', active: 'overview', dealer: null, dealers, h1: '今日', subtitle: '尚未配置门店', body: noDealerBody() });
+    return renderPage(env, rc, { title: '经营目标', active: 'overview', dealer: null, dealers, h1: '经营目标', subtitle: '尚未配置门店', body: noDealerBody() });
   }
   const d = getDashboard(ctx, { dealer_id: dealer.id });
   const funnel = getFunnel(ctx, { dealer_id: dealer.id });
@@ -191,12 +171,12 @@ export function overviewPage(env: PageEnv, rc: RequestContext): Reply {
   const read = d.discovery.posts_scanned + d.discovery.comments_scanned;
   const lede =
     read > 0
-      ? `今天读了 <span class="st-num">${esc(read)}</span> 条公开笔记和评论，看过 <span class="st-num">${esc(d.discovery.users_evaluated)}</span> 位用户，找到 <span class="st-num">${esc(buyersToday)}</span> 位像要买车的人${sellersNote}。${exceptionsTotal > 0 ? `其中有 <span class="st-num">${esc(exceptionsTotal)}</span> 件事需要你处理。` : ''}${hint(['「像要买车的人」是指本人在公开内容里问价格、问现车、问提车，并且在你们做生意的地方。', sellersHelp].filter(Boolean))}`
+      ? `今天读了 <span class="st-num">${esc(read)}</span> 条公开笔记和评论，看过 <span class="st-num">${esc(d.discovery.users_evaluated)}</span> 位用户，找到 <span class="st-num">${esc(buyersToday)}</span> 位购车意向用户${sellersNote}。${exceptionsTotal > 0 ? `其中有 <span class="st-num">${esc(exceptionsTotal)}</span> 件事需要你处理。` : ''}${hint(['「购车意向用户」是指本人在公开内容里问价格、问现车、问提车，并且在你们做生意的地方。', sellersHelp].filter(Boolean))}`
       : `今天还没有读取公开内容。${exceptionsTotal > 0 ? `有 <span class="st-num">${esc(exceptionsTotal)}</span> 件事需要你处理。` : ''}${hint('给它派一个活，它就会开始在公开笔记和评论里找买车的人。')}`;
   // Today's discovery, as a ruled strip of real counts: what it read, who it looked at, who looks like a buyer.
   const stage = (n: number, label: string, final = false) =>
     `<div class="funnel-step${final ? ' is-final' : ''}"><span class="num">${esc(n)}</span><span class="tiny muted">${esc(label)}</span></div>`;
-  const stages = `<div class="funnel">${stage(read, '读了公开内容')}${stage(d.discovery.users_evaluated, '看过的人')}${stage(buyersToday, '像要买车的人')}${stage(highIntentToday, '高意向')}${stage(d.outreach.outreach_ready, '私信草稿等你发', true)}</div>`;
+  const stages = `<div class="funnel">${stage(read, '已读取公开内容')}${stage(d.discovery.users_evaluated, '已评估用户')}${stage(buyersToday, '购车意向用户')}${stage(highIntentToday, '高意向')}${stage(d.outreach.outreach_ready, '待发送私信', true)}</div>`;
   // Every chip is a goal this store can actually hand over — all of them about finding buyers, never a report request.
   const suggestions = [
     exampleTarget ? `这个月在${dealer.city}获取${exampleTarget}线索` : `这个月在${dealer.city}获取线索`,
@@ -204,16 +184,16 @@ export function overviewPage(env: PageEnv, rc: RequestContext): Reply {
     `本周在${dealer.city}找 20 位高意向买家`,
   ].filter((x): x is string => Boolean(x));
   const command = setup.ready
-    ? `<div class="st-command"><form data-api="/api/goals" data-success="目标已交给 Steer，可在经营目标里查看进度">
+    ? `<div class="st-command rv-command">${rovi('idle', { cls: 'rv-command-pet', still: false })}<form data-api="/api/goals" data-success="目标已交给 Rovi，可在经营目标里查看进度">
   <input type="hidden" name="dealer_id" value="${esc(dealer.id)}">
-  <label class="st-label" for="st-command-input">给它派活</label>
-  <div class="st-command-box">${markSvg()}<input class="st-command-input" id="st-command-input" name="text" required minlength="2" maxlength="500" autocomplete="off" placeholder="${esc(`例如：${suggestions[0]}`)}"><button class="btn btn-primary btn-lg" type="submit"><span class="st-command-btn-label">交给 Steer</span>${iconSvg('enter')}</button></div>
+  <label class="rv-bubble" for="st-command-input"><b>想让我做什么？</b>说一个经营目标，我会拆成任务去做，需要你点头的会放进「待我处理」。</label>
+  <div class="st-command-box"><input class="st-command-input" id="st-command-input" name="text" required minlength="2" maxlength="500" autocomplete="off" placeholder="${esc(`例如：${suggestions[0]}`)}"><button class="btn btn-primary btn-lg" type="submit"><span class="st-command-btn-label">交给 Rovi</span>${iconSvg('enter')}</button></div>
   <div class="st-suggest">${suggestions.map((x) => `<button class="st-chip" type="button" data-action="suggest" data-target="#st-command-input">${esc(x)}</button>`).join('')}</div>
 </form></div>`
-    : `<div class="st-command"><p class="st-label">给它派活</p><p class="small muted" style="margin:6px 0 10px">完成设置后才能派活：${esc(setup.blocker ?? '')}</p><a class="btn btn-primary btn-sm" href="${esc(href('/accounts', { dealer: dealer.id }))}#add-account">去添加账号 / 扫码登录</a></div>`;
+    : `<div class="st-command rv-command">${rovi('sleeping', { cls: 'rv-command-pet' })}<div><p class="rv-bubble"><b>我还不能开始工作</b>完成设置后就能交给我：${esc(setup.blocker ?? '')}</p><a class="btn btn-primary btn-sm" href="${esc(href('/accounts', { dealer: dealer.id }))}#add-account">去添加账号 / 扫码登录</a></div></div>`;
   // The first thing on the page is the work, not a greeting: what waits for a person, then what happened today.
   const queue = `<section class="st-section" id="exceptions" aria-labelledby="needs-title">
-  <div class="section-head"><h2 class="section-title" id="needs-title">${exceptionsTotal > 0 ? `今天要你处理 <span class="st-num">${esc(exceptionsTotal)}</span> 件事` : '今天没有要你处理的事'}</h2><span class="muted small">其余的 Steer 会继续做</span></div>
+  <div class="section-head"><h2 class="section-title" id="needs-title">${exceptionsTotal > 0 ? `今天要你处理 <span class="st-num">${esc(exceptionsTotal)}</span> 件事` : '今天没有要你处理的事'}</h2><span class="muted small">${env.runtime.config.scheduler?.enabled ? '本机自动调度已开启，执行取决于账号和连接状态' : '本机自动调度未开启，任务不会在这里自动执行'}</span></div>
   ${exceptionList ? `<div class="todo-list">${exceptionList}</div>` : emptyState('该你点头的事都处理完了。新的会出现在这里，也会在左边「今日」上标红点。')}
 </section>`;
   const progress = `<section class="st-section">
@@ -227,7 +207,7 @@ export function overviewPage(env: PageEnv, rc: RequestContext): Reply {
   // column; the three one-number facts sit beside them as a ruled stack, on the page rather than in boxes of their own.
   const leads = buyerLeads(5);
   const leadTile = `<div class="now-main">
-  <div class="now-head"><h3 class="now-title">今天找到的人</h3><span class="now-n st-num">${esc(buyersToday)}</span><span class="now-note">其中 <b class="st-num">${esc(highIntentToday)}</b> 位高意向${sellersNote}${hint(['下面是还在跟进的人，按购车意向从高到低排。', sellersHelp].filter(Boolean))}</span><a class="st-link" href="${esc(href('/leads', { dealer: dealer.id }))}">全部线索</a></div>
+  <div class="now-head"><h3 class="now-title">待跟进客户</h3><span class="now-n st-num">${esc(buyersToday)}</span><span class="now-note">今日新增，其中 <b class="st-num">${esc(highIntentToday)}</b> 位高意向${sellersNote}${hint(['下面是还在跟进的人，按购车意向从高到低排。', sellersHelp].filter(Boolean))}</span><a class="st-link" href="${esc(href('/leads', { dealer: dealer.id }))}">全部线索</a></div>
   ${
     leads.length
       ? `<div class="now-leads">${leads
@@ -256,7 +236,7 @@ export function overviewPage(env: PageEnv, rc: RequestContext): Reply {
   <span class="fact-head"><span class="fact-label">今日笔记</span><span class="fact-n st-num">${esc(todayPosts.length)}</span></span>
   ${
     todayPosts.length
-      ? `<span class="st-segs" aria-hidden="true">${todayPosts.map((p) => `<span class="st-seg st-seg-${postBucket(p.status)}"></span>`).join('')}</span><span class="fact-meta">已发布 ${buckets.done} · 等你看 ${buckets.review} · 草稿 ${buckets.draft}</span>`
+      ? `<span class="st-segs" aria-hidden="true">${todayPosts.map((p) => `<span class="st-seg st-seg-${postBucket(p.status)}"></span>`).join('')}</span><span class="fact-meta">已发布 ${buckets.done} · 待审核 ${buckets.review} · 草稿 ${buckets.draft}</span>`
       : '<span class="fact-body fact-quiet">今天没有排期的笔记</span>'
   }
 </a>`;
@@ -305,8 +285,8 @@ export function overviewPage(env: PageEnv, rc: RequestContext): Reply {
         .map((sn) => {
           const name = sn.platform_profile?.nickname ?? sn.nickname;
           const avatarSrc = xhsImageSrc(sn.platform_profile?.avatar_url);
-          const [dot, state] = !sn.auth_checked_at
-            ? ['st-dot-idle', '登录未检测']
+          const [dot, state] = !isRecentCheck(sn.auth_checked_at, nowMs)
+            ? ['st-dot-idle', sn.auth_checked_at ? '登录待复检' : '登录未检测']
             : sn.auth_state === 'authenticated'
               ? ['st-dot-ok', '已登录']
               : sn.auth_state === 'requires_auth'
@@ -327,7 +307,7 @@ export function overviewPage(env: PageEnv, rc: RequestContext): Reply {
         .join('')}</ul>`
     : `<div class="st-help" style="padding:4px 0 12px">它还没有做过判断。${hint('给它派个活，或者等每天的例行任务跑起来，这里会按时间列出每一步的判断和依据。')}</div>`;
   const rail = `<aside class="rail" aria-label="Steer 动态"><div class="rail-card"><div class="rail-head"><span class="st-dot st-dot-ai${running ? ' is-running' : ''}" aria-hidden="true"></span><h2>Steer 动态</h2><span class="live">${running ? '运行中' : '最近'}</span></div>${activity}<a class="btn-muted" href="${esc(href('/system', { dealer: dealer.id }))}#decisions">查看全部动态</a></div>
-  <div class="rail-note">私信不会自动发出去。${hint('每条私信都由负责这条线索的销售本人在小红书里发，发完回到线索详情页点一下登记。')}</div></aside>`;
+  <div class="rail-note">发送方式取决于门店规则与账号能力。${hint('提交前请确认动作是生成草稿、尝试发送，还是登记已发送；只有平台确认或人工登记才计为已发送。')}</div></aside>`;
 
   const group = (title: string, stats: string) => `<div class="stat-group-title">${esc(title)}</div><div class="stat-grid">${stats}</div>`;
   const statGroups = [
@@ -338,51 +318,20 @@ export function overviewPage(env: PageEnv, rc: RequestContext): Reply {
     group('账号', stat('活跃账号', d.accounts.active) + stat('健康账号', d.accounts.healthy) + stat('需要关注', d.accounts.requiring_attention.length)),
   ].join('');
 
-  const body = `<div class="today"><div class="today-main">
-${setup.ready ? '' : setupSteps(setup, dealer.id)}
-${queue}
-${progress}
-<section class="st-section">
-  <div class="section-head"><h2 class="section-title">现在的情况</h2></div>
-  <div class="now">${leadTile}<div class="now-side">${replyTile}${contentTile}${apptTile}</div></div>
-</section>
-<section class="st-section">
-  <div class="section-head"><h2 class="section-title">给它派活</h2><span class="muted small">用一句话说你要什么，它自己拆成每天的任务</span></div>
-  ${command}
-</section>
-<section class="st-section">
-  <div class="section-head"><h2 class="section-title">客户进度${hint(['大数字是到今天为止一共走到这一步的人数，小字是现在还停在这一步的人数。', '「这些客户预计能卖多少钱」是按每个人现在走到哪一步估的，不是已经收到的钱。'])}</h2><span class="muted small">这些客户预计能卖多少钱：${esc(cny(d.pipeline.estimated_value))}</span><a class="st-link" href="${esc(href('/leads', { dealer: dealer.id }))}">打开线索</a></div>
-  ${pipeline}
-</section>
-<section class="st-section">
-  <div class="section-head"><h2 class="section-title">你们的小红书号</h2><span class="muted small">${esc(sessions.length)} 个账号，各自独立登录</span><a class="st-link" href="${esc(href('/accounts', { dealer: dealer.id }))}">管理账号</a></div>
-  ${fleet}
-</section>
-<section class="st-section">
-  <div class="section-head"><h2 class="section-title">经营目标</h2></div>
-  ${table(['目标', '状态', '执行', '时间', '操作'], goalRows(ctx, dealer), { compact: true, empty: '还没有下达经营目标' })}
-</section>
-<section class="st-section">
-  <div class="section-head"><h2 class="section-title">今日简报${hint(`下面的数字只统计今天（${tzLabel(d.period.timezone)}）：从 ${d.period.from.slice(0, 16).replace('T', ' ')} 起。`)}</h2>${unfinishedButton('dashboard_filters', '筛选：账号 · 车型 · 地区 · 日期')}</div>
-  ${d.briefing.length ? `<ul class="briefing">${d.briefing.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>` : emptyState('今日暂无运营数据')}
-  ${report ? `<p class="small muted">最新运营日报：${esc(report.date)} · <a class="link" href="${esc(href('/intel', { dealer: dealer.id }))}#report">查看</a></p>` : ''}
-  <div>${statGroups}</div>
-</section>
-<div class="footnote">页面上的数字都是打开这一刻实时算出来的。${hint(['私信一律由销售本人在小红书里发出去，再回来登记——小红书没有开放给门店用的发私信接口。', '没有在小红书里看到的私信，系统不会标成「已发送」。'])}</div>
-</div>${rail}</div>`;
+  const body = `<div class="stack">
+<section class="st-section"><div class="section-head"><h2 class="section-title">经营目标</h2><a class="link" href="${esc(href('/workspace', { dealer: dealer.id }))}">返回工作台</a></div><p class="small muted">定义经营目标，查看每次实际执行。审批、客户跟进与账号问题统一在工作台处理。</p>
+<div class="goal-register">${table(['目标与范围', '目标状态', '最近执行', '创建时间', '说明'], goalRows(ctx, dealer), { compact: true, empty: '尚未创建经营目标。先确认账号和门店资料，再描述要完成的任务。' })}</div></section>
+<section class="st-section"><h2 class="section-title">新建经营目标</h2>${setup.ready ? '' : setupSteps(setup, dealer.id)}${command}</section>
+<details class="st-section"><summary class="section-title">运营统计与历史概览</summary>${unfinishedButton('dashboard_filters', '筛选：账号 · 车型 · 地区 · 日期')}<p class="small muted">以下为已保存记录的统计。当前待办请以工作台为准。</p>${progress}<div class="now">${leadTile}<div class="now-side">${replyTile}${contentTile}${apptTile}</div></div>${pipeline}${fleet}${report ? `<p>最新日报：${esc(report.date)} · <a href="${esc(href('/intel', { dealer: dealer.id }))}#report">查看日报</a></p>` : ''}${statGroups}${rail}</details>
+</div>`;
 
   return renderPage(env, rc, {
-    title: '今日',
+    title: '经营目标',
     active: 'overview',
     dealer,
     dealers,
-    exceptions: exceptionsTotal,
-    h1: '今日',
-    help: [
-      '打开就干活：最上面是今天要你点头的事，处理完这一页就没你的事了。',
-      '下面是它今天替你做了什么——读了多少公开内容、看过多少人、找到几个像要买车的。',
-      '私信一律由销售本人在小红书里发，发完回来登记一下。',
-    ],
+    h1: '经营目标',
+    help: ['目标状态描述目标本身，最近执行状态描述单次任务。已启用不代表此刻正在运行。'],
     subtitle: `${dateLabel(nowIso, tz)} · ${dealer.name}`,
     body,
   });

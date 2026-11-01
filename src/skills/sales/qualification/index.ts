@@ -1,3 +1,4 @@
+import { requireAccountDuty } from '../../../operator/account-duties.ts';
 /**
  * Sales qualification (spec §13–14): decides whether a replying lead is a real sales opportunity.
  *
@@ -141,6 +142,8 @@ export function qualifyLead(ctx: AppContext, leadId: string): QualificationResul
   if (typeof leadId !== 'string' || !leadId) throw new ValidationError('lead_id', 'expected non-empty string');
   const lead = ctx.db.table('leads').get(leadId);
   if (!lead) throw new NotFoundError('lead', leadId);
+  const assignment = ctx.db.table('lead_assignments').findOne({ lead_id: leadId, active: true });
+  if (assignment) requireAccountDuty(ctx, assignment.account_id, 'sales');
   const ev = evaluateQualification(ctx, lead);
   const suppressed = lead.suppressed || isSuppressed(ctx, lead.platform_user_id, lead.platform) !== null;
   if (ev.sales_qualified && !suppressed && !isTerminalStage(lead.stage) && STAGE_INDEX[lead.stage] < STAGE_INDEX.SALES_QUALIFIED) {

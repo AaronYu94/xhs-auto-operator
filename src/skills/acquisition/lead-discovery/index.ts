@@ -627,6 +627,11 @@ export async function ingestPublicContent(ctx: AppContext, input: IngestInput): 
     for (const [idx, cand] of candidates.entries()) {
       const { item, best } = cand;
       const uid = item.author.platform_user_id as string;
+      // Worker grants cover one dealer; group-level dedup must not mutate another dealer's lead.
+      if (ctx.workerScope && ctx.db.table('leads').findMany({ platform_user_id: uid }).some(l => l.group_id === dealer.group_id && l.dealer_id !== dealer.id)) {
+        summary.rejected_by_policy++;
+        continue;
+      }
       let actorType: ActorType = cand.actor;
       let detection = best.detection;
       let stated: string | null = null;
@@ -809,6 +814,15 @@ async function executeSearchQuery(
   const maxPosts = req.limits?.max_posts ?? DEFAULT_MAX_POSTS;
   const maxComments = req.limits?.max_comments_per_post ?? DEFAULT_MAX_COMMENTS_PER_POST;
   const provider = ctx.xhs;
+  const fleet = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealer.id, status: 'active', removed_at: null });
+  ctx.workerScope?.assert('discovery');
+  // Legacy duties are routing preferences only. Prefer a configured local account over the
+  // research fallback, including accounts provisioned in the database by scan-first onboarding.
+  const routedFleet = ctx.workerScope ? [] : fleet.filter(a => provider.endpointInfo ? provider.endpointInfo(a.id).source !== 'none' : Boolean(a.mcp_endpoint_url));
+  const selected = ctx.workerScope ? fleet.find(a => a.id === ctx.workerScope!.accountId)
+    : routedFleet.find(a => a.duties?.includes('discovery')) ?? routedFleet[0];
+  if (selected && provider.mode === 'live' && !selected.mcp_endpoint_url && provider.endpointInfo?.(selected.id).source !== 'env') throw new PolicyError('account_endpoint_required', '寻找客户账号尚未连接，请先准备登录环境');
+  const discoveryAccount = selected?.id ?? null;
   const mode = dataModeForProvider(provider.mode);
   const runs = ctx.db.table('search_runs');
 
@@ -861,7 +875,7 @@ async function executeSearchQuery(
 
   let capability: { status: CapabilityStatus; reason: string };
   try {
-    capability = (await provider.capabilities(null)).capabilities.search_public_content;
+    capability = (await provider.capabilities(discoveryAccount)).capabilities.search_public_content;
   } catch (err) {
     capability = { status: 'UNAVAILABLE', reason: `capability check failed: ${(err as Error)?.message ?? String(err)}` };
   }
@@ -872,11 +886,11 @@ async function executeSearchQuery(
   }
 
   const searchOpts = { sort: SEARCH_SORT, limit: Math.max(maxPosts, SEARCH_RESULTS_CONSIDERED), published_within_days: LEAD_FRESH_DAYS } as const;
-  let search = await provider.searchNotes(query.text, searchOpts, null);
+  let search = await provider.searchNotes(query.text, searchOpts, discoveryAccount);
   // A retryable search failure is usually the search page not being ready (filter panel, slow render): reading is safe
   // to repeat, so one more attempt before the query counts as failed.
   if (!search.ok && search.status === 'UNAVAILABLE' && search.retryable === true) {
-    search = await provider.searchNotes(query.text, searchOpts, null);
+    search = await provider.searchNotes(query.text, searchOpts, discoveryAccount);
   }
   if (!search.ok) {
     const status = failureStatus(search.status);
@@ -907,8 +921,8 @@ async function executeSearchQuery(
   for (const [noteIdx, summary] of toRead.entries()) {
     if (noteIdx > 0) onProgress({ phase: 'read', notes_total: toRead.length, notes_done: noteIdx });
     const ref = { platform_post_id: summary.platform_post_id, xsec_token: summary.xsec_token ?? null };
-    const both = combined ? await provider.getNoteWithComments!(ref, commentOpts, null) : null;
-    const detail: ProviderResult<XhsNoteDetail> = both ? (both.ok ? { ok: true, data: both.data.note } : both) : await provider.getNote(ref, null);
+    const both = combined ? await provider.getNoteWithComments!(ref, commentOpts, discoveryAccount) : null;
+    const detail: ProviderResult<XhsNoteDetail> = both ? (both.ok ? { ok: true, data: both.data.note } : both) : await provider.getNote(ref, discoveryAccount);
     if (!detail.ok) {
       failures.push({ platform_post_id: ref.platform_post_id, stage: 'detail', status: detail.status, reason: truncate(detail.reason, 300) });
       if (detail.status === 'REQUIRES_AUTH') {
@@ -922,7 +936,7 @@ async function executeSearchQuery(
       const res = await provider.getComments(
         { platform_post_id: detail.data.platform_post_id, xsec_token: detail.data.xsec_token ?? ref.xsec_token },
         commentOpts,
-        null,
+        discoveryAccount,
       );
       if (res.ok) comments = res.data;
       else {

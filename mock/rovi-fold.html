@@ -1,0 +1,664 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f8f9ff">
+  <title>Rovi · Fold — 折纸伙伴动效</title>
+  <style>
+    :root { color-scheme: light; --primary: #6366f1; --accent: #a78bfa; --ink: #0f1029; --muted: #646b89; --line: #ececfc; --paper: #fff; --ease: cubic-bezier(.16, 1, .3, 1); }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); background: #f8f9ff; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Microsoft YaHei', sans-serif; -webkit-font-smoothing: antialiased; }
+    button, input { font: inherit; }
+    button { color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+    button:disabled { cursor: wait; opacity: .65; }
+    button, a, input { outline-offset: 4px; }
+    :focus-visible { outline: 2px solid var(--primary); }
+    ::selection { background: #dedaff; color: var(--ink); }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: #d1cff0; border-radius: 9px; }
+    svg { display: block; }
+    button svg { flex-shrink: 0; }
+    .icon { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .svg-library { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; min-height: 100vh; max-width: 2000px; margin: auto; }
+    .board { min-width: 0; padding: 18px 22px; display: grid; gap: 14px; align-content: start; background: radial-gradient(ellipse at 53% 17%, #f0edff75, transparent 41%), #fafbff; }
+    .panel { border: 1px solid var(--line); border-radius: 15px; background: #ffffffa8; }
+    .panel-heading { font-size: 17px; line-height: 24px; font-weight: 650; margin: 0; }
+    .panel-heading span { font-weight: 400; color: #353d5b; margin-left: 5px; }
+    .top-row { display: grid; grid-template-columns: minmax(0, 2.05fr) minmax(295px, 1fr); gap: 20px; min-height: 374px; }
+    .intro { position: relative; min-width: 0; padding: 17px 0 0 26px; display: grid; grid-template-columns: 1.1fr 1fr; grid-template-rows: auto 1fr; }
+    .intro-copy { z-index: 1; grid-column: 1 / -1; pointer-events: none; }
+    h1 { font-size: clamp(39px, 3.5vw, 54px); letter-spacing: -.035em; line-height: 1.15; margin: 0 0 8px; font-weight: 750; }
+    h1 span { color: #6553ec; }
+    .tagline { margin: 0; font-size: 21px; letter-spacing: .02em; color: #313854; }
+    .intro-description { font-size: 17px; line-height: 1.65; color: #626985; margin: 19px 0 0; letter-spacing: .025em; max-width: 340px; }
+    .hero-art { position: absolute; width: 360px; height: 329px; top: 21px; right: -3px; display: grid; place-items: center; isolation: isolate; }
+    .hero-art .mascot { width: 360px; height: 329px; }
+    .hero-art .mascot:hover { --look-x: 3px; }
+    .hero-caption { position: absolute; bottom: -2px; right: 100px; font-size: 11px; color: #66638e; opacity: 0; transition: opacity .2s; }
+    .hero-art:hover .hero-caption { opacity: 1; }
+    .features { grid-column: 1 / -1; display: flex; align-self: end; gap: 13px; padding-bottom: 12px; z-index: 1; }
+    .feature { background: #f1effca3; padding: 14px 14px 12px; border-radius: 19px; min-width: 123px; }
+    .feature-icon { display: grid; place-items: center; width: 41px; height: 41px; border-radius: 13px; background: #eae6ff; color: #6a50ff; margin-bottom: 13px; }
+    .feature-icon .icon { width: 26px; height: 26px; }
+    .feature strong { display: block; font-size: 14px; margin-bottom: 5px; }
+    .feature small { display: block; font-size: 12px; line-height: 18px; color: var(--muted); white-space: nowrap; }
+    .structure { padding: 23px 25px 12px; position: relative; min-height: 374px; overflow: hidden; }
+    .quiet-button { padding: 4px 7px; border: 0; background: transparent; color: #716aa1; font-size: 11px; border-radius: 6px; }
+    .quiet-button:hover { background: #efecff; color: #5c46ee; }
+    .structure-control { position: absolute; top: 22px; right: 16px; }
+    .structure .panel-heading { padding-right: 43px; white-space: nowrap; }
+    .structure .panel-heading span { font-size: 16px; }
+    .parts-stage { position: relative; margin: 18px -8px 0; height: 289px; }
+    .parts-stage > .mascot { position: absolute; width: 100%; height: 274px; }
+    .part-label { position: absolute; font-size: 13px; text-align: center; line-height: 22px; pointer-events: none; transition: opacity .3s; }
+    .part-label b { color: #7053ff; margin-right: 5px; font-weight: 600; }
+    .part-label small { display: block; font-size: 12px; color: var(--muted); }
+    .label-face { top: 72px; left: 40%; }
+    .label-left { top: 192px; left: 4%; }
+    .label-body { top: 239px; left: 35%; }
+    .label-right { top: 212px; right: 0; }
+    .parts-stage.assembled .part-label { opacity: 0; }
+    .parts-lines { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .6; transition: opacity .3s; }
+    .parts-stage.assembled .parts-lines { opacity: 0; }
+    .states { padding: 14px 25px 15px; min-height: 224px; }
+    .heading-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .playback { border: 0; background: transparent; color: #736ba0; display: flex; align-items: center; gap: 5px; font-size: 11px; padding: 4px 7px; border-radius: 6px; }
+    .playback:hover { background: #efecff; }
+    .playback .icon { width: 13px; height: 13px; }
+    .state-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
+    .state-card { border: 1px solid transparent; background: transparent; border-radius: 12px; padding: 0 0 6px; position: relative; min-width: 0; transition: background .2s, border-color .2s; }
+    .state-card:hover, .state-card:focus-visible { background: #f1efff; }
+    .state-card[aria-pressed=true] { background: #f6f4ff; border-color: #e6e0ff; }
+    .state-card .mascot { width: 100%; height: 115px; }
+    .state-card strong { display: block; font-size: 14px; line-height: 22px; font-weight: 550; }
+    .state-card small { display: block; font-size: 12px; color: var(--muted); line-height: 19px; white-space: nowrap; }
+    .middle-row, .bottom-row { display: grid; grid-template-columns: 1.27fr 1fr; gap: 14px; }
+    .expressions, .sizes { padding: 13px 25px 12px; min-height: 183px; }
+    .expression-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; margin: 17px 0 0; }
+    .expression { border: 1px solid transparent; border-radius: 9px; background: transparent; padding: 4px 0 5px; min-width: 0; transition: background .2s, border-color .2s; }
+    .expression:hover { background: #f1efff; }
+    .expression[aria-pressed=true] { border-color: #e4deff; background: #f8f6ff; }
+    .expression .face-only { width: 100%; height: 44px; display: block; }
+    .expression span { display: block; font-size: 13px; margin-top: 15px; }
+    .size-grid { display: grid; grid-template-columns: 1.1fr repeat(4, 1fr); gap: 10px; margin-top: 10px; align-items: end; text-align: center; }
+    .size-image { height: 77px; display: flex; align-items: center; justify-content: center; }
+    .size-image .mascot { width: var(--size); max-width: 100%; height: auto; }
+    .size-sample strong { display: block; font-size: 14px; font-weight: 500; margin-top: 5px; }
+    .size-sample small { color: var(--muted); display: block; font-size: 12px; line-height: 20px; white-space: nowrap; }
+    .timeline, .palette { padding: 13px 25px 13px; min-height: 166px; }
+    .timeline-heading { display: flex; align-items: center; justify-content: space-between; }
+    .timeline-toggle { border: 0; color: #746ba2; background: transparent; padding: 3px 6px; border-radius: 6px; display: flex; align-items: center; gap: 4px; font-size: 11px; }
+    .timeline-toggle .icon { width: 12px; height: 12px; }
+    .frames { display: flex; align-items: start; justify-content: space-between; gap: 4px; margin-top: 7px; }
+    .frame { border: 0; background: transparent; padding: 0; width: 79px; position: relative; }
+    .frame .mascot { width: 100%; height: 81px; }
+    .frame small { color: var(--muted); font-size: 11px; }
+    .frame[aria-pressed=true]::after { content: ''; position: absolute; width: 20px; height: 2px; background: var(--primary); border-radius: 2px; bottom: -6px; left: calc(50% - 10px); }
+    .frame-arrow { color: #8a7bff; padding-top: 38px; width: 12px; }
+    .frame-arrow .icon { width: 12px; height: 12px; }
+    .palette-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 18px; text-align: center; margin-top: 24px; }
+    .swatch { display: block; height: 36px; max-width: 59px; margin: 0 auto 8px; border-radius: 24px; background: var(--swatch); border: 1px solid #e5e6f4; }
+    .color-name, .color-value { display: block; font-size: 12px; line-height: 18px; color: var(--muted); }
+    .color-name { color: #4d526f; }
+    .demo-column { border-left: 2px solid #e7e4fd; background: linear-gradient(160deg, #fcfcff, #f2f4ff); padding: 0 0 18px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+    .mini-workspace { display: grid; grid-template-columns: 141px minmax(0, 1fr); border: 1px solid #e0dcfa; border-radius: 15px; min-height: 505px; overflow: hidden; background: #ffffff80; }
+    .demo-nav { position: relative; border-right: 1px solid #e7e5f8; padding: 23px 15px; }
+    .brand { display: flex; align-items: center; gap: 9px; font-size: 13px; font-weight: 650; white-space: nowrap; margin: 0 8px 20px; }
+    .brand-mark { width: 20px; height: 22px; }
+    .nav-items { display: grid; gap: 3px; }
+    .nav-item { display: flex; align-items: center; gap: 13px; width: 100%; padding: 11px 10px; font-size: 13px; border: 0; background: transparent; border-radius: 11px; text-align: left; transition: background .2s, color .2s; }
+    .nav-item .icon { width: 16px; height: 16px; }
+    .nav-item[aria-current=page] { background: #f1eeff; color: #6548ff; }
+    .nav-item:hover { background: #f4f2ff; }
+    .nav-pet { position: absolute; bottom: 27px; left: 29px; width: 84px; height: 78px; }
+    .demo-main { padding-top: 17px; min-width: 0; }
+    .greeting { border: 1px solid #e8e4ff; border-radius: 15px; padding: 13px 23px 19px; background: radial-gradient(ellipse at 50% 22%, #e9e3ff99, transparent 60%); }
+    .greeting .mascot { width: 139px; height: 109px; margin: 0 auto 0; }
+    .greeting h2 { font-size: 25px; line-height: 34px; white-space: nowrap; margin: 0 0 8px; letter-spacing: -.02em; }
+    .greeting p { font-size: 14px; line-height: 23px; color: #686e89; margin: 0 0 18px; }
+    .primary-button { border: 0; border-radius: 10px; background: linear-gradient(115deg, #7654fa, #6250e9); color: white; width: 100%; min-height: 41px; padding: 10px 17px; font-size: 13px; display: flex; align-items: center; justify-content: space-between; gap: 6px; transition: filter .2s; }
+    .primary-button:hover { filter: brightness(1.07); }
+    .primary-button .icon { width: 16px; height: 16px; }
+    .current-work { padding: 15px 24px 16px; }
+    .current-work h3 { margin: 0 0 14px; font-size: 15px; }
+    .work-list { display: grid; gap: 16px; }
+    .work-row { display: grid; grid-template-columns: 23px minmax(0, 1fr) 64px; align-items: center; gap: 8px; font-size: 11px; }
+    .platform { width: 23px; height: 23px; border-radius: 6px; display: grid; place-items: center; font-size: 11px; font-weight: 700; }
+    .platform-red { color: white; background: linear-gradient(140deg, #ff3b61, #ff7b93); }
+    .platform-green { color: white; background: #35b582; }
+    .platform-dark { color: white; background: #111117; }
+    .platform .icon { width: 17px; height: 17px; }
+    .work-label { white-space: nowrap; }
+    .work-metric { font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
+    .progress-track { height: 4px; border-radius: 6px; background: #edecf6; margin-top: 5px; overflow: hidden; }
+    .progress-fill { height: 100%; width: 100%; transform: scaleX(var(--progress)); transform-origin: left; border-radius: inherit; background: linear-gradient(90deg, #714eff, #a58bff); transition: transform .5s var(--ease); }
+    .demo-notice { color: #666e89; font-size: 11px; text-align: right; margin: -6px 17px -5px; }
+    .assistant-panel { margin: 0 15px 0 21px; border-radius: 16px; padding: 19px 21px 17px; background: #ffffffc9; border: 1px solid #e8e7f8; }
+    .assistant-head { display: flex; gap: 12px; align-items: center; margin-bottom: 5px; }
+    .assistant-head .mascot { width: 81px; height: 75px; margin-left: -2px; }
+    .assistant-head strong { display: block; font-size: 16px; margin-bottom: 5px; font-weight: 600; }
+    .assistant-status { display: flex; align-items: center; gap: 7px; color: #686f89; font-size: 12px; white-space: nowrap; }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #35c99c; }
+    .chat-area { margin-left: 32px; min-height: 73px; max-height: 190px; overflow-y: auto; scroll-behavior: smooth; }
+    .chat-message { padding: 12px 16px; background: white; font-size: 14px; line-height: 22px; border-radius: 15px 15px 15px 4px; margin: 0 0 6px; overflow-wrap: anywhere; }
+    .chat-message.user { background: #efeaff; margin-left: 12px; border-radius: 15px 15px 4px 15px; font-size: 12px; }
+    .chat-actions { padding: 0 13px; margin: 6px 0 18px 32px; background: white; border-radius: 15px; }
+    .chat-action { display: flex; width: 100%; align-items: center; gap: 10px; padding: 11px 0; border: 0; border-bottom: 1px solid #f1f1f8; color: #606781; background: transparent; font-size: 13px; text-align: left; }
+    .chat-action:last-child { border-bottom: 0; }
+    .chat-action:hover { color: #634cf1; }
+    .action-icon { width: 28px; height: 28px; background: #f5f2ff; color: #7250ff; display: grid; place-items: center; border-radius: 8px; margin: -6px 0; }
+    .action-icon .icon { width: 17px; height: 17px; }
+    .chat-action > .icon { width: 14px; height: 14px; margin-left: auto; color: #999fc2; }
+    .chat-form { display: flex; gap: 10px; }
+    .chat-form input { min-width: 0; flex: 1; height: 42px; border: 1px solid #e0e1f1; border-radius: 11px; padding: 0 13px; background: #fff; font-size: 13px; color: var(--ink); caret-color: var(--primary); }
+    .chat-form input::placeholder { color: #686f89; }
+    .send-button { border: 0; border-radius: 10px; width: 43px; height: 42px; background: #6b4ff3; color: white; display: grid; place-items: center; flex-shrink: 0; }
+    .send-button:hover { background: #5c42df; }
+    .send-button .icon { width: 20px; height: 20px; }
+    .completion { display: flex; align-items: center; gap: 14px; border: 1px solid #e8e7f8; border-radius: 15px; margin: 0 21px 0 37px; padding: 10px 17px 9px 8px; background: #fffffff0; position: relative; }
+    .completion .mascot { width: 82px; height: 73px; flex-shrink: 0; }
+    .completion strong { display: block; font-size: 16px; margin-bottom: 6px; }
+    .completion p { font-size: 12px; line-height: 20px; color: #6a718e; margin: 0; }
+    .dismiss { position: absolute; right: 12px; top: 14px; border: 0; color: #939ab8; background: transparent; padding: 0; }
+    .dismiss .icon { width: 16px; height: 16px; }
+    .completion[hidden] { display: none; }
+    .demo-view-note { min-height: 127px; font-size: 12px; color: var(--muted); line-height: 21px; }
+    .demo-view-note p { margin: 0 0 10px; }
+    .demo-view-note button { color: #664cf1; background: #f1edff; border: 0; border-radius: 6px; padding: 7px 9px; }
+    .mascot { overflow: visible; --look-x: 0px; }
+    .rovi-rig, .rovi-body, .rovi-wing-left, .rovi-wing-right, .rovi-face, .rovi-eyes, .rovi-shadow { transform-box: view-box; }
+    .rovi-rig { transform-origin: 150px 160px; animation: float 3.8s ease-in-out infinite; }
+    .rovi-body { transform-origin: 154px 172px; }
+    .rovi-wing-left { transform-origin: 112px 161px; }
+    .rovi-wing-right { transform-origin: 224px 189px; }
+    .rovi-face { transform-origin: 156px 177px; }
+    .rovi-eyes { transform: translateX(var(--look-x)); transition: transform .25s var(--ease); }
+    .rovi-eye-default { animation: blink 6.4s ease-in-out infinite; transform-origin: 151px 175px; }
+    .rovi-eye { display: none; }
+    .mascot[data-expression=default] .rovi-eye-default, .mascot:not([data-expression]) .rovi-eye-default,
+    .mascot[data-expression=thinking] .rovi-eye-thinking, .mascot[data-expression=happy] .rovi-eye-happy,
+    .mascot[data-expression=focused] .rovi-eye-focused, .mascot[data-expression=confused] .rovi-eye-confused,
+    .mascot[data-expression=angry] .rovi-eye-angry, .mascot[data-expression=sleeping] .rovi-eye-sleeping { display: inline; }
+    .rovi-symbol { display: none; }
+    .mascot[data-state=thinking] .rovi-wing-left { animation: think-left 2.4s ease-in-out infinite; }
+    .mascot[data-state=thinking] .rovi-wing-right { animation: think-right 2.4s ease-in-out infinite; }
+    .mascot[data-state=thinking] .rovi-rig { animation: ponder 2.4s ease-in-out infinite; }
+    .mascot[data-state=working] .rovi-rig { animation: working .46s ease-in-out infinite; }
+    .mascot[data-state=working] .rovi-wing-left { animation: flap-left .23s ease-in-out infinite alternate; }
+    .mascot[data-state=working] .rovi-wing-right { animation: flap-right .23s ease-in-out infinite alternate; }
+    .mascot[data-state=working] .speed-lines { display: inline; }
+    .mascot[data-state=success] .rovi-rig { animation: celebrate 2.6s var(--ease) infinite; }
+    .mascot[data-state=success] .rovi-wing-left { animation: open-left 2.6s var(--ease) infinite; }
+    .mascot[data-state=success] .rovi-wing-right { animation: open-right 2.6s var(--ease) infinite; }
+    .mascot[data-state=success] .success-rays { display: inline; animation: rays 2.6s ease-out infinite; }
+    .mascot[data-state=alert] .rovi-wing-left { animation: alert-left 2.1s ease-in-out infinite; }
+    .mascot[data-state=alert] .alert-mark { display: inline; animation: attention 2.1s ease-in-out infinite; }
+    .mascot[data-state=waiting] .rovi-rig { animation: breathe 3.3s ease-in-out infinite; }
+    .mascot[data-state=waiting] .clock-mark { display: inline; }
+    .clock-hand { transform-origin: 245px 48px; animation: clock-turn 5s linear infinite; }
+    .mascot[data-state=sleeping] .rovi-rig { animation: sleep 4.5s ease-in-out infinite; }
+    .mascot[data-state=sleeping] .rovi-wing-left { transform: translate(18px, 27px) rotate(-14deg); }
+    .mascot[data-state=sleeping] .rovi-wing-right { transform: translate(-13px, 28px) rotate(15deg); }
+    .mascot[data-state=sleeping] .sleep-mark { display: inline; animation: zzz 3s ease-in-out infinite; }
+    .rovi-shadow { transform-origin: 155px 252px; animation: shadow 3.8s ease-in-out infinite; }
+    .parts-stage .rovi-rig, .parts-stage .rovi-shadow { animation: none; }
+    .parts-stage .rovi-shadow, .parts-stage .rovi-symbol { opacity: 0; }
+    .parts-stage .rovi-face, .parts-stage .rovi-body, .parts-stage .rovi-wing-left, .parts-stage .rovi-wing-right { transition: transform .7s var(--ease); }
+    .parts-stage:not(.assembled) .rovi-face { transform: translate(0, -122px) rotate(-19deg) scale(.72); transform-origin: 154px 172px; }
+    .parts-stage:not(.assembled) .rovi-wing-left { transform: translate(-57px, 31px) rotate(-11deg) scale(.56); }
+    .parts-stage:not(.assembled) .rovi-wing-right { transform: translate(45px, 18px) rotate(11deg) scale(.58); }
+    .parts-stage:not(.assembled) .rovi-body { transform: translate(-3px, 39px) scale(.61); transform-origin: 154px 172px; }
+    .static .rovi-rig, .static .rovi-shadow, .static .rovi-eye-default, .face-only .rovi-eye-default { animation: none; }
+    .frame .rovi-wing-left { transform: rotate(var(--fold-left, 0deg)); }
+    .frame .rovi-wing-right { transform: rotate(var(--fold-right, 0deg)); }
+    .frame .rovi-rig { transform: rotate(var(--tilt, 0deg)); }
+    .mascot.is-offscreen *, .motion-paused .mascot *, .page-hidden .mascot * { animation-play-state: paused !important; }
+    .timeline-playing .frame .rovi-rig { animation: frame-preview .8s ease-in-out infinite; animation-delay: var(--delay); }
+    @keyframes float { 0%, 100% { transform: translateY(0) rotate(-1deg); } 50% { transform: translateY(-7px) rotate(1deg); } }
+    @keyframes shadow { 0%,100% { transform: scaleX(1); opacity: .8; } 50% { transform: scaleX(.86); opacity: .55; } }
+    @keyframes blink { 0%,43%,47%,100% { transform: scaleY(1); } 45% { transform: scaleY(.08); } }
+    @keyframes think-left { 0%,100% { transform: rotate(-5deg); } 50% { transform: rotate(9deg); } }
+    @keyframes think-right { 0%,100% { transform: rotate(7deg); } 50% { transform: rotate(-9deg); } }
+    @keyframes ponder { 0%,100% { transform: translateY(2px) rotate(-4deg); } 50% { transform: translateY(-3px) rotate(4deg); } }
+    @keyframes working { 0%,100% { transform: translate(-5px, 1px) rotate(-6deg); } 50% { transform: translate(5px, -2px) rotate(-2deg); } }
+    @keyframes flap-left { to { transform: rotate(12deg) scaleX(.94); } }
+    @keyframes flap-right { to { transform: rotate(-12deg) scaleX(.94); } }
+    @keyframes celebrate { 0%,65%,100% { transform: translateY(0) rotate(0); } 18% { transform: translateY(-18px) rotate(-5deg); } 34% { transform: translateY(2px) rotate(3deg); } 46% { transform: translateY(-5px); } }
+    @keyframes open-left { 0%,65%,100% { transform: rotate(0); } 18%,34% { transform: rotate(-14deg); } }
+    @keyframes open-right { 0%,65%,100% { transform: rotate(0); } 18%,34% { transform: rotate(13deg); } }
+    @keyframes rays { 0%,65%,100% { opacity: .15; } 15%,35% { opacity: 1; } }
+    @keyframes alert-left { 0%,100%,50% { transform: rotate(0); } 15%,35% { transform: rotate(17deg); } 25% { transform: rotate(10deg); } }
+    @keyframes attention { 0%,50%,100% { transform: translateY(0); } 25% { transform: translateY(-8px); } }
+    @keyframes breathe { 0%,100% { transform: scale(1) translateY(0); } 50% { transform: scale(1.025) translateY(-3px); } }
+    @keyframes clock-turn { to { transform: rotate(360deg); } }
+    @keyframes sleep { 0%,100% { transform: translateY(11px) scaleY(.87); } 50% { transform: translateY(8px) scaleY(.9); } }
+    @keyframes zzz { 0%,100% { opacity: .4; transform: translateY(2px); } 50% { opacity: 1; transform: translateY(-7px); } }
+    @keyframes frame-preview { 50% { transform: translateY(-8px) rotate(-7deg); } }
+    @media (min-width: 1600px) { .hero-art { right: 12px; width: 400px; } .hero-art .mascot { width: 400px; } .intro-description { max-width: 395px; } }
+    @media (max-width: 1380px) { .layout { grid-template-columns: minmax(0, 1fr) 350px; } .board { padding: 18px 16px; } .top-row { grid-template-columns: minmax(0, 1.95fr) minmax(265px, 1fr); gap: 12px; } .intro { padding-left: 10px; } .intro-description { font-size: 15px; max-width: 300px; } .tagline { font-size: 18px; } .hero-art { width: 300px; top: 35px; right: -16px; } .hero-art .mascot { width: 310px; height: 300px; } .feature { min-width: 108px; padding: 12px 10px; } .feature small { font-size: 11px; } .structure { padding-inline: 16px; } .structure .panel-heading { font-size: 15px; } .structure .panel-heading span { font-size: 14px; } .state-card small { font-size: 11px; } .states, .expressions, .sizes, .timeline, .palette { padding-inline: 17px; } .mini-workspace { grid-template-columns: 121px minmax(0,1fr); } .demo-nav { padding-inline: 10px; } .brand { font-size: 12px; gap: 5px; margin-inline: 4px; } .greeting { padding-inline: 18px; } .greeting h2 { font-size: 22px; } .current-work { padding-inline: 17px; } .work-row { gap: 5px; } .assistant-panel { margin-inline: 14px; padding-inline: 15px; } .size-sample small { font-size: 11px; } }
+    @media (min-width: 1101px) and (max-width: 1220px) { .layout { grid-template-columns: minmax(0,1fr) 328px; } .top-row { grid-template-columns: minmax(0,1fr) 250px; } .intro { padding-left: 4px; } h1 { font-size: 39px; } .tagline { font-size: 16px; } .intro-description { max-width: 255px; font-size: 14px; } .hero-art { width: 220px; top: 85px; right: -10px; } .hero-art .mascot { width: 230px; height: 250px; } .feature { min-width: 0; padding: 10px 8px; } .features { gap: 7px; } .feature strong { font-size: 12px; } .feature small { font-size: 11px; } .feature-icon { width: 31px; height: 31px; margin-bottom: 7px; } .middle-row, .bottom-row { grid-template-columns: 1.15fr 1fr; } .panel-heading { font-size: 15px; } .state-grid { gap: 0; } .state-card .mascot { height: 105px; } .state-card small { font-size: 11px; white-space: normal; } .expression-grid { gap: 1px; } .expression span { font-size: 11px; } .palette-grid { gap: 8px; } .color-value { font-size: 11px; } .mini-workspace { grid-template-columns: 102px minmax(0,1fr); } .brand { font-size: 11px; } .nav-item { padding-inline: 6px; gap: 9px; } .greeting { padding-inline: 13px; } .current-work { padding-inline: 12px; } .work-row { grid-template-columns: 20px minmax(0,1fr) 54px; font-size: 11px; } .work-metric { font-size: 11px; } .nav-pet { left: 12px; } }
+    @media (max-width: 1100px) { .layout { grid-template-columns: minmax(0, 1fr); } .board { padding: 22px; } .top-row { grid-template-columns: minmax(0,2fr) minmax(270px,1fr); } .intro { padding-left: 10px; } .intro-description { font-size: 16px; } .hero-art { width: 340px; right: -5px; } .hero-art .mascot { width: 340px; height: 315px; } .demo-column { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; border-left: 0; border-top: 1px solid #e0dcfa; padding: 22px; } .mini-workspace { grid-row: 1 / 3; grid-template-columns: 123px minmax(0,1fr); } .assistant-panel, .completion { margin: 0; } .assistant-panel { padding: 17px; } .completion { align-self: start; } .demo-notice { grid-column: 1 / -1; grid-row: 3; margin: 0; text-align: center; } .demo-nav { padding-top: 24px; } .greeting h2 { font-size: 24px; } }
+    @media (max-width: 800px) { .board { padding: 16px; } .top-row { grid-template-columns: minmax(0,1.6fr) minmax(220px,1fr); } .intro { padding-left: 3px; } .intro-description { font-size: 14px; max-width: 260px; } h1 { font-size: 38px; } .tagline { font-size: 16px; } .hero-art { width: 210px; right: -10px; top: 86px; } .hero-art .mascot { width: 230px; height: 240px; } .feature { padding-inline: 9px; min-width: 0; } .features { gap: 7px; } .feature small { font-size: 11px; } .feature strong { font-size: 12px; } .feature-icon { width: 32px; height: 32px; margin-bottom: 9px; } .structure { padding-inline: 12px; } .structure .panel-heading span { font-size: 12px; margin-left: 0; } .structure-control { top: 55px; right: 12px; } .label-left { left: 0; } .part-label { font-size: 12px; } .part-label small { font-size: 11px; } .middle-row, .bottom-row { grid-template-columns: 1fr; } .expressions, .sizes { min-height: 175px; } .state-grid { gap: 0; } .state-card .mascot { height: 93px; } .state-card small { font-size: 11px; white-space: normal; } .states { min-height: 205px; padding-inline: 12px; } .state-card strong { font-size: 12px; } .size-image { height: 85px; } .palette-grid { margin-top: 20px; } .timeline, .palette { min-height: 170px; } .frame { width: 90px; } .demo-column { padding: 16px; } .mini-workspace { grid-template-columns: 96px minmax(0,1fr); } .brand { font-size: 11px; } .nav-item { font-size: 12px; gap: 8px; padding-inline: 3px; } .nav-pet { left: 7px; } .greeting { padding-inline: 12px; } .greeting h2 { font-size: 21px; } .current-work { padding-inline: 10px; } .work-row { grid-template-columns: 20px minmax(0,1fr) 48px; gap: 4px; font-size: 11px; } .work-metric { font-size: 11px; } .assistant-panel { padding: 12px; } .assistant-head { gap: 4px; } .assistant-head .mascot { width: 67px; } .chat-area, .chat-actions { margin-left: 10px; } .chat-message { font-size: 13px; } }
+    @media (max-width: 600px) { .board { padding: 18px 12px; gap: 12px; } .top-row { grid-template-columns: 1fr; gap: 12px; } .intro { min-height: 425px; padding: 6px 6px 0; } h1 { font-size: 42px; } .tagline { font-size: 17px; } .intro-description { font-size: 14px; line-height: 1.7; max-width: 235px; margin-top: 16px; } .hero-art { width: 225px; height: 220px; top: 113px; right: -5px; } .hero-art .mascot { width: 245px; height: 235px; } .features { gap: 9px; padding-bottom: 6px; } .feature { flex: 1; padding: 12px 10px; } .feature strong { font-size: 12px; } .feature small { font-size: 11px; } .feature-icon { margin-bottom: 10px; width: 33px; height: 33px; } .structure { min-height: 330px; padding: 16px 20px 6px; } .structure .panel-heading { font-size: 16px; } .structure .panel-heading span { font-size: 15px; } .structure-control { top: 17px; right: 16px; } .parts-stage { max-width: 315px; margin: 0 auto; height: 274px; } .label-left { left: 4%; } .label-right { right: 2%; } .states { padding: 14px 12px; } .panel-heading { font-size: 15px; } .panel-heading span { font-size: 13px; margin-left: 2px; } .state-grid { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px 3px; margin-top: 10px; } .state-card .mascot { height: 88px; } .state-card small { font-size: 11px; line-height: 17px; } .state-card strong { font-size: 13px; } .state-card:last-child { grid-column: 4; grid-row: 1 / 3; align-self: center; } .expressions, .sizes, .timeline, .palette { padding-inline: 14px; } .expression-grid { gap: 1px; margin-top: 20px; } .expression span { font-size: 11px; margin-top: 11px; } .expression .face-only { height: 32px; } .expressions { min-height: 150px; } .size-grid { gap: 5px; } .size-sample small { font-size: 11px; } .size-sample strong { font-size: 12px; } .size-image { height: 75px; } .sizes { min-height: 168px; } .frame { width: 55px; } .frame .mascot { height: 76px; } .frame-arrow { width: 10px; padding-top: 34px; } .palette-grid { gap: 10px; } .swatch { height: 32px; } .color-name, .color-value { font-size: 11px; } .demo-column { display: flex; padding: 16px 12px; } .mini-workspace { min-height: 492px; grid-template-columns: 105px minmax(0,1fr); } .brand { font-size: 11px; } .nav-item { padding: 11px 7px; font-size: 13px; gap: 10px; } .greeting { padding-inline: 20px; } .greeting h2 { font-size: 24px; } .greeting p { font-size: 14px; } .current-work { padding-inline: 19px; } .work-row { grid-template-columns: 23px minmax(0,1fr) 57px; font-size: 11px; gap: 7px; } .work-metric { font-size: 11px; } .nav-pet { left: 10px; } .assistant-panel { padding: 17px 19px; } .assistant-head { gap: 10px; } .assistant-head .mascot { width: 81px; } .chat-area, .chat-actions { margin-left: 30px; } .chat-message { font-size: 14px; } .chat-form input { font-size: 16px; } .completion { padding-left: 10px; } .demo-notice { order: 4; margin: 0; font-size: 11px; } }
+    @media (max-width: 600px) {
+      .intro { display: flex; flex-direction: column; min-height: 0; padding: 6px 6px 0; }
+      .intro-copy { flex-shrink: 0; }
+      .intro-description { max-width: none; font-size: 13px; letter-spacing: 0; }
+      .hero-art { position: relative; top: auto; right: auto; width: 100%; height: 230px; margin: -5px 0 -5px; }
+      .hero-art .mascot { width: 265px; height: 242px; }
+      .features { align-self: stretch; }
+      .middle-row, .bottom-row { grid-template-columns: minmax(0, 1fr); }
+      .label-face { top: 67px; }
+      .label-left { top: 183px; }
+      .label-right { top: 194px; }
+      .label-body { top: 225px; }
+    }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; scroll-behavior: auto !important; transition-duration: .01ms !important; } .mascot[data-state=success] .rovi-wing-left { transform: rotate(-12deg); } .mascot[data-state=success] .rovi-wing-right { transform: rotate(12deg); } .mascot[data-state=alert] .rovi-wing-left { transform: rotate(14deg); } }
+  </style>
+</head>
+<body>
+  <svg class="svg-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="paper-front" x1=".1" y1="0" x2=".75" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#fff"/><stop offset=".55" stop-color="#f9f8ff"/><stop offset="1" stop-color="#dcd4ff"/></linearGradient>
+      <linearGradient id="paper-left" x1="0" y1="0" x2=".85" y2="1"><stop stop-color="#ece9ff"/><stop offset=".6" stop-color="#c4b5ff"/><stop offset="1" stop-color="#7353e6"/></linearGradient>
+      <linearGradient id="paper-right" x1="1" y1="0" x2="0" y2="1"><stop stop-color="#e4dfff"/><stop offset=".55" stop-color="#c6b8ff"/><stop offset="1" stop-color="#9074eb"/></linearGradient>
+      <linearGradient id="paper-core" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#ede9ff"/><stop offset=".38" stop-color="#a086fa"/><stop offset=".7" stop-color="#7353db"/><stop offset="1" stop-color="#d7cfff"/></linearGradient>
+      <linearGradient id="fold-dark" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#a78bfa"/><stop offset="1" stop-color="#5938c0"/></linearGradient>
+      <radialGradient id="face-glass" cx=".35" cy=".12" r=".95"><stop stop-color="#45327d"/><stop offset=".25" stop-color="#171335"/><stop offset=".7" stop-color="#0b0925"/><stop offset="1" stop-color="#211448"/></radialGradient>
+      <linearGradient id="face-rim" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#a898ff"/><stop offset=".3" stop-color="#34266e"/><stop offset=".75" stop-color="#0f092d"/><stop offset="1" stop-color="#9c87fb"/></linearGradient>
+      <radialGradient id="ground-shadow"><stop stop-color="#a393ee" stop-opacity=".4"/><stop offset=".55" stop-color="#b5a5f5" stop-opacity=".18"/><stop offset="1" stop-color="#cfc3ff" stop-opacity="0"/></radialGradient>
+      <filter id="eye-glow" x="-100%" y="-100%" width="300%" height="300%"><feGaussianBlur stdDeviation="2.4"/></filter>
+      <filter id="paper-shadow" x="-30%" y="-30%" width="160%" height="180%"><feDropShadow dx="0" dy="6" stdDeviation="5" flood-color="#8570ce" flood-opacity=".14"/></filter>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-5-5 5 5-5 5"/></symbol>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7M5 9v11h5v-7h4v7h5V9"/></symbol>
+      <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H6a1 1 0 0 0-1 1v16h14V8Zm0 0v5h5M9 12h6m-6 4h6"/></symbol>
+      <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2m1-16a3 3 0 0 1 0 6m2 4a6 6 0 0 1 3 5"/></symbol>
+      <symbol id="i-content" viewBox="0 0 24 24"><path d="M5 8h14l1 12H4ZM8 8V5h8v3m-7 6h6"/></symbol>
+      <symbol id="i-chat" viewBox="0 0 24 24"><path d="M20 16a8 8 0 0 0-1-10C14 1 5 3 3 9a8 8 0 0 0 2 8l-1 4 5-2a9 9 0 0 0 11-3Z"/><path d="M7 11h.1m4.9 0h.1m4.9 0h.1" stroke-width="3"/></symbol>
+      <symbol id="i-task" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="16" rx="3"/><path d="M9 3v5m6-5v5m-6 6 2 2 4-5"/></symbol>
+      <symbol id="i-cube" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7Zm0 10 9-5M3 7l9 5v10M7.5 4.5l9 5"/></symbol>
+      <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 2 3 7 7 3-7 3-3 7-3-7-7-3 7-3Z"/></symbol>
+      <symbol id="i-rocket" viewBox="0 0 24 24"><path d="M9 15C4 8 10 2 12 2s8 6 3 13Zm-1-5-4 3v5l5-3m7-5 4 3v5l-5-3m-5 3 2 4 2-4"/><circle cx="12" cy="8" r="1.5"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="m8 10 3 3 5-6m-8 9h8"/></symbol>
+      <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 3v17h17M8 15l4-6 4 3 5-8"/></symbol>
+      <symbol id="i-send" viewBox="0 0 24 24"><path d="m3 10 18-7-6 18-4-8Zm8 3L21 3"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 4 12 8-12 8Z"/></symbol>
+      <symbol id="i-note" viewBox="0 0 24 24"><path d="M10 18V4l10-2v14M10 7l10-2"/><ellipse cx="6.5" cy="18.5" rx="3.5" ry="2.5"/><ellipse cx="16.5" cy="16.5" rx="3.5" ry="2.5"/></symbol>
+      <symbol id="steer-mark" viewBox="0 0 24 28"><path d="m17 2-12 6a3 3 0 0 0 0 5l9 4-9 5a2.5 2.5 0 0 0 2 5l12-7a3 3 0 0 0-1-5l-9-4 10-5a2.5 2.5 0 0 0-2-4Z" fill="#7860f8"/><path d="m5 13 9 4-5 3-6-4Z" fill="#c7bbff"/><path d="m14 17 5-3 2 3-3 3Z" fill="#ffd795"/></symbol>
+    </defs>
+  </svg>
+
+  <div class="layout">
+    <main class="board" aria-label="Rovi 折纸角色与动效展示">
+      <div class="top-row">
+        <section class="intro" aria-labelledby="title">
+          <div class="intro-copy">
+            <h1 id="title">Rovi · <span>Fold</span></h1>
+            <p class="tagline">极简折叠体，专为 SaaS 场景设计</p>
+            <p class="intro-description">保留 Fold 的核心折叠概念与辨识度，<br>同时采用极简几何结构，确保在真实 UI 中<br>易于实现、轻量流畅、清晰可辨。</p>
+          </div>
+          <div class="hero-art" id="hero-art"><div data-mascot data-role="hero" data-state="idle" data-expression="default"></div><span class="hero-caption">点击下方状态，与 Rovi 互动</span></div>
+          <div class="features">
+            <div class="feature"><div class="feature-icon"><svg class="icon"><use href="#i-spark"/></svg></div><strong>简洁结构</strong><small>仅 4 个可动画部件</small></div>
+            <div class="feature"><div class="feature-icon"><svg class="icon"><use href="#i-cube"/></svg></div><strong>轻量实现</strong><small>SVG + CSS 动画</small></div>
+            <div class="feature"><div class="feature-icon"><svg class="icon"><use href="#i-rocket"/></svg></div><strong>多场景适配</strong><small>从 16px 到 128px</small></div>
+          </div>
+        </section>
+        <section class="panel structure" aria-labelledby="structure-title">
+          <h2 class="panel-heading" id="structure-title">结构拆解 <span>（4 个部件）</span></h2>
+          <button class="quiet-button structure-control" id="assemble" aria-pressed="false">合拢</button>
+          <div class="parts-stage" id="parts-stage">
+            <svg class="parts-lines" viewBox="0 0 300 289" fill="none" aria-hidden="true"><path d="M125 64 63 159m113-94 59 100M82 199l53 23m63-11 28-15" stroke="#c8baff" stroke-dasharray="2 2"/></svg>
+            <div data-mascot data-state="idle" data-expression="default" class="static"></div>
+            <div class="part-label label-face"><b>1</b> 面部<small>（表情变化）</small></div>
+            <div class="part-label label-left"><b>2</b> 左翼<small>（旋转）</small></div>
+            <div class="part-label label-body"><b>3</b> 主体<small>（轻微位移 / 旋转）</small></div>
+            <div class="part-label label-right"><b>4</b> 右翼<small>（旋转）</small></div>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel states" aria-labelledby="states-title">
+        <div class="heading-row"><h2 class="panel-heading" id="states-title">核心状态动画 <span>（实际可实现）</span></h2><button class="playback" id="motion-toggle" aria-pressed="false"><svg class="icon"><use href="#i-pause"/></svg><span>暂停动效</span></button></div>
+        <div class="state-grid" id="state-grid"></div>
+      </section>
+
+      <div class="middle-row">
+        <section class="panel expressions" aria-labelledby="expressions-title"><h2 class="panel-heading" id="expressions-title">表情系统 <span>（面部）</span></h2><div class="expression-grid" id="expression-grid"></div></section>
+        <section class="panel sizes" aria-labelledby="sizes-title"><h2 class="panel-heading" id="sizes-title">尺寸适配 <span>（不同场景）</span></h2><div class="size-grid" id="size-grid"></div></section>
+      </div>
+
+      <div class="bottom-row">
+        <section class="panel timeline" aria-labelledby="timeline-title"><div class="timeline-heading"><h2 class="panel-heading" id="timeline-title">动画示例 <span>（简化版）</span></h2><button class="timeline-toggle" id="timeline-toggle" aria-pressed="false"><svg class="icon"><use href="#i-play"/></svg><span>播放</span></button></div><div class="frames" id="frames"></div></section>
+        <section class="panel palette" aria-labelledby="palette-title"><h2 class="panel-heading" id="palette-title">配色规范 <span>（与 Steer UI 一致）</span></h2><div class="palette-grid"><div><i class="swatch" style="--swatch:#6366f1"></i><span class="color-name">主色</span><span class="color-value">#6366F1</span></div><div><i class="swatch" style="--swatch:#a78bfa"></i><span class="color-name">辅色</span><span class="color-value">#A78BFA</span></div><div><i class="swatch" style="--swatch:#0f1029"></i><span class="color-name">深色</span><span class="color-value">#0F1029</span></div><div><i class="swatch" style="--swatch:#f3f4f6"></i><span class="color-name">浅色</span><span class="color-value">#F3F4F6</span></div><div><i class="swatch" style="--swatch:#fff"></i><span class="color-name">背景</span><span class="color-value">#FFFFFF</span></div></div></section>
+      </div>
+    </main>
+
+    <aside class="demo-column" aria-label="Steer 界面交互演示">
+      <div class="mini-workspace">
+        <nav class="demo-nav" aria-label="演示导航">
+          <div class="brand"><svg class="brand-mark" aria-hidden="true"><use href="#steer-mark"/></svg>Steer 驭客</div>
+          <div class="nav-items" id="nav-items"></div>
+          <div data-mascot data-state="idle" data-expression="default" class="nav-pet"></div>
+        </nav>
+        <div class="demo-main">
+          <section class="greeting"><div data-mascot data-role="companion" data-state="success" data-expression="default"></div><h2 id="greeting-title">早上好，Aaron</h2><p id="greeting-description">今天有 3 条高意向线索<br>需要你处理。</p><button class="primary-button" id="start-work"><span>开始处理</span><svg class="icon"><use href="#i-chevron"/></svg></button></section>
+          <section class="current-work" aria-labelledby="work-title"><h3 id="work-title">当前工作</h3><div class="work-list" id="work-list"></div></section>
+        </div>
+      </div>
+      <section class="assistant-panel" aria-label="与 Rovi 对话">
+        <div class="assistant-head"><div data-mascot data-role="companion" data-state="idle" data-expression="default"></div><div><strong>Rovi</strong><span class="assistant-status"><i class="status-dot"></i><span id="assistant-status" role="status">正在分析…</span></span></div></div>
+        <div class="chat-area" id="chat-area" role="log" aria-live="polite" aria-relevant="additions"><p class="chat-message">我已经找到 3 条高意向线索，<br>是否帮你生成跟进计划？</p></div>
+        <div class="chat-actions"><button class="chat-action" data-action="leads"><span class="action-icon"><svg class="icon"><use href="#i-lock"/></svg></span>查看线索<svg class="icon"><use href="#i-chevron"/></svg></button><button class="chat-action" data-action="plan"><span class="action-icon"><svg class="icon"><use href="#i-check"/></svg></span>生成跟进计划<svg class="icon"><use href="#i-chevron"/></svg></button><button class="chat-action" data-action="profile"><span class="action-icon"><svg class="icon"><use href="#i-chart"/></svg></span>分析客户画像<svg class="icon"><use href="#i-chevron"/></svg></button></div>
+        <form class="chat-form" id="chat-form"><input id="chat-input" aria-label="向 Rovi 提问" placeholder="向 Rovi 提问…" maxlength="500" autocomplete="off" required><button class="send-button" aria-label="发送消息"><svg class="icon"><use href="#i-send"/></svg></button></form>
+      </section>
+      <div class="completion" id="completion" role="status"><div data-mascot data-state="idle" data-expression="default"></div><div><strong>任务完成</strong><p id="completion-message">已为你整理 3 条高意向线索</p></div><button class="dismiss" id="dismiss" aria-label="关闭任务完成提示"><svg class="icon"><use href="#i-close"/></svg></button></div>
+      <p class="demo-notice">交互演示 · 业务数据为虚构示例</p>
+    </aside>
+  </div>
+
+  <script>
+    'use strict';
+    const states = [
+      { id: 'idle', label: '默认', detail: '微微浮动', expression: 'default' },
+      { id: 'thinking', label: '思考', detail: '左右翼轻微摆动', expression: 'thinking' },
+      { id: 'working', label: '执行', detail: '身体前倾 + 翼轻微振动', expression: 'focused' },
+      { id: 'success', label: '完成', detail: '双翼展开 + 弹跳', expression: 'happy' },
+      { id: 'alert', label: '注意', detail: '单侧翼抬起', expression: 'confused' },
+      { id: 'waiting', label: '等待', detail: '轻微呼吸', expression: 'default' },
+      { id: 'sleeping', label: '睡眠', detail: '双翼收拢', expression: 'sleeping' }
+    ];
+    const expressions = [['default', '默认'], ['thinking', '思考'], ['happy', '开心'], ['focused', '专注'], ['confused', '疑问'], ['angry', '生气'], ['sleeping', '睡眠']];
+    const icon = (name) => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+
+    function faceMarkup() {
+      return `<g class="rovi-face">
+        <path d="M94 150C103 130 133 129 160 141C190 154 210 178 204 198C198 218 163 220 134 208C104 196 82 175 94 150Z" fill="url(#face-rim)"/>
+        <path d="M97 151C106 133 133 132 159 144C187 157 207 179 201 197C195 215 164 217 135 205C107 194 86 175 97 151Z" fill="url(#face-glass)" stroke="#110b30" stroke-width="1.5"/>
+        <path d="M102 147C116 132 142 136 164 148" fill="none" stroke="#aa92ff" stroke-opacity=".25" stroke-width="1.3"/>
+        <g class="rovi-eyes" fill="none" stroke="#bd9aff" stroke-width="11" stroke-linecap="round" filter="url(#eye-glow)" opacity=".8">${eyeMarkup()}</g>
+        <g class="rovi-eyes" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">${eyeMarkup()}</g>
+      </g>`;
+    }
+
+    function eyeMarkup() {
+      return `<g class="rovi-eye rovi-eye-default"><path d="m119 153 2 25m40-15 2 27"/></g>
+        <g class="rovi-eye rovi-eye-thinking"><path d="m126 169 4-1m36 14 6-1"/></g>
+        <g class="rovi-eye rovi-eye-happy"><path d="M123 172q4-11 10 0m31 13q4-11 10 0"/></g>
+        <g class="rovi-eye rovi-eye-focused"><path d="m123 161 9 8-8 5m50 2-9 3 8 8" stroke-width="4"/></g>
+        <g class="rovi-eye rovi-eye-confused" stroke-width="4"><path d="M123 160c0-7 12-6 11 1s-7 4-6 11m1 7v.5m34-6c0-7 12-6 11 1s-7 4-6 11m1 7v.5"/></g>
+        <g class="rovi-eye rovi-eye-angry"><path d="m122 163 11 8-9 3m50 0-10 4 9 9" stroke-width="4"/></g>
+        <g class="rovi-eye rovi-eye-sleeping"><path d="M122 169q5 9 12 2m29 11q6 9 12 2" stroke-width="4"/></g>`;
+    }
+
+    function mascotMarkup({ state = 'idle', expression = 'default', extraClass = '', role = '', faceOnly = false } = {}) {
+      if (faceOnly) {
+        const eyes = `<g class="rovi-eye rovi-eye-default"><path d="M37 29v16m40-16v16"/></g>
+          <g class="rovi-eye rovi-eye-thinking"><path d="M35 38h5m35 0q5-5 10 0"/></g>
+          <g class="rovi-eye rovi-eye-happy"><path d="M31 39q6-14 12 0m29 0q6-14 12 0"/></g>
+          <g class="rovi-eye rovi-eye-focused"><path d="m31 29 10 8-10 7m52-15-10 8 10 7" stroke-width="4"/></g>
+          <g class="rovi-eye rovi-eye-confused" stroke-width="4"><path d="M31 29c0-8 14-8 14 0s-7 5-7 12m0 7v.5M72 29c0-8 14-8 14 0s-7 5-7 12m0 7v.5"/></g>
+          <g class="rovi-eye rovi-eye-angry"><path d="m30 30 12 6-10 7m52-13-12 6 10 7" stroke-width="4"/></g>
+          <g class="rovi-eye rovi-eye-sleeping"><path d="M31 36q6 10 13 0m28 0q6 10 13 0" stroke-width="4"/></g>`;
+        return `<svg class="mascot face-only ${extraClass}" data-expression="${expression}" viewBox="0 0 116 75" aria-hidden="true"><path d="M8 37C8 17 25 8 57 8s50 9 50 29-18 28-50 28S8 57 8 37Z" fill="url(#face-glass)" stroke="url(#face-rim)" stroke-width="2.5"/><path d="M18 26C32 10 78 11 96 25" fill="none" stroke="#b4a0ff" stroke-width="1" opacity=".3"/><g fill="none" stroke="#b791ff" stroke-width="10" stroke-linecap="round" filter="url(#eye-glow)">${eyes}</g><g fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">${eyes}</g></svg>`;
+      }
+      return `<svg class="mascot ${extraClass}" data-state="${state}" data-expression="${expression}" ${role ? `data-role="${role}"` : ''} viewBox="0 0 300 280" aria-hidden="true">
+        <ellipse class="rovi-shadow" cx="155" cy="252" rx="93" ry="14" fill="url(#ground-shadow)"/>
+        <g class="rovi-rig">
+          <g class="rovi-wing-right" filter="url(#paper-shadow)">
+            <path d="m151 94 120-62q5-4 3 3l-2 142-51 29Z" fill="url(#paper-right)" stroke="#c1b2ff" stroke-width="1.2" stroke-linejoin="round"/>
+            <path d="m271 32-42 96 43 49Z" fill="#f2efff" fill-opacity=".75"/>
+            <path d="m151 94 78 34 42-96Z" fill="url(#paper-right)"/>
+            <path d="m271 32-42 96" stroke="#f9f7ff" stroke-width="1.2"/>
+            <circle cx="272" cy="32" r="1.5" fill="#9b81fa"/>
+          </g>
+          <g class="rovi-wing-left" filter="url(#paper-shadow)">
+            <path d="M32 21q-5-3-3 4l62 148 49-64Z" fill="url(#paper-left)" stroke="#ad98fb" stroke-width="1.2" stroke-linejoin="round"/>
+            <path d="m31 23 109 86-49 64Z" fill="#f7f3ff" fill-opacity=".08"/>
+            <path d="m31 23 60 150-10-33Z" fill="#d2c4ff" fill-opacity=".6"/>
+            <path d="m31 23 109 86" fill="none" stroke="#fff" stroke-opacity=".85" stroke-width="1.3"/>
+            <circle cx="30" cy="21" r="1.6" fill="#a68afb"/>
+          </g>
+          <g class="rovi-body">
+            <path d="M91 151C102 130 119 117 139 109L200 159 224 224C202 238 131 219 102 194C89 181 84 166 91 151Z" fill="url(#paper-core)" stroke="#a38aed" stroke-width=".8"/>
+            <path d="M92 155C103 135 119 118 139 109L200 159 202 190C164 188 114 175 92 155Z" fill="url(#face-glass)"/>
+            <path d="M100 183C125 202 175 216 224 224L272 177 173 136Z" fill="url(#paper-front)"/>
+            <path d="m224 224-20-63 68 16Z" fill="#e8e1ff"/>
+            <path d="M103 195C135 219 199 236 224 224" fill="none" stroke="#f5f0ff" stroke-width="1.3"/>
+          </g>
+          ${faceMarkup()}
+          <g class="rovi-body">
+            <path d="M31 21C116 66 225 118 272 177L224 224C187 142 112 81 31 21Z" fill="url(#paper-front)" stroke="#eee9ff" stroke-width="1.1" stroke-linejoin="round"/>
+            <path d="M31 21C116 66 225 118 272 177C201 147 116 83 31 21Z" fill="#fdfcff"/>
+            <path d="M194 153C208 177 217 201 224 224L272 177Z" fill="#f3f0ff"/>
+            <path d="M31 21C116 83 201 147 272 177" fill="none" stroke="#fff" stroke-width="1.4"/>
+            <path d="m242 173 8 4q3 1 0 4l-4 2-3 6q-2 3-4 0l2-7-3-4q-2-5 4-5Z" fill="none" stroke="#8063f6" stroke-width="2.8" stroke-linejoin="round"/>
+            <circle cx="272" cy="177" r="1.4" fill="#9678e9"/><circle cx="224" cy="224" r="1.4" fill="#a28be5"/>
+          </g>
+        </g>
+        <g class="rovi-symbol speed-lines" fill="none" stroke="#b9a5fa" stroke-width="3" stroke-linecap="round" opacity=".35"><path d="m21 142 39 14m-45 2 43 15m-33 4 32 11"/></g>
+        <g class="rovi-symbol success-rays" fill="none" stroke="#ffbd32" stroke-width="5" stroke-linecap="round"><path d="m33 56 14 5m0-30 9 13M27 39l13 9"/></g>
+        <g class="rovi-symbol alert-mark" transform="rotate(19 244 42)"><rect x="234" y="16" width="20" height="48" rx="10" fill="#8060ff"/><path d="M244 24v20m0 11v1" stroke="white" stroke-width="6" stroke-linecap="round"/></g>
+        <g class="rovi-symbol clock-mark" fill="none" stroke="#7b59ff" stroke-width="4"><circle cx="245" cy="48" r="22"/><path class="clock-hand" d="M245 34v14l10 4" stroke-linecap="round"/></g>
+        <g class="rovi-symbol sleep-mark" fill="none" stroke="#8b6aff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"><path d="M227 52h13l-13 17h13m9-43h11l-11 15h11"/></g>
+      </svg>`;
+    }
+
+    document.querySelectorAll('[data-mascot]').forEach((slot) => {
+      const svg = mascotMarkup({ state: slot.dataset.state, expression: slot.dataset.expression, extraClass: slot.className, role: slot.dataset.role });
+      slot.outerHTML = svg;
+    });
+    document.querySelector('#parts-stage > .mascot').setAttribute('viewBox', '-20 0 350 280');
+    document.getElementById('state-grid').innerHTML = states.map((state) => `<button class="state-card" data-select-state="${state.id}" aria-pressed="${state.id === 'idle'}" aria-label="${state.label}：${state.detail}">${mascotMarkup({ state: state.id, expression: state.expression })}<strong>${state.label}</strong><small>${state.detail}</small></button>`).join('');
+    document.getElementById('expression-grid').innerHTML = expressions.map(([id, label]) => `<button class="expression" data-select-expression="${id}" aria-label="${label}表情" aria-pressed="${id === 'default'}">${mascotMarkup({ expression: id, faceOnly: true })}<span>${label}</span></button>`).join('');
+    document.getElementById('size-grid').innerHTML = [[128, '英雄区域/空状态', 98], [64, '对话/弹窗', 64], [32, '侧边栏', 40], [24, '列表/通知', 30], [16, 'Favicon', 22]].map(([size, label, display]) => `<div class="size-sample"><div class="size-image" style="--size:${display}px">${mascotMarkup({ extraClass: 'static' })}</div><strong>${size}px</strong><small>${label}</small></div>`).join('');
+    const foldFrames = [[0, 0, 0], [-5, 4, -3], [-13, 8, -7], [-7, 14, -4], [0, 0, 0]];
+    document.getElementById('frames').innerHTML = foldFrames.map(([left, right, tilt], index) => `${index ? `<span class="frame-arrow">${icon('arrow')}</span>` : ''}<button class="frame" data-frame="${index}" aria-label="查看 ${index * 200} 毫秒动画姿态" aria-pressed="${index === 0}" style="--fold-left:${left}deg;--fold-right:${right}deg;--tilt:${tilt}deg;--delay:${index * -.2}s">${mascotMarkup({ extraClass: 'static' })}<small>${index * 200}ms</small></button>`).join('');
+
+    let selectedState = 'idle';
+    let selectedExpression = 'default';
+    const hero = document.querySelector('[data-role=hero]');
+    const companions = [...document.querySelectorAll('[data-role=companion]')];
+    const stateStatus = document.getElementById('assistant-status');
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let motionPaused = reducedMotion.matches;
+    let timelineTimer = null;
+    let timelineIndex = 0;
+    let busyTimer = null;
+    let progressTimer = null;
+
+    function selectExpression(expression) {
+      selectedExpression = expression;
+      [hero, ...companions].forEach((mascot) => { mascot.dataset.expression = expression; });
+      document.querySelectorAll('[data-select-expression]').forEach((button) => { button.setAttribute('aria-pressed', String(button.dataset.selectExpression === expression)); });
+    }
+
+    function selectState(id, { updateStatus = true, stopSequence = true } = {}) {
+      if (stopSequence) stopTimeline();
+      const state = states.find((entry) => entry.id === id);
+      selectedState = id;
+      hero.querySelectorAll('.rovi-rig,.rovi-wing-left,.rovi-wing-right').forEach((part) => { part.style.removeProperty('transform'); part.style.removeProperty('animation'); });
+      [hero, ...companions].forEach((mascot) => { mascot.dataset.state = id; });
+      selectExpression(state.expression);
+      document.querySelectorAll('[data-select-state]').forEach((button) => { button.setAttribute('aria-pressed', String(button.dataset.selectState === id)); });
+      if (updateStatus) stateStatus.textContent = ({ idle: '随时为你效劳', thinking: '让我想一想…', working: '正在处理…', success: '处理完成', alert: '有一件事需要注意', waiting: '等待你的下一步', sleeping: '休息一下，稍后见' })[id];
+    }
+
+    document.getElementById('state-grid').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-select-state]');
+      if (button) selectState(button.dataset.selectState);
+    });
+    document.getElementById('expression-grid').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-select-expression]');
+      if (button) selectExpression(button.dataset.selectExpression);
+    });
+    document.getElementById('assemble').addEventListener('click', (event) => {
+      const assembled = document.getElementById('parts-stage').classList.toggle('assembled');
+      event.currentTarget.setAttribute('aria-pressed', String(assembled));
+      event.currentTarget.textContent = assembled ? '拆解' : '合拢';
+    });
+
+    function updateMotion() {
+      document.body.classList.toggle('motion-paused', motionPaused);
+      const toggle = document.getElementById('motion-toggle');
+      toggle.setAttribute('aria-pressed', String(motionPaused));
+      toggle.innerHTML = `${icon(motionPaused ? 'play' : 'pause')}<span>${motionPaused ? '播放动效' : '暂停动效'}</span>`;
+      if (motionPaused) stopTimeline();
+    }
+    document.getElementById('motion-toggle').addEventListener('click', () => { motionPaused = !motionPaused; updateMotion(); });
+    reducedMotion.addEventListener('change', () => { motionPaused = reducedMotion.matches; updateMotion(); });
+    updateMotion();
+
+    function showFrame(index) {
+      timelineIndex = index;
+      const [left, right, tilt] = foldFrames[index];
+      hero.querySelector('.rovi-rig').style.animation = 'none';
+      hero.querySelector('.rovi-rig').style.transform = `rotate(${tilt}deg)`;
+      hero.querySelector('.rovi-wing-left').style.animation = 'none';
+      hero.querySelector('.rovi-wing-left').style.transform = `rotate(${left}deg)`;
+      hero.querySelector('.rovi-wing-right').style.animation = 'none';
+      hero.querySelector('.rovi-wing-right').style.transform = `rotate(${right}deg)`;
+      document.querySelectorAll('[data-frame]').forEach((button) => { button.setAttribute('aria-pressed', String(Number(button.dataset.frame) === index)); });
+    }
+    function stopTimeline() {
+      clearInterval(timelineTimer);
+      timelineTimer = null;
+      document.body.classList.remove('timeline-playing');
+      const button = document.getElementById('timeline-toggle');
+      button.setAttribute('aria-pressed', 'false');
+      button.innerHTML = `${icon('play')}<span>播放</span>`;
+    }
+    document.getElementById('frames').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-frame]');
+      if (!button) return;
+      stopTimeline();
+      selectState('idle', { updateStatus: false });
+      showFrame(Number(button.dataset.frame));
+    });
+    document.getElementById('timeline-toggle').addEventListener('click', (event) => {
+      if (timelineTimer) { stopTimeline(); return; }
+      selectState('idle', { updateStatus: false });
+      if (reducedMotion.matches || motionPaused) { showFrame((timelineIndex + 1) % foldFrames.length); return; }
+      event.currentTarget.setAttribute('aria-pressed', 'true');
+      event.currentTarget.innerHTML = `${icon('pause')}<span>暂停</span>`;
+      document.body.classList.add('timeline-playing');
+      showFrame(0);
+      timelineTimer = setInterval(() => showFrame((timelineIndex + 1) % foldFrames.length), 200);
+    });
+
+    const heroArt = document.getElementById('hero-art');
+    heroArt.addEventListener('pointermove', (event) => {
+      if (reducedMotion.matches || motionPaused) return;
+      const bounds = heroArt.getBoundingClientRect();
+      hero.style.setProperty('--look-x', `${((event.clientX - bounds.left) / bounds.width - .5) * 6}px`);
+    });
+    heroArt.addEventListener('pointerleave', () => hero.style.setProperty('--look-x', '0px'));
+
+    const navItems = [['home', '首页'], ['file', '线索'], ['users', '客户'], ['content', '内容'], ['chat', '账号'], ['task', '任务']];
+    document.getElementById('nav-items').innerHTML = navItems.map(([id, label], index) => `<button class="nav-item" data-nav="${id}" ${index === 0 ? 'aria-current="page"' : ''}>${icon(id)}<span>${label}</span></button>`).join('');
+    const workRows = [['red', '小红书', '小红书评论抓取', 320, 500], ['green', 'chat', '线索意图分析', 18, 20], ['dark', 'note', '抖音评论监测', 120, 200]];
+    function renderWork(progress = 0) {
+      document.getElementById('work-list').innerHTML = workRows.map(([platform, mark, label, initial, total]) => {
+        const current = Math.round(initial + (total - initial) * progress);
+        return `<div class="work-row"><span class="platform platform-${platform}">${platform === 'red' ? mark : icon(mark)}</span><span class="work-label">${label}</span><div class="work-metric">${current}/${total}<div class="progress-track" role="progressbar" aria-label="${label}" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${current}"><div class="progress-fill" style="--progress:${current / total}"></div></div></div></div>`;
+      }).join('');
+    }
+    renderWork();
+
+    function addMessage(text, user = false) {
+      const chat = document.getElementById('chat-area');
+      const message = document.createElement('p');
+      message.className = `chat-message${user ? ' user' : ''}`;
+      message.textContent = text;
+      chat.append(message);
+      while (chat.children.length > 8) chat.firstElementChild.remove();
+      chat.scrollTop = chat.scrollHeight;
+    }
+
+    const replies = {
+      leads: '示例线索：① 预算 20–25 万，想了解纯电 SUV；② 计划本月到店试驾；③ 正在比较置换方案。你想先跟进哪一位？',
+      plan: '示例跟进计划已整理：先确认预算与购车时间，再按需求准备车型资料，最后邀请到店试驾。所有对外消息都需要你确认。',
+      profile: '示例客户画像：正在比较车型的首次购车人群，重点关注预算、续航和试驾体验。建议先询问使用场景，再介绍匹配车型。',
+      content: '可以先准备一篇「第一次试驾需要注意什么」的内容。示例流程：明确人群 → 整理真实资料 → 生成草稿 → 人工审核。',
+      account: '这里展示账号状态动效。实际使用时，Rovi 可以用等待、执行和注意三种状态，清晰表达当前进度。',
+      task: '当前有三项演示任务：评论抓取、意图分析和评论监测。点击「开始处理」可以体验完整的执行到完成动效。',
+      default: '我在。这是 Rovi 的本地交互演示，你可以让我查看线索、生成跟进计划或分析客户画像，也可以在左侧切换我的动作与表情。'
+    };
+    function localAction(action, { userMessage = '', startProgress = false } = {}) {
+      clearTimeout(busyTimer);
+      clearInterval(progressTimer);
+      if (userMessage) addMessage(userMessage, true);
+      selectState(startProgress ? 'working' : 'thinking');
+      const start = document.getElementById('start-work');
+      start.disabled = true;
+      start.querySelector('span').textContent = startProgress ? '正在处理…' : '正在思考…';
+      if (startProgress) {
+        let step = 0;
+        renderWork(0);
+        progressTimer = setInterval(() => { step += 1; renderWork(Math.min(step / 8, 1)); }, 200);
+      }
+      busyTimer = setTimeout(() => {
+        clearInterval(progressTimer);
+        if (startProgress) renderWork(1);
+        addMessage(replies[action] || replies.default);
+        selectState('success');
+        start.disabled = false;
+        start.querySelector('span').textContent = '再次体验';
+        const notice = document.getElementById('completion');
+        notice.hidden = false;
+        document.getElementById('completion-message').textContent = ({ leads: '已整理 3 条示例线索', plan: '示例跟进计划已准备好', profile: '示例客户画像已整理' })[action] || '本次交互演示已完成';
+        busyTimer = null;
+      }, startProgress ? 1800 : 950);
+    }
+    document.getElementById('start-work').addEventListener('click', () => localAction('leads', { startProgress: true }));
+    document.querySelectorAll('[data-action]').forEach((button) => button.addEventListener('click', () => localAction(button.dataset.action)));
+    document.getElementById('dismiss').addEventListener('click', () => { document.getElementById('completion').hidden = true; document.getElementById('start-work').focus({ preventScroll: true }); });
+    document.getElementById('chat-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const input = document.getElementById('chat-input');
+      const message = input.value.trim();
+      if (!message) { input.setCustomValidity('请输入你想问 Rovi 的问题。'); input.reportValidity(); return; }
+      const action = /计划|跟进/.test(message) ? 'plan' : /画像|客户|分析/.test(message) ? 'profile' : /线索/.test(message) ? 'leads' : /内容|文案/.test(message) ? 'content' : 'default';
+      input.value = '';
+      localAction(action, { userMessage: message });
+    });
+    document.getElementById('chat-input').addEventListener('input', (event) => event.currentTarget.setCustomValidity(''));
+    document.getElementById('nav-items').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-nav]');
+      if (!button) return;
+      document.querySelectorAll('[data-nav]').forEach((item) => item.removeAttribute('aria-current'));
+      button.setAttribute('aria-current', 'page');
+      const views = {
+        home: ['早上好，Aaron', '今天有 3 条高意向线索\n需要你处理。', '当前工作'],
+        file: ['发现新机会', '3 条示例线索已整理，\n从客户需求开始跟进。', '线索发现进度'],
+        users: ['了解你的客户', '从预算、时间和场景，\n找到合适的沟通方式。', '客户分析进度'],
+        content: ['让好内容发生', '从真实资料出发，\n准备下一篇内容。', '内容任务进度'],
+        chat: ['账号井然有序', '留意账号登录与状态，\n让每一步都有反馈。', '账号工作进度'],
+        task: ['交给 Rovi 吧', '三项示例任务，\n每一步进度都看得见。', '当前工作']
+      };
+      const [title, description, heading] = views[button.dataset.nav];
+      document.getElementById('greeting-title').textContent = title;
+      const descriptionNode = document.getElementById('greeting-description');
+      descriptionNode.textContent = description;
+      descriptionNode.style.whiteSpace = 'pre-line';
+      document.getElementById('work-title').textContent = heading;
+      if (button.dataset.nav !== 'home') addMessage(replies[({ file: 'leads', users: 'profile', content: 'content', chat: 'account', task: 'task' })[button.dataset.nav]]);
+    });
+
+    const visibilityObserver = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => entry.target.classList.toggle('is-offscreen', !entry.isIntersecting));
+    }, { rootMargin: '50px' });
+    document.querySelectorAll('.mascot').forEach((mascot) => visibilityObserver.observe(mascot));
+    document.addEventListener('visibilitychange', () => {
+      document.body.classList.toggle('page-hidden', document.hidden);
+      if (document.hidden) stopTimeline();
+    });
+  </script>
+</body>
+</html>

@@ -1,3 +1,8 @@
+import { recoverCreations, closeCreations } from '../operator/content-creation.ts';
+import { OpenRouterLlmProvider } from '../providers/llm/openrouter.ts';
+import { createSceneImages } from '../providers/scene-images/index.ts';
+import { createContentImages } from '../providers/content-images/index.ts';
+import { recoverWorkerTasks, closeWorkerTasks } from '../operator/workers.ts';
 /**
  * Process bootstrap (ARCHITECTURE §10.5): one call wires the persistent database, providers, skills, workflows,
  * scheduler and operator from a validated AppConfig.
@@ -58,10 +63,10 @@ function buildXhsProvider(config: AppConfig, db: Db, clock: Clock): XhsProvider 
   if (cfg.kind === 'mcp') {
     const accountRow = (accountId: string) =>
       db.table('xhs_accounts').get(accountId) ?? db.table('xhs_accounts').findOne({ platform_account_id: accountId });
-    const resolveAccount = (internalAccountId: string): string | null => db.table('xhs_accounts').get(internalAccountId)?.platform_account_id ?? null;
+    const resolveAccount = (internalAccountId: string): string | null => db.table('xhs_accounts').get(internalAccountId)?.platform_account_id ?? db.get<{ platform_account_id: string }>('SELECT platform_account_id FROM account_onboarding WHERE id = ?', internalAccountId)?.platform_account_id ?? null;
     const token = config.xhs_default_token ?? undefined;
     const resolveEndpoint = (accountId: string): McpEndpointConfig | null => {
-      const url = accountRow(accountId)?.mcp_endpoint_url;
+      const url = accountRow(accountId)?.mcp_endpoint_url ?? db.get<{ endpoint: string }>('SELECT endpoint FROM account_onboarding WHERE id = ?', accountId)?.endpoint;
       if (!url) return null;
       return token ? { url, token } : { url };
     };
@@ -94,12 +99,19 @@ export async function createRuntime(config: AppConfig, opts: CreateRuntimeOption
     const decision = opts.decision ?? createDecisionProvider(config.decision_env);
     const skills = registerAllSkills(new SkillRegistry());
     const ctx = createAppContext({ db, clock, xhs, llm, decision, skills, log });
+    if (config.app_env !== 'test') ctx.contentImages = createContentImages(config.data_dir);
+    ctx.sceneImages = createSceneImages(config.data_dir, config.image_env ?? {});
+
+    const imageEnv = config.image_env ?? {};
+    ctx.creationLlm = llm.status().status === 'AVAILABLE' ? llm : imageEnv.AI_GATEWAY_API_KEY ? new OpenRouterLlmProvider({apiKey:imageEnv.AI_GATEWAY_API_KEY, baseUrl:'https://ai-gateway.vercel.sh/v1', model:imageEnv.STUDIO_TEXT_MODEL || 'openai/gpt-4.1-mini', maxRetries:0}) : llm;
+    recoverCreations(ctx);
 
     const workflows = buildWorkflows();
     const missing = missingScheduledWorkflows(workflows);
     if (missing.length > 0) throw new Error(`workflows missing for the daily schedule: ${missing.join(', ')}`);
     const engine = new WorkflowEngine(workflows);
     const recovered = engine.recoverInterrupted(ctx);
+    recoverWorkerTasks(ctx);
     const scheduler = new Scheduler(engine);
     const operator = new AutomotiveOperator(engine);
 
@@ -174,10 +186,12 @@ export async function createRuntime(config: AppConfig, opts: CreateRuntimeOption
         if (closed) return;
         closed = true;
         stopScheduler();
+        closeCreations(ctx);
         const pending = ticking as Promise<void> | null;
         if (pending) {
           await Promise.race([pending, new Promise<void>((resolve) => setTimeout(resolve, CLOSE_WAIT_MS).unref())]);
         }
+        await closeWorkerTasks(ctx);
         db.close();
         log.info('runtime.closed', {});
       },

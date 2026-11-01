@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { leadDetailPage } from '../../../src/server/pages/leads.ts';
 import { conversationsPage, conversationDetailPage } from '../../../src/server/pages/conversations.ts';
 import { userIdFromProfileLink } from '../../../src/server/api/sales.ts';
 import type { PageEnv } from '../../../src/server/pages/shell.ts';
@@ -64,6 +65,29 @@ function seedContacted(ctx: TestContext, dealerId: string, user: string, replied
   return { leadId: lead.id, accountId: assignment.account_id, conversationId };
 }
 
+function seedDraft(ctx: TestContext, conversationId: string, id: string, content: string): void {
+  ctx.db.table('conversation_messages').insert({
+    id,
+    conversation_id: conversationId,
+    direction: 'outbound',
+    content,
+    intents: [],
+    extracted: {},
+    status: 'draft',
+    fact_refs: [],
+    provider_message_id: null,
+    engine: 'rules',
+    created_at: ctx.clock.iso(),
+  });
+}
+
+function historyAndWorkbench(html: string): { history: string; workbench: string } {
+  const historyStart = html.indexOf('class="im-thread"');
+  const workbenchStart = html.indexOf('class="cv-workbench"');
+  assert.ok(historyStart >= 0 && workbenchStart > historyStart, 'the thread has distinct history and reply work areas');
+  return { history: html.slice(historyStart, workbenchStart), workbench: html.slice(workbenchStart) };
+}
+
 describe('对话 inbox', () => {
   it('lists people like a message app: a thread, someone still waiting, and the ones needing a person first', () => {
     const ctx = createTestContext();
@@ -90,7 +114,7 @@ describe('对话 inbox', () => {
     const html = render(ctx, dealerId);
     // An empty pane states what is true and offers the one next step; how the flow works is behind the page's 「?」.
     assert.match(html, /还没有发出过私信/);
-    assert.match(html, /去线索页发第一条/);
+    assert.match(html, /查看客户线索/);
     assert.match(html, /客户回的话要你贴进来/, 'the step the platform forces on a human is still disclosed');
     assert.doesNotMatch(html, /class="flow"/, 'no numbered four-card diagram fills the empty pane');
   });
@@ -116,17 +140,78 @@ describe('对话 inbox', () => {
     const html = renderThread(ctx, conversationId);
     assert.match(html, /class="im-msg is-out"[\s\S]*您好，看到您在关注宝马i3/, 'our sent DM is in the thread, on our side');
     assert.match(html, /class="im-msg is-in"[\s\S]*这周六能去看车吗/, 'their reply is on theirs');
-    assert.match(html, /AI 回复草稿 · 未发送/);
+    assert.match(html, /Rovi 起草 · 未发送/);
     assert.match(html, /\/api\/messages\/msg_draft\/approve/);
     assert.match(html, /\/api\/messages\/msg_draft\/mark-sent/);
     assert.match(html, /客户在还价，需要销售接手/, 'the handoff reason is on the thread, not buried');
-    assert.match(html, /客户透露了什么/);
+    assert.match(html, /客户需求/);
 
     // the composer takes the customer's words, bound to that customer and that account
-    assert.match(html, /客户说了什么（把他的原话贴进来）/);
+    assert.match(html, /客户消息原文/);
     assert.match(html, /<input type="hidden" name="platform_user_id" value="u-thread">/);
     assert.match(html, new RegExp(`<input type="hidden" name="account_id" value="${accountId}">`));
     assert.match(html, /data-api="\/api\/conversations\/inbound"/);
+
+    const { history, workbench } = historyAndWorkbench(html);
+    assert.match(history, /这周六能去看车吗/, 'received words remain in the history');
+    assert.doesNotMatch(history, /周六 09:00-18:00 都在，您方便几点？|data-reply-draft|\/api\/messages\/msg_draft\//, 'an unsent reply is never a sent-message bubble');
+    assert.match(workbench, /周六 09:00-18:00 都在，您方便几点？/);
+    assert.match(workbench, /待处理回复/);
+  });
+
+  it('preserves every pending draft outside the history and opens the newest for review', () => {
+    const ctx = createTestContext();
+    const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+    const { conversationId } = seedContacted(ctx, dealerId, 'u-multiple-drafts', '有什么现车');
+    seedDraft(ctx, conversationId, 'msg_pending_older', '这是较早准备的现车回复。');
+    ctx.clock.advance({ minutes: 1 });
+    seedDraft(ctx, conversationId, 'msg_pending_newer', '这是后来准备的到店回复。');
+
+    const { history, workbench } = historyAndWorkbench(renderThread(ctx, conversationId));
+    assert.doesNotMatch(history, /这是较早准备的现车回复|这是后来准备的到店回复|data-reply-draft/);
+    assert.match(workbench, /2 份草稿/);
+    assert.match(workbench, /这是较早准备的现车回复/);
+    assert.match(workbench, /这是后来准备的到店回复/);
+    assert.match(workbench, /\/api\/messages\/msg_pending_older\/approve/);
+    assert.match(workbench, /\/api\/messages\/msg_pending_newer\/approve/);
+    assert.match(workbench, /<details[^>]*\bopen\b[^>]*data-reply-draft="msg_pending_newer"/);
+    assert.doesNotMatch(workbench, /<details[^>]*\bopen\b[^>]*data-reply-draft="msg_pending_older"/);
+  });
+
+  it('offers manual confirmation without another send when the provider outcome is unknown', () => {
+    const ctx = createTestContext();
+    const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+    const { conversationId } = seedContacted(ctx, dealerId, 'u-unknown-send', '周末能到店吗');
+    seedDraft(ctx, conversationId, 'msg_unknown_send', '欢迎到店看看。');
+    ctx.audit.event({
+      actor: 'operator:test', action: 'reply.send_failed', entity_type: 'conversation_message', entity_id: 'msg_unknown_send',
+      details: { status: 'REQUIRES_REVIEW', retryable: false, reason: '发送结果未知，msg_secret123 XHS_DM_SENDER http://127.0.0.1:18060/mcp' },
+    });
+
+    const html = renderThread(ctx, conversationId);
+    assert.match(html, /发送结果待确认/);
+    assert.match(html, /先在小红书核对/);
+    assert.match(html, /\/api\/messages\/msg_unknown_send\/mark-sent/);
+    assert.doesNotMatch(html, /\/api\/messages\/msg_unknown_send\/approve|重试发送/);
+    assert.match(html, /<textarea[^>]*id="reply-text-msg_unknown_send"[^>]*readonly/);
+    assert.doesNotMatch(html, /msg_secret123|XHS_DM_SENDER|127\.0\.0\.1:18060/);
+  });
+
+  it('offers the existing approval action as retry only after a confirmed retryable failure', () => {
+    const ctx = createTestContext();
+    const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+    const { conversationId } = seedContacted(ctx, dealerId, 'u-retry-send', '现在可以来吗');
+    seedDraft(ctx, conversationId, 'msg_retry_send', '欢迎到店看看。');
+    ctx.audit.event({
+      actor: 'operator:test', action: 'reply.send_failed', entity_type: 'conversation_message', entity_id: 'msg_retry_send',
+      details: { status: 'UNAVAILABLE', retryable: true, reason: 'timeout' },
+    });
+
+    const html = renderThread(ctx, conversationId);
+    assert.match(html, /发送失败/);
+    assert.match(html, /data-conversation-action="approve" data-url="\/api\/messages\/msg_retry_send\/approve">重试发送/);
+    assert.match(html, /\/api\/messages\/msg_retry_send\/mark-sent/);
+    assert.doesNotMatch(html, /稍后会自动重试/);
   });
 
   it('keeps the needs-human filter (and the old link), and a stranger can still be registered by hand', () => {
@@ -150,11 +235,43 @@ describe('对话 inbox', () => {
     const ctx = createTestContext();
     const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
     const { leadId, conversationId } = seedContacted(ctx, dealerId, 'u-dnc', '别再发了');
+    seedDraft(ctx, conversationId, 'msg_dnc_pending', '这份旧草稿不应再发送。');
     ctx.db.table('leads').update(leadId, { suppressed: true, suppression_reason: '客户要求勿扰' });
 
     const html = renderThread(ctx, conversationId);
     assert.match(html, /已加入勿扰名单/);
-    assert.doesNotMatch(html, /客户说了什么（把他的原话贴进来）/);
+    assert.doesNotMatch(html, /客户消息原文/);
+    assert.doesNotMatch(html, /data-reply-draft|\/api\/messages\/msg_dnc_pending\//, 'even a remaining draft has no send or record-sent controls');
+    assert.doesNotMatch(historyAndWorkbench(html).history, /这份旧草稿不应再发送/);
+  });
+
+  it('archives discarded unsent replies separately from delivered history', () => {
+    const ctx = createTestContext();
+    const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+    const { leadId, conversationId } = seedContacted(ctx, dealerId, 'u-discarded', '不用再联系');
+    seedDraft(ctx, conversationId, 'msg_discarded', '这份内容从未发给客户。');
+    ctx.db.table('conversation_messages').update('msg_discarded', { status: 'discarded' });
+    ctx.db.table('leads').update(leadId, { suppressed: true });
+    const html = renderThread(ctx, conversationId);
+    const { history, workbench } = historyAndWorkbench(html);
+    assert.doesNotMatch(history, /这份内容从未发给客户/);
+    assert.match(workbench, /已停止使用的草稿/);
+    assert.match(workbench, /以下文字未发送/);
+    assert.match(workbench, /这份内容从未发给客户/);
+    assert.doesNotMatch(html, /\/api\/messages\/msg_discarded\//);
+  });
+
+  it('points a new customer intake to account setup when no active accounts remain', () => {
+    const ctx = createTestContext();
+    const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+    for (const account of ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId })) {
+      ctx.db.table('xhs_accounts').update(account.id, { removed_at: ctx.clock.iso() });
+    }
+
+    const html = render(ctx, dealerId, { new: '1' });
+    assert.match(html, /先添加一个负责账号/);
+    assert.match(html, new RegExp(`href="/accounts\\?dealer=${dealerId}#add-account">添加账号`));
+    assert.doesNotMatch(html, /data-api="\/api\/conversations\/inbound"|<select name="account_id"/, 'an unusable intake form is not offered');
   });
 });
 
@@ -166,4 +283,52 @@ describe('粘贴主页链接登记新客户', () => {
     // Not a link we understand: kept as typed so the person sees their own input in the error, not a mangled one.
     assert.equal(userIdFromProfileLink('https://example.com/a/b/我'), 'https://example.com/a/b/我');
   });
+});
+
+describe('inbound action consequences', () => {
+  it('uses the effective account policy instead of promising save-only behavior', () => {
+    const ctx = createTestContext();
+    const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+    const { leadId, accountId } = seedContacted(ctx, dealerId, 'policy-copy');
+    ctx.db.table('xhs_accounts').update(accountId, { outreach_approval_policy: 'AUTO' });
+    let html = render(ctx, dealerId, { lead: leadId });
+    assert.match(html, /只生成待审回复，不会自动发送/);
+    assert.match(html, /登记并处理消息/);
+    assert.doesNotMatch(html, />保存客户的话<|私信不会自动发出去/);
+    ctx.db.table('xhs_accounts').update(accountId, { outreach_approval_policy: 'REVIEW_REQUIRED' });
+    html = render(ctx, dealerId, { lead: leadId });
+    assert.match(html, /只生成待审回复，不会自动发送/);
+    assert.doesNotMatch(html, /此账号允许自动回复/);
+    const newPerson = render(ctx, dealerId, { new: '1' });
+    assert.match(newPerson, /data-inbound-consequence=/);
+  });
+});
+
+
+it('missing conversation shows recovery and never exposes another dealer customer', () => {
+  const ctx = createTestContext();
+  const dealers = loadDealerFixture(ctx);
+  const dealer = dealerIdByKey(dealers, 'hz-bmw');
+  const lead = seedLead(ctx, { dealer_id: dealer, platform_user_id: 'not-started' });
+  const html = render(ctx, dealer, { lead: lead.id });
+  assert.match(html, /暂时无法打开这条对话/);
+  assert.ok(html.includes(`/leads/${lead.id}`));
+  const other = ctx.db.table('dealers').findMany({}).find(d => d.id !== dealer)!;
+  assert.doesNotMatch(render(ctx, other.id, { lead: lead.id }), new RegExp(`/leads/${lead.id}`));
+});
+
+it('lead detail delegates draft handling to guarded conversation workbench', () => {
+  const ctx = createTestContext();
+  const dealer = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+  const person = seedContacted(ctx, dealer, 'handoff-detail', '想了解置换');
+  seedDraft(ctx, person.conversationId, 'draft-detail', '请问您现在的车型？');
+  const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
+  const rc = { query: new URLSearchParams({ dealer }), params: { id: person.leadId }, req: { headers: {} }, operator: 'test' } as unknown as RequestContext;
+  const html = String(leadDetailPage(env, rc).html);
+  assert.match(html, /查看并处理回复/);
+  assert.match(html, /客户在还价，需要销售接手/);
+  assert.doesNotMatch(html, /data-url="\/api\/messages\/draft-detail\/approve"/);
+  ctx.db.table('leads').update(person.leadId, { suppressed: true });
+  assert.match(render(ctx, dealer, { lead: person.leadId }), /勿扰 · 已停止联系/);
+  assert.doesNotMatch(String(leadDetailPage(env, rc).html), /data-api="\/api\/leads\/[^"]+\/inbound"/);
 });

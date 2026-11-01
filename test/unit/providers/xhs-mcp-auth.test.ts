@@ -21,10 +21,13 @@ import type { ProviderResult } from '../../../src/providers/xhs/types.ts';
 import { parseHelperOutput, type VisibleLoginOutcome, type VisibleLoginRequest, type VisibleLoginRunner } from '../../../src/providers/xhs/visible-login.ts';
 import { findInstancePort, isLoopbackHost, type LocalInstanceRunner, type LocalInstanceSpec, type PortProbe } from '../../../src/providers/xhs/local-instance.ts';
 import { DM_SEND_UNKNOWN_MARK, parseSenderOutput, type DmSendOutcome, type DmSendRequest, type DmSendRunner } from '../../../src/providers/xhs/dm-send.ts';
+import type { AgentLoginRequest, AgentLoginRunner } from '../../../src/providers/xhs/login-agent.ts';
 import { TEST_NOW } from '../../helpers/context.ts';
 
 /** Verbatim results of a REAL logged-out xiaohongshu-mcp instance (see _about in the fixture). */
 type RawResult = { content: { type: string; text?: string; data?: string; mimeType?: string }[]; isError?: boolean };
+/** an 8-byte PNG signature is all the reader checks */
+const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const LOGGED_OUT = JSON.parse(readFileSync(new URL('./fixtures/xhs-mcp-logged-out.json', import.meta.url), 'utf8')) as Record<string, RawResult>;
 
 const TOOLS = [
@@ -82,6 +85,7 @@ function setup(
     resolveEndpoint?: (id: string) => McpEndpointConfig | null;
     resolveAccount?: (id: string) => string | null;
     runVisibleLogin?: VisibleLoginRunner;
+    runAgentLogin?: AgentLoginRunner;
     startLocalInstance?: LocalInstanceRunner;
     runDmSend?: DmSendRunner;
     probePort?: PortProbe;
@@ -98,6 +102,7 @@ function setup(
       resolveEndpoint: opts.resolveEndpoint,
       resolveAccount: opts.resolveAccount,
       runVisibleLogin: opts.runVisibleLogin,
+      runAgentLogin: opts.runAgentLogin,
       startLocalInstance: opts.startLocalInstance,
       probePort: opts.probePort,
       runDmSend: opts.runDmSend,
@@ -506,6 +511,21 @@ describe('one call at a time per instance', () => {
   });
 });
 
+describe('binding identity freshness', () => {
+  it('explicit fresh identity bypasses the nickname-based cache', async () => {
+    const server: Server = { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } };
+    const { provider, net } = setup({ [I3]: server });
+    await provider.auth.status('xhs-hz-i3');
+    const changed = structuredClone(MY_PROFILE);
+    changed.feeds[0]!.noteCard.user.userId = 'different-user-same-name';
+    server.handlers!.get_my_profile = () => text(JSON.stringify(changed));
+    const result = await provider.auth.status('xhs-hz-i3', { freshIdentity: true });
+    assert.ok(result.ok);
+    if (result.ok) assert.equal(result.data.platform_user_id, 'different-user-same-name');
+    assert.equal(net.count('get_my_profile'), 2);
+  });
+});
+
 describe('pending login', () => {
   it('while a QR login is pending, a logged-out status skips get_my_profile; afterwards the stale-selector check resumes', async () => {
     const { provider, net, clock } = setup({ [I3]: qrServer() });
@@ -578,7 +598,16 @@ describe('login window (visible browser)', () => {
       assert.equal(job.data.instance, 'research');
       assert.equal(job.data.expires_at, new Date(clock.now().getTime() + 120_000).toISOString());
     }
-    assert.deepEqual(f.requests, [{ helperPath: f.helper, cookiesPath: join(f.dataDir, 'research', 'cookies.json'), timeoutMs: 120_000 }]);
+    const qrPath = join(f.dataDir, 'research', 'login-qr.png');
+    assert.deepEqual(f.requests.map(({ signal, ...request }) => request), [{ helperPath: f.helper, cookiesPath: join(f.dataDir, 'research', 'cookies.json'), timeoutMs: 120_000, qrPath }]);
+    assert.equal(api.status(null)?.qr, null, 'no QR code before the window shows one');
+    // The window shows Xiaohongshu's identity check: the job carries that image, and says which step it is.
+    writeFileSync(qrPath, PNG);
+    writeFileSync(`${qrPath}.stage`, 'verify');
+    assert.deepEqual(api.status(null)?.qr, { stage: 'verify', image_data_url: `data:image/png;base64,${PNG.toString('base64')}` });
+    writeFileSync(qrPath, '<svg/>');
+    assert.equal(api.status(null)?.qr, null, 'only a PNG is ever shown');
+    writeFileSync(qrPath, PNG);
     const again = await api.start(null);
     assert.ok(again.ok && again.data.state === 'running');
     assert.equal(f.requests.length, 1, 'a running window is not opened twice');
@@ -592,6 +621,7 @@ describe('login window (visible browser)', () => {
     await settle();
     const done = api.status(null);
     assert.equal(done?.state, 'succeeded');
+    assert.equal(done?.qr, null, 'a finished job shows no QR code, whatever is left on disk');
     assert.equal(done?.detail, 'LOGIN_OK: logged in; 30 cookies saved');
     assert.ok(done?.finished_at);
     const search = await provider.searchNotes('宝马i3');
@@ -638,6 +668,57 @@ describe('login window (visible browser)', () => {
     const job = await provider.auth.visibleLogin!.start(null);
     assert.ok(job.ok && job.data.instance === 'xhs-hz-i3');
     assert.equal(f.requests[0]?.cookiesPath, join(f.dataDir, 'xhs-hz-i3', 'cookies.json'), 'the cookies the fallback instance actually reads');
+  });
+
+  it('through the login agent: a pool account logs in under its slot, and this process never touches the state dir', async () => {
+    const spool = mkdtempSync(join(tmpdir(), 'xhs-spool-'));
+    const asked: AgentLoginRequest[] = [];
+    let finish: (o: VisibleLoginOutcome) => void = () => {};
+    const slot = 'http://127.0.0.1:18065/mcp';
+    const { provider } = setup(
+      { [RESEARCH]: loggedOutServer(), [slot]: loggedOutServer() },
+      {
+        cfg: { visible_login: { agent_dir: spool }, instance_pool: { slot1: { url: slot } } },
+        resolveEndpoint: (id) => (id === 'acc-store' ? { url: slot } : null),
+        runAgentLogin: (req) => {
+          asked.push(req);
+          return new Promise((resolve) => (finish = resolve));
+        },
+      },
+    );
+    const api = provider.auth.visibleLogin!;
+    assert.equal(api.windowHere, false, 'nobody sees this window: the console shows its QR code');
+    assert.deepEqual(provider.auth.instancePool?.list(), [{ instance: 'slot1', url: slot }]);
+    const job = await api.start('acc-store');
+    assert.ok(job.ok && job.data.instance === 'slot1');
+    assert.deepEqual(asked.map((r) => [r.spoolDir, r.instance]), [[spool, 'slot1']]);
+    writeFileSync(join(spool, 'slot1.qr.png'), PNG);
+    writeFileSync(join(spool, 'slot1.qr.png.stage'), 'login');
+    assert.equal(api.status('acc-store')?.qr?.stage, 'login');
+    finish({ ok: true, detail: 'LOGIN_OK' });
+    await settle();
+    assert.equal(api.status('acc-store')?.state, 'succeeded');
+  });
+
+  it('a pool instance is never also an env account’s or the research instance', () => {
+    assert.throws(() => setup({}, { cfg: { instance_pool: { slot1: { url: I3 } } } }), /already configured/);
+    assert.throws(() => setup({}, { cfg: { instance_pool: { research: { url: 'http://127.0.0.1:18069/mcp' } } } }), /not "research"/);
+    assert.throws(() => setup({}, { cfg: { visible_login: { helper_path: '/x' } } }), /agent_dir, or helper_path together with data_dir/);
+  });
+
+  it('env: XHS_LOGIN_AGENT_DIR and XHS_MCP_POOL (a server: windows by the agent, slots provisioned ahead)', () => {
+    const base = { XHS_PROVIDER: 'mcp', XHS_MCP_RESEARCH_URL: RESEARCH, XHS_MCP_TOKEN: 't' };
+    const cfg = xhsProviderConfigFromEnv({
+      ...base,
+      XHS_LOGIN_AGENT_DIR: '/var/lib/xhs-login',
+      XHS_MCP_POOL: 'slot1=http://127.0.0.1:18061/mcp,slot2=http://127.0.0.1:18062/mcp',
+    });
+    assert.ok(cfg.kind === 'mcp');
+    if (cfg.kind === 'mcp') {
+      assert.deepEqual(cfg.mcp.visible_login, { agent_dir: '/var/lib/xhs-login' });
+      assert.deepEqual(cfg.mcp.instance_pool, { slot1: { url: 'http://127.0.0.1:18061/mcp', token: 't' }, slot2: { url: 'http://127.0.0.1:18062/mcp', token: 't' } });
+    }
+    assert.throws(() => xhsProviderConfigFromEnv({ ...base, XHS_MCP_POOL: 'slot1=ftp://x' }), /XHS_MCP_POOL/);
   });
 
   it('parses the helper verdict from its log output', () => {
@@ -954,4 +1035,58 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
     }
     assert.equal((xhsProviderConfigFromEnv(base) as { mcp: { dm_sender?: unknown } }).mcp.dm_sender, undefined, 'off unless a deployment sets it');
   });
+});
+
+it('configures a separate Rednote pool without changing mainland endpoints', () => {
+ const env={XHS_PROVIDER:'mcp',XHS_MCP_TOKEN:'test-token',XHS_MCP_POOL:'slot1=http://127.0.0.1:18061/mcp',XHS_MCP_REDNOTE_POOL:'rednote1=http://127.0.0.1:18066/mcp'};
+ const cfg=xhsProviderConfigFromEnv(env);assert.ok(cfg.kind==='mcp');
+ if(cfg.kind==='mcp') assert.deepEqual(cfg.mcp.instance_pool?.rednote1,{url:'http://127.0.0.1:18066/mcp',token:'test-token',rednote:true});
+ assert.throws(()=>xhsProviderConfigFromEnv({...env,XHS_MCP_REDNOTE_POOL:'slot1=http://127.0.0.1:18066/mcp'}),/already belongs/);
+});
+
+it('rejects cross-site aliases for the same normalized pool endpoint',()=>{
+ assert.throws(()=>setup({}, {cfg:{instance_pool:{one:{url:'http://127.0.0.1:18999/mcp'},two:{url:'http://127.0.0.1:18999/mcp/',rednote:true}}}}),/duplicate pool endpoint/);
+});
+it('blocks Rednote direct DM helpers even if the deployment enabled sending',async()=>{
+ let calls=0;
+ const {provider}=setup({[RESEARCH]:loggedOutServer(),[I3]:loggedOutServer()},{cfg:{account_endpoints:{'xhs-hz-i3':{url:I3,rednote:true}},dm_sender:{helper_path:'/bin/true',data_dir:'/tmp'}},runDmSend:async()=>{calls++;return {state:'sent',message_id:'must-not-send',peer_avatar_url:null,detail:'test'};}});
+ const result=await provider.sendMessage('xhs-hz-i3','buyer','test');
+ assert.equal(result.ok,false);if(!result.ok)assert.match(result.reason,/Rednote/);
+ assert.equal(calls,0);
+ assert.equal((await provider.capabilities('xhs-hz-i3')).capabilities.send_messages.status,'UNAVAILABLE');
+});
+
+it('restores actual site restrictions from agent metadata after provider restart',async()=>{
+ const spool=mkdtempSync(join(tmpdir(),'continued-site-'));
+ writeFileSync(join(spool,'slot1.site'),'rednote');
+ const {provider,net}=setup({[I3]:{loggedIn:true,handlers:{get_my_profile:()=>text(JSON.stringify(MY_PROFILE))}}},{cfg:{account_endpoints:{},instance_pool:{slot1:{url:I3}},visible_login:{agent_dir:spool},dm_sender:{helper_path:'/unused',data_dir:'/tmp'}},resolveEndpoint:()=>({url:I3}),resolveAccount:()=> 'account'});
+ const result=await provider.auth!.status('account',{freshIdentity:true});
+ assert.equal(result.ok,true);if(result.ok)assert.equal(result.data.profile?.site,'rednote');
+ assert.equal(net.count('get_my_profile'),1);
+ // Fresh provider sees the persisted actual site even though this pool slot began as mainland.
+ const blocked=await provider.sendMessage('account','peer','must-not-send');
+ assert.equal(blocked.ok,false);
+ assert.equal(net.count('send_message'),0);
+});
+
+it('reads zero-note identity in one tool call and coalesces simultaneous identity requests',async()=>{
+ const raw={userId:'5a5ad21f4eacab4fe4b19852',userBasicInfo:{nickname:'Zero notes',redId:'123',imageb:'https://example.com/avatar'},feeds:[]};
+ const net=network({[I3]:{loggedIn:true,handlers:{get_my_identity:()=>text(JSON.stringify(raw))}}});
+ const fetchImpl:typeof fetch=async(input,init)=>{
+  const body=JSON.parse(String(init?.body));
+  if(body.method==='tools/list')return new Response(JSON.stringify({jsonrpc:'2.0',id:body.id,result:{tools:[{name:'get_my_identity'}]}}),{headers:{'content-type':'application/json'}});
+  return net.fetchImpl(input,init);
+ };
+ const provider=new McpXhsProvider(new ManualClock(TEST_NOW),{account_endpoints:{account:{url:I3}}},{fetchImpl});
+ const [a,b]=await Promise.all([provider.auth!.identity!('account'),provider.auth!.identity!('account')]);
+ assert.equal(a.ok,true);assert.deepEqual(a,b);if(a.ok){assert.equal(a.data.platform_user_id,raw.userId);assert.equal(a.data.profile?.notes.length,0);}
+ assert.equal(net.count('get_my_identity'),1);assert.equal(net.count('get_my_profile'),0);assert.equal(net.count('check_login_status'),0);
+});
+
+it('status verifies authenticated own ID even when the account has no notes',async()=>{
+ const uid='5a5ad21f4eacab4fe4b19852';
+ const {provider}=setup({[I3]:{loggedIn:true,handlers:{get_my_profile:()=>text(JSON.stringify({userId:uid,userBasicInfo:{nickname:'Zero',redId:'123'},feeds:[]}))}}});
+ const result=await provider.auth!.status('xhs-hz-i3',{freshIdentity:true});
+ assert.equal(result.ok,true);if(result.ok)assert.equal(result.data.platform_user_id,uid);
+ assert.equal(identityFromMyProfile({userId:uid,userBasicInfo:{nickname:'Zero'},feeds:[FEED]}).platform_user_id,uid);
 });

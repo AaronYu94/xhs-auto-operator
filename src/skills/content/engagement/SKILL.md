@@ -51,3 +51,6 @@ provider only when it is genuinely possible and allowed; otherwise a human revie
 `node --test test/unit/content/engagement.test.ts` — buyer question answered with verified inventory facts, praise
 thanked, marketing / managed / suppressed skipped, idempotent re-run, AUTO + simulation reply capability → SENT,
 edited reply with an invented price → BLOCKED, manual send path, cancellation, unknown outcome not re-sent.
+
+## Worker responsibilities and account resources
+See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks require explicitly assigned responsibilities and an authorized account from the same dealer. Accounts remain shared identity/session resources; their legacy duty fields are compatibility metadata. Ordinary business entry points retain their existing identity, capability and review guards. Workers V1 cannot send messages, reply, like or publish, regardless of assigned responsibility.

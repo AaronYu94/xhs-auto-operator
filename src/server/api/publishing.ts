@@ -3,6 +3,7 @@
  * confirmation), manual publish registration with note URL, metrics, and public replies to comments on our own notes.
  */
 import { ENGAGEMENT_REPLY_STATUSES, type EngagementReplyStatus } from '../../core/types.ts';
+import { registerPostMedia } from '../post-media.ts';
 import { ValidationError } from '../../core/errors.ts';
 import { v } from '../../core/validate.ts';
 import {
@@ -37,6 +38,7 @@ const reasonBody = v.object({ reason: v.string({ min: 1, max: 300 }) });
 
 export function registerPublishingRoutes(router: Router, runtime: ServerRuntime): void {
   const { ctx } = runtime;
+  registerPostMedia(router, runtime);
   const post = (id: string) => requireRow(ctx.db.table('posts').get(id), 'post', id);
 
   router.post('/api/posts/:id/images', async (rc) => {

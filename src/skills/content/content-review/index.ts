@@ -1,3 +1,4 @@
+import { requireAccountDuty } from '../../../operator/account-duties.ts';
 /**
  * content-review (spec §15, ARCHITECTURE §8 C4): fact review + duplicate review + compliance for drafted posts, then the
  * publish approval policy: AUTO → SCHEDULED (approved, with a slot time) · REVIEW_REQUIRED / DISABLED → IN_REVIEW.
@@ -114,11 +115,14 @@ export function evaluatePost(ctx: AppContext, post: Post): ReviewResult {
 /** DRAFTED | IN_REVIEW → CHANGES_REQUIRED | IN_REVIEW | SCHEDULED (AUTO policy). */
 export function reviewPost(ctx: AppContext, postId: string): Post {
   const post = ctx.db.table('posts').require(postId);
+  requireAccountDuty(ctx, post.account_id, 'content');
   if (!REVIEWABLE.includes(post.status)) {
     throw new PolicyError('invalid_post_status', `只能审核 DRAFTED / IN_REVIEW 状态的内容，当前为 ${post.status}`, { post_id: postId, status: post.status });
   }
   const { review, blocking, needs_human } = evaluatePost(ctx, post);
-  const policy = effectivePublishPolicy(ctx, post.account_id).policy;
+  const configuredPolicy = effectivePublishPolicy(ctx, post.account_id).policy;
+  const fromStudio = !!ctx.db.get('SELECT id FROM content_creations WHERE post_id=?', postId);
+  const policy = configuredPolicy === 'AUTO' && fromStudio ? 'REVIEW_REQUIRED' : configuredPolicy;
   let status: PostStatus;
   if (blocking) status = 'CHANGES_REQUIRED';
   else if (policy === 'AUTO' && !needs_human) status = 'SCHEDULED';
@@ -177,6 +181,7 @@ export function reviewPost(ctx: AppContext, postId: string): Post {
 export function approvePost(ctx: AppContext, postId: string, actor: string): Post {
   if (!actor?.trim()) throw new ValidationError('actor', 'required');
   const post = ctx.db.table('posts').require(postId);
+  requireAccountDuty(ctx, post.account_id, 'content');
   if (post.status !== 'IN_REVIEW') {
     throw new PolicyError('invalid_post_status', `只能批准 IN_REVIEW 状态的内容，当前为 ${post.status}`, { post_id: postId, status: post.status });
   }
@@ -205,6 +210,7 @@ export function rejectPost(ctx: AppContext, postId: string, actor: string, reaso
   if (!actor?.trim()) throw new ValidationError('actor', 'required');
   if (!reason?.trim()) throw new ValidationError('reason', 'required');
   const post = ctx.db.table('posts').require(postId);
+  requireAccountDuty(ctx, post.account_id, 'content');
   if (!REJECTABLE.includes(post.status)) {
     throw new PolicyError('invalid_post_status', `状态为 ${post.status} 的内容不能驳回`, { post_id: postId, status: post.status });
   }

@@ -338,10 +338,16 @@ export function makeRelevance(scope: ResearchScope, opts: RelevanceOptions = {})
   if (opts.include_competitors) {
     for (const m of scope.models) for (const c of competitorsOf(scope.brand, m)) wanted.add(canonicalKey(c.model));
   }
-  const brands = new Set(scope.dealer.brands.length > 0 ? scope.dealer.brands : scope.profile.brands);
+  const brands = new Set((scope.dealer.brands.length > 0 ? scope.dealer.brands : scope.profile.brands)
+    .flatMap((brand) => {
+      const canonical = getBrandInfo(brand);
+      return canonical ? [canonical.brand] : findBrands(brand).map((hit) => hit.brand);
+    }));
   return (text, context) => {
     if (!text) return false;
     const models = findModels(text, { context: context ?? null });
+    // With no configured models the scope is the whole brand, not zero models.
+    if (scope.models.length === 0 && models.some((m) => brands.has(m.brand))) return true;
     if (models.some((m) => wanted.has(canonicalKey(m.model)))) return true;
     if (models.length === 0 && findBrands(text).some((b) => brands.has(b.brand))) return true;
     return false;

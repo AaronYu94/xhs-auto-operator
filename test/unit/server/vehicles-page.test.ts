@@ -27,10 +27,31 @@ describe('在售车型 page', () => {
     assert.match(html, /宝马i3/);
     assert.match(html, /35\.39万/);
     assert.match(html, /现车 3 台/);
-    assert.match(html, /还没写介绍/);
+    assert.match(html, /未添加介绍/);
     assert.match(html, /批量导入/);
     assert.doesNotMatch(html, /检索/, '页面上不出现「检索」这类技术词');
     assert.doesNotMatch(html.split('veh-grid')[1] ?? '', /已归档/, '没有归档车型时卡片上不显示归档标记');
+  });
+
+  it('keeps store totals and recovery when a search matches nothing', () => {
+    const { ctx, hz } = setup();
+    const full = String(vehiclesPage(env(ctx), rc({ dealer: hz })).html);
+    const empty = String(vehiclesPage(env(ctx), rc({ dealer: hz, q: 'no-such-car' })).html);
+    const total = full.match(/class="veh-stat-row">([\s\S]*?)<\/span><\/span>/)?.[0];
+    assert.ok(total);
+    assert.equal(empty.match(/class="veh-stat-row">([\s\S]*?)<\/span><\/span>/)?.[0], total);
+    assert.match(empty, /匹配 0 款车型/);
+    assert.match(empty, /清除搜索/);
+  });
+
+  it('preserves search context in a card and exposes an initially closed editor', () => {
+    const { ctx, hz, i3 } = setup();
+    const list = String(vehiclesPage(env(ctx), rc({ dealer: hz, q: 'i3' })).html);
+    assert.match(list, /q=i3/);
+    const detail = String(vehicleDetailPage(env(ctx), rc({ dealer: hz, q: 'i3' }, { id: i3 })).html);
+    assert.match(detail, /返回车型列表/);
+    assert.match(detail, /q=i3/);
+    assert.match(detail, /<details class="panel stack" id="vehicle-edit">/);
   });
 
   it('an archived trim moves to its own tab instead of disappearing', () => {
@@ -70,7 +91,7 @@ describe('在售车型 page', () => {
     assert.match(html, /第一次买电车的家庭/);
     assert.match(html, /充电方便吗？/);
     assert.match(html, /特斯拉 Model 3/);
-    assert.match(html, /让 AI 写一份介绍/);
+    assert.match(html, /data-rovi="button"[^>]*data-url="\/api\/vehicles\/[^"]+\/generate"[^>]*>让 Rovi 写一份介绍/);
     assert.match(html, /\/api\/vehicles\/[^"]+\/archive/);
   });
 
@@ -79,7 +100,7 @@ describe('在售车型 page', () => {
     const summary = loadDealerFixture(ctx);
     const hz = dealerIdByKey(summary, 'hz-bmw');
     const html = String(vehicleDetailPage(env(ctx), rc({ dealer: hz }, { id: vehicleIdByKey(summary, '5series-530li') })).html);
-    assert.match(html, /暂无车源/);
-    assert.match(html, /现在没有现车/);
+    assert.match(html, /未登记车源/);
+    assert.match(html, /未登记现车库存/);
   });
 });

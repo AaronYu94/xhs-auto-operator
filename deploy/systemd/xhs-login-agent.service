@@ -1,0 +1,41 @@
+# Login windows for the console (src/providers/xhs/login-agent.ts). Xiaohongshu rejects QR logins scanned from an
+# instance's headless browser, so a login runs in a real browser window — here under a virtual display (xvfb-run) —
+# and the console shows the QR code that window displays. Runs as the instances' user because it writes their
+# cookies.json; the console only drops requests into /var/lib/xhs-login (xhsmcp:xhs 2770) and reads the QR / result.
+# The helper (/opt/xhs-mcp/bin/xhs-visible-login) is built and installed by `scripts/deploy.sh login-helper <host>`.
+[Unit]
+Description=xhs-operator login agent (login windows for the console)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/opt/xhs-mcp/bin/xhs-visible-login
+
+[Service]
+Type=simple
+KillMode=control-group
+Environment=XHS_LOGIN_AGENT_MANAGED_GROUP=1
+User=xhsmcp
+Group=xhsmcp
+Environment=XHS_LOGIN_AGENT_DIR=/var/lib/xhs-login
+Environment=XHS_MCP_DATA_DIR=/var/lib/xhs-mcp
+Environment=XHS_LOGIN_HELPER=/opt/xhs-mcp/bin/xhs-visible-login
+Environment=XDG_CACHE_HOME=/opt/xhs-mcp/cache
+Environment=HOME=/var/lib/xhs-mcp
+Environment=TZ=Asia/Shanghai
+UnsetEnvironment=XHS_PROXY XHS_FP_SEED DISPLAY
+WorkingDirectory=/opt/xhs-operator/app
+ExecStart=/usr/local/bin/node src/cli.ts login-agent
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+# Group-readable results and QR images in the setgid spool directory: the console (group xhs) reads them.
+UMask=0027
+# At most two windows at a time (login-agent.ts MAX_WINDOWS); each is a full Chromium.
+MemoryMax=3G
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/xhs-mcp /var/lib/xhs-login
+
+[Install]
+WantedBy=multi-user.target

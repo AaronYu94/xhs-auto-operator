@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import { it } from 'node:test';
+import { createTestContext } from '../../helpers/context.ts';
+import { loadDealerFixture, seedLead, seedAssignment, seedOutreach, seedInboundReply, seedAppointment, seedPublishedPost } from '../../helpers/fixtures.ts';
+import { workQueue, workQueueCount } from '../../../src/server/work-queue.ts';
+
+it('classifies all review/action states, retains dealer targets, and updates counts on transitions', () => {
+  const ctx=createTestContext(); loadDealerFixture(ctx);
+  const a=ctx.db.table('xhs_accounts').findMany()[0];
+  const lead=seedLead(ctx,{dealer_id:a.dealer_id,platform_user_id:'queue-customer'});
+  const assignment=seedAssignment(ctx,{lead_id:lead.id,account_id:a.id});
+  const review=seedOutreach(ctx,{lead_id:lead.id,account_id:a.id,assignment_id:assignment.id,status:'READY_FOR_REVIEW'});
+  seedOutreach(ctx,{lead_id:lead.id,account_id:a.id,assignment_id:assignment.id,status:'APPROVED',kind:'follow_up'});
+  const {conversation,message}=seedInboundReply(ctx,{lead_id:lead.id,account_id:a.id});
+  ctx.db.table('conversations').update(conversation.id,{needs_human:true,handoff_reason:'客户要求销售跟进'});
+  ctx.db.table('conversation_messages').update(message.id,{direction:'outbound',status:'draft'});
+  seedAppointment(ctx,{lead_id:lead.id,dealer_id:a.dealer_id,account_id:a.id});
+  for(const status of ['IN_REVIEW','READY_TO_PUBLISH'] as const){const p=seedPublishedPost(ctx,{dealer_id:a.dealer_id,account_id:a.id});ctx.db.table('posts').update(p.id,{status});}
+  const queue=workQueue(ctx,a.dealer_id);
+  assert.equal(queue.length,7);
+  assert.equal(queue.find(c=>c.id==='content')!.items[0].account_name,a.nickname);
+  assert.equal(queue.find(c=>c.id==='appointments')!.items[0].title,lead.username);
+  assert.match(queue.find(c=>c.id==='appointments')!.items[0].detail!,/这周六下午/);
+  assert.equal(queue.find(c=>c.id==='handoff')!.items[0].detail,'客户要求销售跟进');
+  assert.ok(queue.every(c=>c.count===1 && c.items.length===1));
+  assert.equal(workQueueCount(ctx,a.dealer_id),7);
+  assert.ok(queue.every(c=>c.items[0].href.includes('dealer='+a.dealer_id)));
+  assert.ok(queue.find(c=>c.id==='appointments')!.items[0].href.endsWith('#appointments'));
+  assert.ok(queue.find(c=>c.id==='outreach')!.items[0].href.includes('/leads/'+lead.id));
+  ctx.db.table('outreach').update(review.id,{status:'APPROVED'});
+  const next=workQueue(ctx,a.dealer_id);
+  assert.equal(next.find(c=>c.id==='outreach')!.count,0);
+  assert.equal(next.find(c=>c.id==='send')!.count,2);
+  ctx.db.table('leads').update(lead.id,{suppressed:true});
+  assert.equal(workQueue(ctx,a.dealer_id).find(c=>c.id==='replies')!.count,0,'do-not-contact drafts are not actionable approvals');
+  assert.equal(workQueue(ctx,a.dealer_id).find(c=>c.id==='handoff')!.count,1,'existing human follow-up is preserved');
+  ctx.db.table('leads').update(lead.id,{suppressed:false});
+  ctx.db.table('conversations').update(conversation.id,{status:'closed'});
+  assert.equal(workQueueCount(ctx,a.dealer_id),5);
+  const other=ctx.db.table('dealers').findMany().find(d=>d.id!==a.dealer_id)!;
+  assert.equal(workQueueCount(ctx,other.id),0);
+  assert.equal(ctx.db.table('workflow_runs').count(),0);
+  ctx.db.close();
+});

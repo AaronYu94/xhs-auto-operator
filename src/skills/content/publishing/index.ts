@@ -1,3 +1,4 @@
+import { hasAccountDuty } from '../../../operator/account-duties.ts';
 /**
  * publishing (spec §15 Scheduling/Publishing + Performance Collection, ARCHITECTURE §8 C4).
  *
@@ -21,7 +22,7 @@ export const PUBLISHING_AGENT = 'publishing-agent';
 export const NO_IMAGE_REASON = '小红书发布需要至少一张图片（或一个视频文件），请上传后再发，或人工发布后登记笔记链接';
 /** Video notes: Xiaohongshu's video publisher takes exactly one local file on the instance's host. */
 export const VIDEO_EXTENSIONS = ['.mp4', '.mov', '.m4v', '.webm'] as const;
-export const UNKNOWN_OUTCOME_REASON = '发布结果未知，请到小红书账号核实，避免重复发布';
+export const UNKNOWN_OUTCOME_REASON = '正在后台核实发布结果，不会重复发布';
 export const DISABLED_PUBLISH_REASON = '发布审批策略为DISABLED，系统不自动发布，请人工发布后登记笔记链接';
 export const MAX_IMAGES = 18;
 export const PUBLISHABLE_STATUSES: readonly PostStatus[] = ['APPROVED', 'SCHEDULED'];
@@ -56,6 +57,9 @@ function publishedTodayCount(ctx: AppContext, accountId: string, tz: string): nu
 function markReady(ctx: AppContext, post: Post, reason: string, details: Record<string, unknown> = {}): Post {
   return ctx.db.tx(() => {
     const updated = ctx.db.table('posts').update(post.id, { status: 'READY_TO_PUBLISH' });
+    if (details.outcome_unknown) {
+      ctx.db.run('DELETE FROM system_maintenance WHERE key=?', 'publish:' + post.id);
+    }
     ctx.audit.event({
       actor: actorOf(),
       action: 'post.ready_to_publish',
@@ -83,6 +87,7 @@ export async function publishDuePosts(ctx: AppContext, dealerId: string): Promis
 
   for (const post of due) {
     const account = requireAccount(ctx, post.account_id);
+    if (!hasAccountDuty(ctx, account.id, 'content')) { result.skipped.push({ post_id: post.id, reason: '未分配内容运营职责' }); continue; }
     const policy = effectivePublishPolicy(ctx, account.id);
     const count = counts.get(account.id) ?? publishedTodayCount(ctx, account.id, tz);
     counts.set(account.id, count);
@@ -275,6 +280,10 @@ export function requeuePost(ctx: AppContext, postId: string, actor: string): Pos
   const post = ctx.db.table('posts').require(postId);
   if (post.status !== 'READY_TO_PUBLISH' && post.status !== 'FAILED') {
     throw new PolicyError('invalid_post_status', `只有待发布或发布失败的内容可以重新排期，当前为 ${post.status}`, { post_id: postId, status: post.status });
+  }
+  const lastAttempt = ctx.db.table('audit_events').findMany({ entity_type: 'post', entity_id: postId }, { orderBy: 'created_at DESC, id DESC' }).find(e => e.action === 'post.ready_to_publish' || e.action === 'post.requeued');
+  if (lastAttempt?.details.outcome_unknown && ctx.db.get<{state:string}>('SELECT state FROM system_maintenance WHERE key=?', 'publish:' + postId)?.state !== 'human') {
+    throw new PolicyError('publication_verifying', '系统正在核实发布结果，暂不允许重复发布');
   }
   return ctx.db.tx(() => {
     const updated = ctx.db.table('posts').update(postId, { status: 'SCHEDULED', scheduled_for: ctx.clock.iso() });
