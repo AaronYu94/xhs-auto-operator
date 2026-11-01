@@ -7,7 +7,7 @@ import { queryString } from '../http.ts';
 import { hint } from '../hint.ts';
 import { scrubInternals } from '../humanize.ts';
 import { effectivePublishPolicy } from '../../skills/operations/account-brain/index.ts';
-import { ACCOUNT_TYPE, POST_STATUS, cny, dataBody, emptyState, esc, fmtTime, href, pill, postStatusPill, sectionHead, sourceLink, unfinishedBlock, rovi } from '../render.ts';
+import { ACCOUNT_TYPE, POST_STATUS, cny, dataBody, emptyState, esc, fmtTime, href, pill, postStatusPill, sectionHead, sourceLink, unfinishedBlock, rovi, roviNote } from '../render.ts';
 import { resultBox } from './components.ts';
 import { dealerTz, latestCapability, noDealerBody, renderPage, resolveDealer, type PageEnv } from './shell.ts';
 
@@ -132,9 +132,9 @@ export function contentPage(env: PageEnv, rc: RequestContext): Reply {
 
   const banner =
     accounts.length === 0
-      ? `<div class="banner banner-amber"><b>还没有账号</b>：笔记是按账号排期的。先在「账号」页添加并登录一个小红书账号。</div>`
+      ? roviNote('我还不知道该替哪个账号写。先添加并登录一个小红书账号，笔记会按账号排期。', { label: '添加账号', href: `${href('/accounts', { dealer: dealer.id })}#add-account` })
       : vehicles === 0
-        ? `<div class="banner banner-amber"><b>还没有车型资料</b>：Rovi 不会编价格和现车，现在只能写不涉及这些的内容。${hint('Rovi 说的价格、指导价、现车台数和优惠，只能来自你在「车型」里填的那些。未提供的数据不会用于生成内容。')}<a class="link" href="${esc(href('/setup', { dealer: dealer.id }))}#vehicles">去添加车型</a></div>`
+        ? roviNote('我还没有你们的车型资料，所以笔记里不会写价格、优惠和现车。', { label: '添加车型', href: href('/vehicles', { dealer: dealer.id }) })
         : '';
 
   // One action, and never the tab the operator is already looking at.

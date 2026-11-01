@@ -119,8 +119,8 @@ describe('内容 page', () => {
     seedPost(ctx, dealerId, accountId, 'IN_REVIEW', '待批准');
 
     const onTodo = render(ctx, dealerId, { view: 'todo' });
-    assert.match(onTodo, /还没有车型资料/);
-    assert.match(onTodo, /不会编/);
+    assert.match(onTodo, /我还没有你们的车型资料，所以笔记里不会写价格、优惠和现车/);
+    assert.match(onTodo, /class="rv-note"[\s\S]*href="\/vehicles\?dealer=[^"]+">添加车型</, 'one button, straight to 车型资料');
     assert.doesNotMatch(onTodo, /处理 1 篇待处理笔记/, 'the primary action never points at the tab already open');
 
     const onWeek = render(ctx, dealerId, { view: 'week' });

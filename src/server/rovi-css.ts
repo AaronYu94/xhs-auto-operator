@@ -179,6 +179,11 @@ summary.rv-titled{display:list-item}
 .rv-greeting-pet{width:78px;height:72px;margin:-8px -4px -8px -8px}
 @media (max-width:640px){.rv-greeting{flex-wrap:wrap}.rv-greeting-pet{width:56px;height:52px}}
 .rv-run-icon{width:24px;height:22px}
+.rv-note{display:flex;align-items:center;gap:12px;margin:0 0 16px;padding:10px 12px 10px 8px;border:1px solid var(--st-line);border-radius:var(--st-r-surface);background:var(--st-surface)}
+.rv-note-pet{width:34px;height:32px}
+.rv-note p{flex:1;min-width:0;margin:0;font-size:var(--st-fs-body);color:var(--st-text-2);line-height:1.55}
+.rv-note .btn{flex:none}
+@media (max-width:640px){.rv-note{flex-wrap:wrap}.rv-note .btn{margin-left:46px}}
 .rv-cv-pet{display:block;width:72px;height:66px;margin-bottom:8px}
 @media (prefers-reduced-motion:reduce){.rv-mascot *,.rv-panel,.rv-notice{animation:none!important;transition:none!important}.rv-mascot[data-state=success] .rv-wl{transform:rotate(-12deg)}.rv-mascot[data-state=success] .rv-wr{transform:rotate(12deg)}}
 `;

@@ -405,6 +405,12 @@ export function rovi(state: RoviState = 'idle', opts: { cls?: string; still?: bo
   const mascot = [opts.still === false ? '' : 'is-still', opts.tiny ? 'is-tiny' : ''].filter(Boolean).join(' ');
   return `<span class="rv-art${opts.cls ? ` ${opts.cls}` : ''}" aria-hidden="true">${roviSvg(state, mascot)}</span>`;
 }
+/**
+ * Rovi telling the operator what it cannot do yet and the one step that fixes it. Used for missing setup on a page,
+ * instead of a full-width warning bar: it is not an error, it is Rovi asking for something.
+ */
+export const roviNote = (text: string, action: { label: string; href: string }): string =>
+  `<div class="rv-note" role="note">${rovi('thinking', { cls: 'rv-note-pet' })}<p>${esc(text)}</p><a class="btn btn-ghost btn-sm" href="${esc(action.href)}">${esc(action.label)}</a></div>`;
 /** Marks something Rovi wrote or decided: 「Rovi 起草」, 「Rovi 的判断」. */
 export const roviTag = (text: string): string => `<span class="rv-tag">${rovi('idle', { tiny: true, cls: 'rv-tag-pet' })}${esc(text)}</span>`;
 
