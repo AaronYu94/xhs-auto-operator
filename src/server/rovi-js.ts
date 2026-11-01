@@ -31,7 +31,7 @@ function setPose(box,state){const svg=box&&box.querySelector('.rv-mascot');if(sv
 
 
 // ── state ─────────────────────────────────────────────────────────────────────────────────────────────
-let dealer='',tasks=null,summary=null,offline=false,busy=null,flash=null,flashTimer=0,trigger,panel,notice,log,secPage,secQueue,secTasks,secShort,form,input,send;
+let dealer='',tasks=null,summary=null,offline=false,busy=null,flash=null,flashTimer=0,trigger,panel,notice,log,secQueue,secTasks,suggest,form,input,send;
 const pageActions=[];
 const store={get(k,f){try{const v=sessionStorage.getItem(k);return v?JSON.parse(v):f;}catch{return f;}},set(k,v){try{sessionStorage.setItem(k,JSON.stringify(v));}catch{}}};
 function currentDealer(){return document.querySelector('select[aria-label="切换门店"],select[aria-label="选择门店"]')?.value||new URLSearchParams(location.search).get('dealer')||'';}
@@ -101,7 +101,6 @@ function showNotice(title,text,pose){
 function hideNotice(){if(notice){notice.classList.remove('is-in');store.set('rv_notice',null);}}
 
 // ── page actions handed to Rovi ─────────────────────────────────────────────────────────────────────
-const actionIcon=label=>/私信|回复|评论/.test(label)?'send':/主页|研究|搜索/.test(label)?'search':/风格/.test(label)?'voice':/配图|图片/.test(label)?'image':/介绍|车型/.test(label)?'car':/日报|数据|分析/.test(label)?'chart':/选题|撰写|图文|文案|内容/.test(label)?'pen':'spark';
 function collect(){
   document.querySelectorAll('[data-rovi]').forEach(node=>{
     if(node.dataset.roviReady)return;node.dataset.roviReady='1';
@@ -175,28 +174,41 @@ async function submitGoal(text){
 }
 
 // ── panel sections ─────────────────────────────────────────────────────────────────────────────────
-function item(opts){
-  const node=el(opts.href?'a':'button','rv-item');if(opts.href)node.href=opts.href;else node.type='button';
-  if(opts.status)node.dataset.status=opts.status;
-  const ic=el('span','rv-item-icon');ic.append(icon(opts.icon||'spark'));
-  const copy=el('span','rv-item-copy');copy.append(el('b',null,opts.label));if(opts.detail)copy.append(el('small',null,opts.detail));if(opts.progress){const bar=el('span','rv-bar');bar.append(el('i'));copy.append(bar);}
-  const end=el('span','rv-item-end');if(opts.count!=null)end.append(el('span','rv-count',String(opts.count)));if(opts.end)end.append(document.createTextNode(opts.end));end.append(icon('chev'));
-  node.append(ic,copy,end);if(opts.onClick)node.addEventListener('click',e=>{e.preventDefault();opts.onClick(node);});return node;
+// Rovi's panel reads like a colleague's note, not a menu: what waits for you (plain rows with a count), what it did
+// (a short timeline with times and results), and what you can hand it (chips by the input).
+const hhmm=iso=>{const d=new Date(iso);if(isNaN(d))return '';const now=new Date();const p=n=>String(n).padStart(2,'0');return d.toDateString()===now.toDateString()?p(d.getHours())+':'+p(d.getMinutes()):(d.getMonth()+1)+'/'+d.getDate();};
+function heading(sec,title,count){const h=sec.querySelector('h3');h.replaceChildren(document.createTextNode(title));if(count)h.append(el('span','rv-sec-n',String(count)));}
+function todoRow(q){const a=el('a','rv-todo');a.href=q.href;a.append(el('span','rv-todo-label',q.title),el('span','rv-todo-n',String(q.count)));return a;}
+function workItem(t,times){
+  const run=t.status==='RUNNING'||t.status==='QUEUED'||t.recovering;
+  const failed=t.status==='FAILED'&&!t.recovering;
+  const a=el('a','rv-work');a.href=run?t.detail_href:t.result_href;a.dataset.state=run?'running':failed?'failed':t.status==='SUCCEEDED'?'done':'idle';
+  const head=el('span','rv-work-head');head.append(el('b',null,t.label));
+  const state=t.recovering?'恢复中':t.status==='RUNNING'?'执行中':t.status==='QUEUED'?'排队中':failed?'没做完':'';
+  head.append(el('span','rv-work-meta',state||hhmm(t.updated_at)+(times>1?' · '+times+' 次':'')));
+  a.append(head);
+  const detail=(t.status==='SUCCEEDED'&&t.result_lines&&t.result_lines[0])||t.error||'';
+  if(detail)a.append(el('span','rv-work-detail',detail));
+  if(run){const bar=el('span','rv-bar');bar.append(el('i'));a.append(bar);}
+  return a;
 }
-function section(title){const s=el('section','rv-sec');s.append(el('h3',null,title),el('div','rv-menu'));return s;}
-function fill(sec,items){const menu=sec.querySelector('.rv-menu');menu.replaceChildren(...items);sec.hidden=!items.length;}
+function chip(label,title,onClick){const c=el('button','rv-chip',label);c.type='button';if(title)c.title=title;c.addEventListener('click',()=>onClick(c));return c;}
+function section(title){const s=el('section','rv-sec');s.append(el('h3',null,title),el('div','rv-list'));return s;}
+function fill(sec,items){sec.querySelector('.rv-list').replaceChildren(...items);sec.hidden=!items.length;}
 let sectionsKey='';
 function renderSections(force){
   if(!panel)return;
-  const key=JSON.stringify([pageActions.filter(a=>a.node.isConnected).map(a=>a.label),summary,(tasks||[]).slice(0,4).map(t=>[t.id,t.status,t.recovering,t.result_lines,t.error]),dealer]);
+  const key=JSON.stringify([pageActions.filter(a=>a.node.isConnected).map(a=>a.label),summary,(tasks||[]).slice(0,6).map(t=>[t.id,t.status,t.recovering,t.result_lines,t.error]),dealer]);
   if(!force&&key===sectionsKey)return;sectionsKey=key;
+  const queue=summary?summary.queue:[];
+  fill(secQueue,queue.map(todoRow));heading(secQueue,'等你处理',queue.reduce((n,q)=>n+q.count,0));
+  // Two runs that came back with the same result are one line, counted, not two identical rows.
+  const merged=[];
+  for(const t of (tasks||[])){const sig=t.label+'|'+t.status+'|'+((t.result_lines||[])[0]||'')+'|'+(t.error||'');const same=merged.find(m=>m.sig===sig&&!(t.status==='RUNNING'||t.status==='QUEUED'));if(same){same.times++;continue;}merged.push({sig,t,times:1});if(merged.length>=3)break;}
+  fill(secTasks,merged.map(m=>workItem(m.t,m.times)));
   const pageUrls=new Set(pageActions.map(a=>a.url));
-  fill(secPage,pageActions.filter(a=>a.node.isConnected).map(a=>item({label:a.label,detail:a.detail,icon:actionIcon(a.label),onClick:n=>runPageAction(a,n)})));
-  const QICON={handoff:'users',appointments:'clock',replies:'send',outreach:'send',send:'send',content:'file',publish:'file'};
-  fill(secQueue,(summary?summary.queue:[]).map(q=>item({label:q.title,icon:QICON[q.id]||'inbox',count:q.count,href:q.href})));
-  const live=(tasks||[]).slice(0,4);
-  fill(secTasks,live.map(t=>{const run=t.status==='RUNNING'||t.status==='QUEUED'||t.recovering;return item({label:t.label,detail:(t.status==='SUCCEEDED'&&t.result_lines&&t.result_lines[0])||t.error||t.account_name,icon:t.status==='FAILED'&&!t.recovering?'alert':t.status==='SUCCEEDED'?'check':'clock',status:t.recovering?'RUNNING':t.status,end:t.recovering?'恢复中':({RUNNING:'执行中',QUEUED:'排队中',SUCCEEDED:'已完成',FAILED:'未完成'}[t.status]||''),progress:run,href:run?t.detail_href:t.result_href});}));
-  fill(secShort,SHORTCUTS.filter(s=>!pageUrls.has(s.url())).map(s=>item({label:s.label,detail:s.detail,icon:s.icon,onClick:n=>runShortcut(s,n)})));
+  const chips=[...pageActions.filter(a=>a.node.isConnected).map(a=>chip(a.label,a.detail,n=>runPageAction(a,n))),...SHORTCUTS.filter(s=>!pageUrls.has(s.url())).map(s=>chip(s.label,s.detail,n=>runShortcut(s,n)))];
+  suggest.replaceChildren(...chips);suggest.hidden=!chips.length;
 }
 
 // ── shell ──────────────────────────────────────────────────────────────────────────────────────────
@@ -216,14 +228,15 @@ function build(){
   const x=el('button','rv-icon-btn');x.type='button';x.setAttribute('aria-label','收起 Rovi');x.append(icon('close'));x.addEventListener('click',close);
   head.append(pet('rv-head-pet','idle'),copy,x);
   const scroll=el('div','rv-scroll');const greeting=el('div','rv-msg is-rovi rv-greet');log=el('div','rv-log');log.setAttribute('aria-live','polite');
-  secPage=section('在这一页，我可以');secQueue=section('等你处理');secTasks=section('我手上的工作');secShort=section('随时交给我');
-  scroll.append(greeting,secPage,secQueue,secTasks,secShort,log);
+  secQueue=section('等你处理');secTasks=section('我刚做的');
+  scroll.append(greeting,secQueue,secTasks,log);
   form=el('form','rv-form');input=el('textarea');input.rows=1;input.maxLength=500;input.placeholder='说一个经营目标，如：本月多找 30 个 SUV 客户';input.setAttribute('aria-label','给 Rovi 的经营目标');
   send=el('button','rv-send');send.type='submit';send.setAttribute('aria-label','交给 Rovi');send.append(icon('send'));form.append(input,send);
   input.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();form.requestSubmit();}});
   input.addEventListener('input',()=>{input.style.height='42px';input.style.height=Math.min(120,input.scrollHeight)+'px';});
   form.addEventListener('submit',e=>{e.preventDefault();const t=input.value.trim();if(!t||busy)return;if(!dealer){say('还没有选门店，先在右上角选一个门店。',{kind:'err'});return;}input.value='';input.style.height='42px';submitGoal(t);});
-  panel.append(head,scroll,form);document.body.append(panel);
+  suggest=el('div','rv-suggest');suggest.setAttribute('aria-label','可以交给 Rovi 的事');const dock=el('div','rv-dock');dock.append(suggest,form);
+  panel.append(head,scroll,dock);document.body.append(panel);
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&isOpen()){e.preventDefault();close();}});
   document.addEventListener('pointerdown',e=>{if(isOpen()&&!panel.contains(e.target)&&!trigger.contains(e.target)&&!(notice&&notice.contains(e.target))&&window.innerWidth<=640)close();});
 }
