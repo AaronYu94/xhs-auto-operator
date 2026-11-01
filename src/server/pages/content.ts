@@ -9,6 +9,7 @@ import { scrubInternals } from '../humanize.ts';
 import { effectivePublishPolicy } from '../../skills/operations/account-brain/index.ts';
 import { ACCOUNT_TYPE, POST_STATUS, cny, dataBody, emptyState, esc, fmtTime, href, pill, postStatusPill, sectionHead, sourceLink, unfinishedBlock, rovi, roviNote } from '../render.ts';
 import { resultBox } from './components.ts';
+import { vehicleLineup } from '../vehicle-reference-library.ts';
 import { dealerTz, latestCapability, noDealerBody, renderPage, resolveDealer, type PageEnv } from './shell.ts';
 
 const PILLAR: Record<string, string> = {
@@ -122,7 +123,8 @@ export function contentPage(env: PageEnv, rc: RequestContext): Reply {
   const todo = ctx.db.table('posts').findMany({ dealer_id: dealer.id, status: [...TODO_STATUSES] }, { orderBy: 'slot_date ASC', limit: 60 });
   const replies = ctx.db.table('engagement_replies').findMany({ dealer_id: dealer.id, status: ['READY_FOR_REVIEW', 'APPROVED', 'BLOCKED'] }, { orderBy: 'created_at DESC', limit: 50 });
   const attribution = getContentAttribution(ctx, { dealer_id: dealer.id, from: addDaysToKey(today, -90) });
-  const vehicles = Number(ctx.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM vehicles WHERE group_id = ?', dealer.group_id)?.n ?? 0);
+  const lineup = vehicleLineup(ctx, dealer);
+  const vehicles = lineup.priced;
   const planned = Number(ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM posts WHERE dealer_id = ? AND status IN ('PLANNED', 'DRAFTED')", dealer.id)?.n ?? 0);
 
   const counts = { week: weekPosts.length, todo: todo.length, published: attribution.length, replies: replies.length };
@@ -134,7 +136,7 @@ export function contentPage(env: PageEnv, rc: RequestContext): Reply {
     accounts.length === 0
       ? roviNote('我还不知道该替哪个账号写。先添加并登录一个小红书账号，笔记会按账号排期。', { label: '添加账号', href: `${href('/accounts', { dealer: dealer.id })}#add-account` })
       : vehicles === 0
-        ? roviNote('我还没有你们的车型资料，所以笔记里不会写价格、优惠和现车。', { label: '添加车型', href: href('/vehicles', { dealer: dealer.id }) })
+        ? roviNote(lineup.pictured.length ? `${lineup.pictured.slice(0, 2).join('、')}${lineup.pictured.length > 2 ? ' 等车型' : ''}还没填价格和现车，所以笔记里不会写价格、优惠和现车。` : '我还没有你们的车型资料，所以笔记里不会写价格、优惠和现车。', { label: lineup.pictured.length ? '填价格和现车' : '添加车型', href: `${href('/setup', { dealer: dealer.id })}#vehicles` })
         : '';
 
   // One action, and never the tab the operator is already looking at.

@@ -11,7 +11,8 @@ import { getBrandInfo } from '../../domain/automotive-lexicon.ts';
 import { getSetupStatus, type SetupStatus, type SetupStep } from '../../operator/onboarding.ts';
 import type { Reply, RequestContext } from '../http.ts';
 import { hint } from '../hint.ts';
-import { esc, href, unfinishedBlock, unfinishedButton } from '../render.ts';
+import { esc, href, unfinishedBlock, unfinishedButton, roviNote } from '../render.ts';
+import { vehicleLineup } from '../vehicle-reference-library.ts';
 import { isRecentCheck } from './connection-state.ts';
 import { renderPage, resolveDealer, type PageEnv } from './shell.ts';
 
@@ -163,6 +164,7 @@ export function setupPage(env: PageEnv, rc: RequestContext): Reply {
   status.steps = status.steps.map((step) => step.key === 'login' && status.login_api ? { ...step, done: recentlyVerified > 0 } : step);
   if (status.login_api) status.accounts_logged_in = recentlyVerified;
   const vehicles = ctx.db.table('vehicles').findMany({ group_id: dealer.group_id }, { orderBy: 'brand ASC, model ASC, model_year DESC, trim ASC' });
+  const lineup = vehicleLineup(ctx, dealer);
   const vehicleForm = `<form class="stack" data-api="/api/dealers/${esc(dealer.id)}/vehicles" data-success="车型已添加">
     <div class="fields">
       ${field('品牌', `<select name="brand">${dealer.brands.map((b) => `<option value="${esc(b)}">${esc(brandLabel(b))}</option>`).join('')}</select>`)}
@@ -209,13 +211,16 @@ ${setupSteps(status, dealer.id)}
     '所以这里要的是门店当前真正在卖的全部车型和配置——系统不会拿任何示例车型顶替。',
   ])}
   <div>
-    ${vehicles.length === 0 ? '<div class="banner banner-amber">还没有车型，Rovi 现在没有任何真实数据可用。</div>' : ''}
-    <p class="small">已录入 ${vehicles.length} 款车型，价格、参数与介绍在车型库统一维护。</p>
-    <div class="row" style="margin-top:10px">
-      <a class="btn btn-ink btn-sm" href="${esc(href('/vehicles', { dealer: dealer.id }))}">打开车型库</a>
-      <a class="btn btn-ghost btn-sm" href="${esc(href('/vehicles', { dealer: dealer.id }))}#import">批量导入</a>
-    </div>
-    <details class="adder" id="vehicle-add"${vehicles.length ? '' : ' open'}><summary class="btn btn-ghost btn-sm">添加车型</summary>${vehicleForm}</details>
+    ${lineup.priced > 0
+      ? `<p class="small">已录入 ${lineup.priced} 款车型的价格和配置${lineup.pictured.length ? `，另有 ${lineup.pictured.length} 款只有图片（${esc(lineup.pictured.slice(0, 3).join('、'))}${lineup.pictured.length > 3 ? ' 等' : ''}）` : ''}。</p>`
+      : roviNote(
+          lineup.pictured.length
+            ? `已有 ${lineup.pictured.length} 款车型的图片（${lineup.pictured.slice(0, 3).join('、')}${lineup.pictured.length > 3 ? ' 等' : ''}），还没填价格和现车，所以笔记和私信里不会报价。`
+            : '还没有车型。填好在售车型的价格和现车，Rovi 写笔记和私信时才有真实的数字可说。',
+          { label: lineup.pictured.length ? '填价格和现车' : '添加车型', href: '#vehicle-add' },
+        )}
+    <div class="row vehicle-links"><a class="link small" href="${esc(href('/vehicles', { dealer: dealer.id }))}">打开车型库</a><a class="link small" href="${esc(href('/vehicles', { dealer: dealer.id }))}#import">批量导入</a></div>
+    <details class="adder" id="vehicle-add"${lineup.priced ? '' : ' open'}><summary>${lineup.priced ? '添加车型' : '填写车型的价格和现车'}</summary>${vehicleForm}</details>
   </div>
 </section>
 <section class="setting" id="policies">

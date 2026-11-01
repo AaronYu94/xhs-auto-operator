@@ -62,4 +62,6 @@ body.app{height:100dvh;min-height:0;overflow:hidden;grid-template-rows:minmax(0,
 .app .saved-settings dd{margin:0;font-size:var(--st-fs-item);line-height:1.6;color:var(--st-text);overflow-wrap:anywhere}
 .app .saved-settings dd.muted{color:var(--st-muted)}
 @media(max-width:600px){.app .saved-settings{grid-template-columns:1fr;gap:20px}}
+.vehicle-links{display:flex;gap:16px;margin-top:10px}
+.setting .adder>summary{cursor:pointer;margin-top:10px;font-size:var(--st-fs-body);font-weight:600;color:var(--st-accent-ink)}
 `;

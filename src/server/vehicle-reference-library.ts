@@ -9,6 +9,19 @@ export const REFERENCE_ANGLES: Record<string,string> = {
   rear_three_quarter_right:'右后侧', rear:'正后', top:'俯视', side_detail:'车侧细节', front_detail:'前脸细节', rear_detail:'车尾细节',
   cockpit:'座舱', rear_seats:'后排', cabin_space:'车内空间', trunk:'后备厢', wheels:'轮毂', detail:'其他细节',
 };
+/**
+ * What the store has told us about its cars, in the two places it can: priced trims (车型资料, what Rovi may quote) and
+ * models that only have pictures so far (车型素材). A model with pictures but no price is a car Rovi cannot talk about.
+ */
+export function vehicleLineup(ctx: AppContext, dealer: Dealer): { priced: number; pictured: string[] } {
+  const priced = ctx.db.all<{ model: string }>('SELECT model FROM vehicles WHERE group_id = ? AND archived_at IS NULL', dealer.group_id);
+  const pricedModels = new Set(priced.map((v) => v.model));
+  const pictured = ctx.db
+    .all<{ brand: string; model: string }>('SELECT DISTINCT brand, model FROM vehicle_reference_assets WHERE group_id = ? ORDER BY model', dealer.group_id)
+    .filter((r) => dealer.brands.includes(r.brand) && !pricedModels.has(r.model))
+    .map((r) => r.model);
+  return { priced: priced.length, pictured: [...new Set(pictured)] };
+}
 export const referenceVersion = (asset: ReferenceAsset): string => createHash('sha256').update(asset.local_path).digest('hex').slice(0,24);
 export function referenceLibrary(ctx: AppContext, dealer: Dealer, model?: string, year?: number): string {
   const rows=ctx.db.all<ReferenceAsset>('SELECT * FROM vehicle_reference_assets WHERE group_id=? ORDER BY brand,model,model_year DESC,angle,id',dealer.group_id)
