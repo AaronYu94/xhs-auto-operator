@@ -425,6 +425,11 @@ export interface GoalSpec {
   /** the goal asked for buyers anywhere (全国 / 不限地区): no area restriction on leads */
   nationwide?: boolean;
   target_leads?: number;
+  /**
+   * Brands (and their named models) the goal asks about that the store does not sell: find the people shopping them
+   * and offer the store's own cars. Models are lexicon model names; empty means every model the lexicon knows.
+   */
+  competitors?: { brand: string; models: string[] }[];
   notes?: string[];
 }
 

@@ -10,7 +10,7 @@
 import { ValidationError } from '../core/errors.ts';
 import { DAY_MS, DEFAULT_TZ, addDaysToKey, localDateKey, localParts, zonedTimeToUtc } from '../core/time.ts';
 import type { Dealer, GoalSpec, GoalType } from '../core/types.ts';
-import { findBrands, findLocation, findModels, getBrandInfo, getModelInfo, parseChineseNumber, type ExtraModel } from '../domain/automotive-lexicon.ts';
+import { expandBrand, findBrands, findLocation, findModels, getBrandInfo, getModelInfo, parseChineseNumber, type ExtraModel } from '../domain/automotive-lexicon.ts';
 
 export const MAX_GOAL_TEXT = 500;
 
@@ -192,8 +192,24 @@ export function parseGoal(text: string, dealer: Dealer, now: Date, catalog?: Goa
   const extra: ExtraModel[] = (catalog?.models ?? []).filter((m) => !getModelInfo(m.model)).map((m) => ({ brand: m.brand, model: m.model, aliases: m.aliases }));
   const stated = findModels(raw, { extra });
   const carriedKeys = catalog ? new Set(catalog.models.map((m) => m.model.toLowerCase())) : null;
+  const dealerBrands = dealer.brands.map((b) => getBrandInfo(b)?.brand ?? b);
   const models: string[] = [];
+  // A brand or model the store does not sell is a competitor: the goal is to find the people shopping it.
+  const competitors = new Map<string, string[]>();
+  const addCompetitor = (brandName: string, model?: string) => {
+    for (const b of expandBrand(brandName)) {
+      if (dealerBrands.includes(b)) continue;
+      const list = competitors.get(b) ?? [];
+      if (model && getModelInfo(model)?.brand === b && !list.includes(model)) list.push(model);
+      competitors.set(b, list);
+    }
+  };
   for (const m of stated) {
+    const info = getModelInfo(m.model);
+    if (info && !dealerBrands.includes(info.brand)) {
+      addCompetitor(info.brand, info.model);
+      continue;
+    }
     if (carriedKeys && !carriedKeys.has(m.model.toLowerCase())) {
       notes.push(`车型「${m.quote}」不在本店车型库，未纳入目标`);
       continue;
@@ -201,12 +217,11 @@ export function parseGoal(text: string, dealer: Dealer, now: Date, catalog?: Goa
     if (!models.includes(m.model)) models.push(m.model);
   }
 
-  const dealerBrands = dealer.brands.map((b) => getBrandInfo(b)?.brand ?? b);
   let brand: string | undefined;
   const statedBrands = findBrands(raw);
   const carriedBrand = statedBrands.find((b) => dealerBrands.includes(b.brand));
   if (carriedBrand) brand = carriedBrand.brand;
-  else if (statedBrands.length > 0) notes.push(`品牌「${statedBrands[0].quote}」不是本店经营品牌，已忽略`);
+  for (const b of statedBrands) if (!dealerBrands.includes(b.brand)) addCompetitor(b.brand);
   if (!brand && models.length > 0) {
     const modelBrand = stated.find((m) => models.includes(m.model))?.brand;
     if (modelBrand) brand = getBrandInfo(modelBrand)?.brand ?? modelBrand;
@@ -217,6 +232,11 @@ export function parseGoal(text: string, dealer: Dealer, now: Date, catalog?: Goa
   // ── location ────────────────────────────────────────────────────────────────
   const spec: GoalSpec = { type, models };
   if (brand) spec.brand = brand;
+  if (competitors.size > 0) {
+    spec.competitors = [...competitors].map(([b, list]) => ({ brand: b, models: list }));
+    const names = spec.competitors.map((c) => (c.models.length ? c.models.map((m) => getModelInfo(m)?.model_zh ?? m).join('、') : getBrandInfo(c.brand)?.brand_zh ?? c.brand));
+    notes.push(`关注竞品：${names.join('、')}（找在看这些车的人，向他们推荐本店车型）`);
+  }
   const loc = resolveLocation(raw);
   if (loc) {
     if (loc.city) spec.location = loc.city;

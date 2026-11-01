@@ -86,11 +86,26 @@ describe('parseGoal', () => {
     assert.ok(spec.notes?.some((n) => n.includes('不在门店所在省份')));
   });
 
-  it('models the dealer does not carry are dropped with an explanation, competitor brand ignored', () => {
+  it('a model of a brand the store does not sell is kept as a competitor, never as a store model', () => {
     const spec = parseGoal('这个月获取特斯拉Model 3线索', dealer, NOW, catalog);
     assert.deepEqual(spec.models, []);
     assert.equal(spec.brand, undefined);
-    assert.ok(spec.notes?.some((n) => n.includes('不在本店车型库')));
+    assert.deepEqual(spec.competitors, [{ brand: 'Tesla', models: ['Model 3'] }]);
+    assert.ok(spec.notes?.some((n) => n.startsWith('关注竞品：Model 3')));
+  });
+
+  it('an umbrella brand stands for every brand sold under it (鸿蒙智行)', () => {
+    const spec = parseGoal('找一下在广西关注鸿蒙智行的客户,包括问界,享界,智界等', dealer, NOW, catalog);
+    assert.deepEqual(spec.models, []);
+    assert.equal(spec.brand, undefined);
+    assert.deepEqual(spec.competitors?.map((c) => c.brand).sort(), ['AITO', 'Luxeed', 'Maextro', 'Stelato']);
+    assert.equal(spec.province, '广西');
+  });
+
+  it('a named competitor model is kept with its brand, even without the store catalog', () => {
+    const spec = parseGoal('这周在杭州找想买问界M7的人', dealer, NOW);
+    assert.deepEqual(spec.models, []);
+    assert.deepEqual(spec.competitors, [{ brand: 'AITO', models: ['AITO M7'] }]);
   });
 
   it('never invents unstated fields', () => {

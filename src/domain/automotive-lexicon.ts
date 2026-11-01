@@ -274,7 +274,12 @@ export const BRANDS: readonly BrandInfo[] = [
   { brand: 'Land Rover', brand_zh: '路虎', aliases: ['路虎', 'land rover'] },
   { brand: 'Cadillac', brand_zh: '凯迪拉克', aliases: ['凯迪拉克', 'cadillac'] },
   { brand: 'Geely', brand_zh: '吉利', aliases: ['吉利汽车', 'geely'] },
+  // 鸿蒙智行 (HIMA) is the umbrella Huawei sells these brands under; a goal naming it means all of them (BRAND_GROUPS).
+  { brand: 'HIMA', brand_zh: '鸿蒙智行', aliases: ['鸿蒙智行', 'hima'] },
   { brand: 'AITO', brand_zh: '问界', aliases: ['问界', 'aito'] },
+  { brand: 'Luxeed', brand_zh: '智界', aliases: ['智界', 'luxeed'] },
+  { brand: 'Stelato', brand_zh: '享界', aliases: ['享界', 'stelato'] },
+  { brand: 'Maextro', brand_zh: '尊界', aliases: ['尊界', 'maextro'] },
   { brand: 'XPeng', brand_zh: '小鹏', aliases: ['小鹏汽车', '小鹏', 'xpeng'] },
   { brand: 'Zeekr', brand_zh: '极氪', aliases: ['极氪', 'zeekr'] },
   { brand: 'Lynk & Co', brand_zh: '领克', aliases: ['领克', 'lynk'] },
@@ -452,6 +457,16 @@ export const MODELS: readonly ModelInfo[] = [
   { brand: 'XPeng', model: 'G9', model_zh: 'G9', body: 'suv', powertrain: 'EV', aliases: ['小鹏g9', 'g9'] },
   { brand: 'XPeng', model: 'GX', model_zh: 'GX', body: 'suv', powertrain: 'EREV', aliases: ['小鹏gx', 'gx'] },
   { brand: 'XPeng', model: 'X9', model_zh: 'X9', body: 'mpv', powertrain: 'EREV', aliases: ['小鹏x9', 'x9'] },
+  // 鸿蒙智行 brands — competitors only. Their short names (M7, S7, R7…) collide with other makers, so they are matched
+  // only with the brand in front, and model_zh carries the brand so a query reads 「问界M7」, never a bare 「M7」.
+  { brand: 'AITO', model: 'AITO M5', model_zh: '问界M5', body: 'suv', powertrain: 'EREV', aliases: ['问界m5'] },
+  { brand: 'AITO', model: 'AITO M7', model_zh: '问界M7', body: 'suv', powertrain: 'EREV', aliases: ['问界m7'] },
+  { brand: 'AITO', model: 'AITO M8', model_zh: '问界M8', body: 'suv', powertrain: 'EREV', aliases: ['问界m8'] },
+  { brand: 'AITO', model: 'AITO M9', model_zh: '问界M9', body: 'suv', powertrain: 'EREV', aliases: ['问界m9'] },
+  { brand: 'Luxeed', model: 'Luxeed S7', model_zh: '智界S7', body: 'sedan', powertrain: 'EV', aliases: ['智界s7'] },
+  { brand: 'Luxeed', model: 'Luxeed R7', model_zh: '智界R7', body: 'suv', powertrain: 'EV', aliases: ['智界r7'] },
+  { brand: 'Stelato', model: 'Stelato S9', model_zh: '享界S9', body: 'sedan', powertrain: 'EV', aliases: ['享界s9'] },
+  { brand: 'Maextro', model: 'Maextro S800', model_zh: '尊界S800', body: 'sedan', powertrain: 'EREV', aliases: ['尊界s800'] },
 ];
 
 export interface TrimInfo {
@@ -489,6 +504,14 @@ const COMPETITOR_EDGES: readonly [string, readonly string[]][] = [
   ['G9', ['L9', 'YU7']],
   ['G9L', ['L9']],
   ['GX', ['L9']],
+  // XPeng against 鸿蒙智行: same size class and price band.
+  ['G6', ['AITO M5', 'Luxeed R7']],
+  ['G7', ['AITO M7', 'Luxeed R7']],
+  ['G9', ['AITO M8', 'AITO M9']],
+  ['G9L', ['AITO M8']],
+  ['GX', ['AITO M8', 'AITO M9']],
+  ['P7', ['Luxeed S7']],
+  ['P7+', ['Luxeed S7', 'Stelato S9']],
 ];
 
 const modelKey = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[\s_-]+/g, '');
@@ -514,6 +537,22 @@ const BRAND_ENTRIES = BRANDS.flatMap((b) => compileAliases(b, b.aliases));
 const MODEL_ENTRIES = MODELS.flatMap((m) => compileAliases(m, m.aliases));
 const TRIM_ENTRIES = TRIMS.flatMap((t) => compileAliases(t, t.aliases.length ? [...t.aliases, t.trim] : [t.trim]));
 const TESLA_CONTEXT_RE = /特斯拉|tesla|毛豆|model/;
+
+/** Umbrella names that stand for several brands: a goal naming 鸿蒙智行 targets every brand sold under it. */
+export const BRAND_GROUPS: Readonly<Record<string, readonly string[]>> = { HIMA: ['AITO', 'Luxeed', 'Stelato', 'Maextro'] };
+
+/** The brand itself, or the brands an umbrella name stands for. */
+export function expandBrand(brand: string): string[] {
+  const info = getBrandInfo(brand);
+  const key = info?.brand ?? brand;
+  return [...(BRAND_GROUPS[key] ?? [key])];
+}
+
+/** Every model the lexicon knows for a brand, in list order. */
+export function modelsOfBrand(brand: string): ModelInfo[] {
+  const key = getBrandInfo(brand)?.brand ?? brand;
+  return MODELS.filter((m) => m.brand === key);
+}
 
 export function getBrandInfo(brand: string): BrandInfo | undefined {
   return BRAND_BY_KEY.get(modelKey(brand));
@@ -639,6 +678,7 @@ export function modelDisplayName(brand: string, model: string, lang: 'zh' | 'en'
   const mz = info?.model_zh ?? model;
   if (!bz) return mz;
   if (!mz) return bz;
+  if (mz.startsWith(bz)) return mz;
   return `${bz}${mz}`;
 }
 

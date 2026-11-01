@@ -9,6 +9,12 @@ Automotive Query Generator and Search Intelligence for the Lead Hunting Engine (
    cites the template and the data it is grounded in:
    - `direct_model` — `宝马i3` · `宝马i3价格` · `宝马i3落地` · `i3优惠` · `i3值得买吗` · in-stock trim variants `i3 35L`
    - `competitor` — top 3 lexicon competitors per model: `i3 vs Model 3` · `i3还是Model 3` · `X3 vs GLC` · `X3 vs Q5L` · `3系还是C级`
+   - **competitor goals** (`GoalSpec.competitors`, filled by the goal parser with every stated brand or model the store
+     does not sell; an umbrella such as 鸿蒙智行 expands through `BRAND_GROUPS`): per competitor brand `问界落地价` ·
+     `问界值得买吗` · `广西问界`, per competitor model (named, else up to 3 lexicon models) `问界M7落地价` · `问界M7值得买吗` ·
+     `广西问界M7`, and against up to 2 store models it competes with `问界M7 vs G7` · `问界M7还是G7`. A goal naming
+     competitors and no store model is **competitor-focused**: these are its only queries (store-brand words would find
+     store shoppers, not the people the goal asked for).
    - `purchase_scenario` — budget bracket from MSRP minus the best active cash offer (`25万买什么车`), SUV (`30万SUV`,
      `家用SUV推荐`), EV (`电车推荐`, `纯电轿车推荐` / `纯电SUV推荐`), `第一次买宝马`, `准备换车`
    - `transaction_intent` — `i3落地价` · `i3优惠多少` · `i3有现车吗` (sellable stock only) · `i3贷款方案` (active finance

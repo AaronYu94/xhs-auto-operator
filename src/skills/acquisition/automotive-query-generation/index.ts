@@ -71,6 +71,7 @@ export const goalSpecValidator = v.object({
   nationwide: v.optional(v.boolean()),
   timeframe: v.optional(v.object({ label: v.string(), start: v.string(), end: v.string() })),
   target_leads: v.optional(v.number({ min: 0, int: true })),
+  competitors: v.optional(v.array(v.object({ brand: shortText, models: v.withDefault(v.array(shortText, { max: 20 }), []) }), { max: 10 })),
   notes: v.optional(v.array(v.string({ max: 500 }), { max: 50 })),
 });
 

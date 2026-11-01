@@ -17,6 +17,7 @@ import {
   getModelInfo,
   modelDisplayName,
   modelShortLabel,
+  modelsOfBrand,
   resolveModelName,
 } from '../../../domain/automotive-lexicon.ts';
 import {
@@ -53,6 +54,10 @@ export const GENERATED_QUERY_CLASSES = [
 ] as const satisfies readonly QueryClass[];
 export type GeneratedQueryClass = (typeof GENERATED_QUERY_CLASSES)[number];
 
+/** Competitor models searched per competitor brand when the goal names the brand but no model. */
+export const MAX_COMPETITOR_GOAL_MODELS = 3;
+/** Store models compared against each competitor model. */
+export const MAX_VERSUS_PER_COMPETITOR = 2;
 /** Added to model-bound queries of the goal's priority models. */
 export const PRIORITY_MODEL_BOOST = 0.1;
 /** Competitors per model taken from the lexicon's competitive set (in the lexicon's order). */
@@ -132,9 +137,21 @@ export interface TargetArea {
   group_dealers: GroupDealerRef[];
 }
 
+/** A brand the goal names that the store does not sell (GoalSpec.competitors), with the store models shopped against it. */
+export interface CompetitorTarget {
+  brand: string;
+  brand_zh: string;
+  /** the goal named these models; otherwise they are the lexicon's models for the brand */
+  named: boolean;
+  models: { model: string; label: string; versus: ModelTarget[] }[];
+}
+
 export interface QueryPlanTargets {
   dealer: Dealer;
   brands: BrandTarget[];
+  competitors: CompetitorTarget[];
+  /** the goal is about competitor shoppers only (no store model named): store-model words would miss its people */
+  competitor_focus: boolean;
   city: string | null;
   province: string | null;
   location_source: 'goal' | 'dealer';
@@ -477,9 +494,12 @@ export function resolveQueryTargets(ctx: AppContext, dealer: Dealer, goal: GoalS
   }));
 
   const location = resolveLocation(dealer, goal);
+  const competitors = resolveCompetitorTargets(goal, modelTargets);
   return {
     dealer,
     brands,
+    competitors,
+    competitor_focus: competitors.length > 0 && goalModels.length === 0,
     ...location,
     area: resolveArea(ctx, dealer, location.province),
     model_source: modelSource,
@@ -487,6 +507,26 @@ export function resolveQueryTargets(ctx: AppContext, dealer: Dealer, goal: GoalS
     omitted_models: omitted,
     trade_in_offers: getActiveOffers(ctx, dealer.id, { types: ['trade_in'] }),
   };
+}
+
+function resolveCompetitorTargets(goal: GoalSpec, own: ModelTarget[]): CompetitorTarget[] {
+  const out: CompetitorTarget[] = [];
+  for (const c of goal.competitors ?? []) {
+    const info = getBrandInfo(c.brand);
+    if (!info || out.some((x) => x.brand === info.brand)) continue;
+    const named = c.models.map((m) => getModelInfo(m)).filter((m): m is NonNullable<typeof m> => m !== undefined && m.brand === info.brand);
+    const list = named.length > 0 ? named : modelsOfBrand(info.brand).slice(0, MAX_COMPETITOR_GOAL_MODELS);
+    out.push({
+      brand: info.brand,
+      brand_zh: info.brand_zh,
+      named: named.length > 0,
+      models: list.map((m) => {
+        const rivals = new Set(competitorsOf(m.brand, m.model).map((x) => x.model));
+        return { model: m.model, label: modelShortLabel(m.model), versus: own.filter((o) => rivals.has(o.model)).slice(0, MAX_VERSUS_PER_COMPETITOR) };
+      }),
+    });
+  }
+  return out;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -533,6 +573,8 @@ function cashNote(m: ModelTarget): string {
 /** Build every template query for the resolved targets (deduplicated by queryKey, spec §5 class order). */
 export function buildPlannedQueries(t: QueryPlanTargets): PlannedQuery[] {
   const b = new PlanBuilder();
+  addCompetitorGoalQueries(b, t);
+  if (t.competitor_focus) return b.list();
   const allModels = t.brands.flatMap((br) => br.models);
   const src = t.model_source;
   const areaNote =
@@ -679,8 +721,36 @@ export function buildPlannedQueries(t: QueryPlanTargets): PlannedQuery[] {
   return b.list();
 }
 
+/**
+ * Queries for the competitors the goal names: their shoppers write 「竞品+落地价」, 「竞品+值得买吗」, 「城市+竞品」, and the
+ * ones still deciding compare it with a store model. The lead is still offered the store's own cars.
+ */
+function addCompetitorGoalQueries(b: PlanBuilder, t: QueryPlanTargets): void {
+  const area = t.city ?? t.province;
+  const areaWhy = t.location_source === 'goal' ? '经营目标指定地域' : '门店所在地';
+  for (const c of t.competitors) {
+    const why = `经营目标要找关注${c.brand_zh}的人，本店不卖${c.brand_zh}，找到后向他们推荐本店车型`;
+    const brandBase = { query_class: 'competitor' as const, brand: c.brand, model: null, location: null, boost: false };
+    b.add({ ...brandBase, text: `${c.brand_zh}落地价`, generation_reason: `竞品买家问法「竞品品牌+落地价」：${why}` });
+    b.add({ ...brandBase, text: `${c.brand_zh}值得买吗`, generation_reason: `竞品买家问法「竞品品牌+值得买吗」：${why}` });
+    if (area) b.add({ ...brandBase, query_class: 'location', location: area, text: `${area}${c.brand_zh}`, generation_reason: `地域词「地区+竞品品牌」：锁定${area}关注${c.brand_zh}的人（${areaWhy}）；${why}` });
+    for (const m of c.models) {
+      const base = { query_class: 'competitor' as const, brand: c.brand, model: m.model, location: null, boost: c.named };
+      b.add({ ...base, text: `${m.label}落地价`, generation_reason: `竞品买家问法「竞品车型+落地价」：${why}` });
+      b.add({ ...base, text: `${m.label}值得买吗`, generation_reason: `竞品买家问法「竞品车型+值得买吗」：${why}` });
+      if (area) b.add({ ...base, query_class: 'location', location: area, text: `${area}${m.label}`, generation_reason: `地域词「地区+竞品车型」：锁定${area}关注${m.label}的人（${areaWhy}）；${why}` });
+      for (const o of m.versus) {
+        const vs = `${o.full_name}与${m.label}是同级竞品（汽车词库竞品关系），在两者之间比较的人最容易被本店车型打动`;
+        b.add({ ...base, text: `${m.label} vs ${o.label}`, generation_reason: `竞品对比词「竞品 vs 本店车型」：${vs}` });
+        b.add({ ...base, text: `${m.label}还是${o.label}`, generation_reason: `竞品对比词「竞品还是本店车型」：${vs}` });
+      }
+    }
+  }
+}
+
 function planEvidence(t: QueryPlanTargets): Evidence[] {
   const out: Evidence[] = [];
+  for (const c of t.competitors) out.push({ code: 'goal_competitor', label: `经营目标关注竞品：${c.brand_zh}${c.named ? `（${c.models.map((m) => m.label).join('、')}）` : ''}` });
   const seenOffers = new Set<string>();
   const offerEvidence = (o: Offer) => {
     if (seenOffers.has(o.id)) return;
