@@ -4,7 +4,7 @@
  * same guards as on the item's page (approve / mark-sent / send re-check everything server-side).
  */
 import type { AppContext } from '../app/context.ts';
-import { modelDisplayName } from '../domain/automotive-lexicon.ts';
+import { getBrandInfo, modelDisplayName } from '../domain/automotive-lexicon.ts';
 import { DM_SEND_UNKNOWN_MARK } from '../providers/xhs/dm-send.ts';
 import { scrubInternals } from './humanize.ts';
 import { isRecentCheck } from './pages/connection-state.ts';
@@ -51,7 +51,7 @@ export function inlineFor(ctx: AppContext, categoryId: string, itemId: string): 
       can_send: canSend,
       customer: {
         said: clip(signal?.content, 120),
-        vehicle: intent?.model ? modelDisplayName(intent.brand ?? '', intent.model) : intent?.brand ?? null,
+        vehicle: intent?.model ? modelDisplayName(intent.brand ?? '', intent.model) : intent?.brand ? (getBrandInfo(intent.brand)?.brand_zh ?? null) : null,
         score: lead ? Math.round(lead.score) : null,
       },
     };

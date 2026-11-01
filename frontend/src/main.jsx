@@ -53,44 +53,73 @@ function say(text,kind='ok'){let t=document.getElementById('toast');if(!t){t=doc
 async function post(url,body){const r=await fetch(url,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-console-request':'1'},body:JSON.stringify(body||{})});let j=null;try{j=await r.json()}catch{}if(r.status===401){location.href='/login?next='+encodeURIComponent(location.pathname+location.search+location.hash);throw new Error('请先登录')}if(!r.ok)throw new Error(j?.error?.message||'没有办成（'+r.status+'），稍后再试一次。');return j}
 async function copyText(text){try{await navigator.clipboard.writeText(text);return true}catch{return false}}
 /** A button that does one thing through the item's own API; `confirm` asks for a second click first. */
-function Act({label,busyLabel,confirm,primary,onRun}){const [state,setState]=useState('idle');useEffect(()=>{if(state!=='armed')return;const t=setTimeout(()=>setState('idle'),4000);return()=>clearTimeout(t)},[state]);
-  return <button type='button' className={'q-act'+(primary?' is-primary':'')+(state==='armed'?' is-armed':'')} disabled={state==='busy'} aria-busy={state==='busy'} onClick={async()=>{if(confirm&&state!=='armed'){setState('armed');return}setState('busy');try{await onRun()}catch(e){say(e.message,'err')}finally{setState('idle')}}}>{state==='busy'?(busyLabel||label):state==='armed'?confirm:label}</button>}
-/** One 待我处理 item with what it takes to decide and the action itself; 详情 opens the item's page. */
-function QueueRow({category,item}){
+function Act({label,busyLabel,confirm,primary,quiet,onRun}){const [state,setState]=useState('idle');useEffect(()=>{if(state!=='armed')return;const t=setTimeout(()=>setState('idle'),4000);return()=>clearTimeout(t)},[state]);
+  return <button type='button' className={'q-act'+(primary?' is-primary':'')+(quiet?' is-quiet':'')+(state==='armed'?' is-armed':'')} disabled={state==='busy'} aria-busy={state==='busy'} onClick={async()=>{if(confirm&&state!=='armed'){setState('armed');return}setState('busy');try{await onRun()}catch(e){say(e.message,'err')}finally{setState('idle')}}}>{state==='busy'?(busyLabel||label):state==='armed'?confirm:label}</button>}
+/** 待我处理 as a triage: a list to scan on the left, one item in focus on the right; finishing one opens the next. */
+function Triage({filter,setFilter,query,setQuery}){
+  const cats=d.queue.filter(c=>c.count>0);
+  const visible=cats.filter(c=>filter==='all'||c.id===filter).flatMap(c=>c.items.filter(x=>(x.title+' '+gist(x)).toLowerCase().includes(query.toLowerCase())).map(x=>({c,x,key:c.id+':'+x.id})));
+  const [sel,setSel]=useState(null);
+  const idx=Math.max(0,visible.findIndex(v=>v.key===sel));
+  const cur=visible[idx];
+  const listRef=React.useRef(null);
+  const go=step=>{const n=visible[Math.min(visible.length-1,Math.max(0,idx+step))];if(n){setSel(n.key);listRef.current?.querySelector(`[data-key="${CSS.escape(n.key)}"]`)?.scrollIntoView({block:'nearest'})}};
+  useEffect(()=>{const onKey=e=>{if(e.metaKey||e.ctrlKey||e.altKey||(e.target instanceof Element&&e.target.closest('textarea,input,select,[contenteditable]')))return;if(e.key==='j'||e.key==='ArrowDown'){e.preventDefault();go(1)}if(e.key==='k'||e.key==='ArrowUp'){e.preventDefault();go(-1)}};addEventListener('keydown',onKey);return()=>removeEventListener('keydown',onKey)});
+  // After an action the item leaves the queue: stay at the same position, which is now the next item.
+  const onDone=()=>{const next=visible[idx+1]||visible[idx-1];setSel(next?next.key:null);refreshData()};
+  if(d.pending_total===0)return <Empty text='没有需要你处理的事' detail='有新的私信、回复、内容或预约要你点头时，会出现在这里。'/>;
+  let lastCat=null;
+  return <div className='q-triage'>
+    <div className='q-side'>
+      <div className='q-tabs' role='tablist'>{[{id:'all',title:'全部',count:d.pending_total},...cats].map(c=><button key={c.id} type='button' role='tab' aria-selected={filter===c.id} className={filter===c.id?'is-on':''} onClick={()=>{setFilter(c.id);setQuery('');setSel(null)}}>{c.title}<em>{c.count}</em></button>)}</div>
+      <div className='q-search'><Search aria-hidden='true'/><input aria-label='搜索待办' placeholder='搜索客户或内容' value={query} onChange={e=>setQuery(e.target.value)}/></div>
+      <ol className='q-items' ref={listRef}>{visible.map(v=>{const head=filter==='all'&&v.c.id!==lastCat?<li key={'h'+v.c.id} className='q-items-group'>{v.c.title}</li>:null;lastCat=v.c.id;const on=cur&&v.key===cur.key;const sc=v.x.inline?.customer?.score;return [head,<li key={v.key}><button type='button' data-key={v.key} className={'q-item'+(on?' is-on':'')} aria-current={on?'true':undefined} onClick={()=>{setSel(v.key);if(innerWidth<=900)requestAnimationFrame(()=>document.querySelector('.qf')?.scrollIntoView({block:'start',behavior:'smooth'}))}}><span className='q-item-top'><b>{v.x.title}</b><time>{date(v.x.updated_at)}</time></span><span className='q-item-gist'>{gist(v.x)||v.c.description}</span>{sc!=null&&<span className='q-item-meta'>意向 {sc}</span>}</button></li>]})}</ol>
+      {!visible.length&&<p className='q-none'>没有匹配的待办。</p>}
+    </div>
+    <div className='q-main'>{cur?<QueueFocus key={cur.key} category={cur.c} item={cur.x} position={idx+1} total={visible.length} onDone={onDone}/>:<p className='q-none'>选一条开始处理。</p>}</div>
+  </div>;
+}
+/** The one line a list row shows: what the customer said, else the item's own detail. */
+const gist=item=>{const x=item.inline;return x?.customer?.said||x?.customer_said||x?.excerpt||item.detail||''};
+/** The facts that decide an item, each on its own (never a dot-joined run). */
+function facts(item){const x=item.inline,out=[];
+  if(x?.kind==='outreach'){if(x.customer.score!=null)out.push(['意向',String(x.customer.score)]);if(x.customer.vehicle)out.push(['想要',x.customer.vehicle]);if(x.account_name)out.push(['发送账号',x.account_name])}
+  else if(x?.kind==='reply'){if(x.account_name)out.push(['回复账号',x.account_name])}
+  else if(x?.kind==='post'){if(x.account_name)out.push(['账号',x.account_name]);out.push(['配图',x.image_count?x.image_count+' 张':'还没有'])}
+  else if(item.account_name)out.push(['账号',item.account_name]);
+  return out}
+/** The item in focus: what it takes to decide, and one primary action. Finishing moves to the next item. */
+function QueueFocus({category,item,position,total,onDone}){
   const x=item.inline;const [text,setText]=useState(x?.message??x?.draft??'');
-  const done=msg=>{say(msg);refreshData()};
-  const meta=[];
-  let body=null,actions=[];
+  useEffect(()=>{setText(x?.message??x?.draft??'')},[item.id]);
+  const finish=msg=>{say(msg);onDone()};
+  let primary=null;const more=[];let body=null;
   if(x?.kind==='outreach'){
-    if(x.customer.score!=null)meta.push('意向 '+x.customer.score);if(x.customer.vehicle)meta.push('想要 '+x.customer.vehicle);if(x.account_name)meta.push('由「'+x.account_name+'」发送');
-    body=<>{x.customer.said&&<blockquote className='q-said'>{x.customer.said}</blockquote>}<div className='q-draft'><span className='rv-tag'><Rovi tiny className='rv-tag-pet'/>Rovi 起草</span>{x.status==='READY_FOR_REVIEW'?<textarea aria-label={'给 '+item.title+' 的私信'} value={text} maxLength={1000} onChange={e=>setText(e.target.value)}/>:<p>{x.message}</p>}</div></>;
-    if(x.status==='READY_FOR_REVIEW'){
-      actions.push(<Act key='ok' primary label='通过并复制' busyLabel='正在提交…' onRun={async()=>{const r=await post(`/api/outreach/${x.id}/approve`,{message:text.trim()||undefined});if(r?.outreach?.status!=='APPROVED'){say('「'+item.title+'」的私信没通过发送前检查，已拦下，没有复制。到这位客户的线索页看原因并重新生成。','err');refreshData();return}const ok=await copyText(text);done(ok?'已通过并复制。去小红书粘贴发送，发完点「我已发送」。':'已通过。复制没有成功，请在「待发送」里再点复制。')}}/>);
-    }else{
-      if(x.can_send)actions.push(<Act key='send' primary label='确认发送' confirm='确认发给客户？再点一次' busyLabel='正在发送…' onRun={async()=>{const r=await post(`/api/outreach/${x.id}/send`);const st=r?.outreach?.status;if(st==='SENT')done('已发出，平台已确认');else if(st==='BLOCKED'){say('没通过发送前检查，没有发出。到线索页看原因。','err');refreshData()}else done('已提交，平台还没确认，结果出来前不会重发')}}/>);
-      actions.push(<Act key='copy' primary={!x.can_send} label='复制私信' onRun={async()=>{say(await copyText(x.message)?'已复制，去小红书粘贴发送':'复制没有成功，请手动选择文字复制','ok')}}/>);
-    }
-    actions.push(<Act key='sent' label='我已在小红书发送' confirm={'确认已由「'+(x.account_name||'负责账号')+'」发出？再点一次'} onRun={async()=>{await post(`/api/outreach/${x.id}/mark-sent`);done('已登记为人工发送')}}/>);
-    actions.push(<Act key='cancel' label='不发了' confirm='确认取消这条私信？再点一次' onRun={async()=>{await post(`/api/outreach/${x.id}/cancel`,{reason:'运营在待我处理取消'});done('已取消')}}/>);
+    body=<>{x.customer.said&&<figure className='qf-said'><figcaption>客户说</figcaption><blockquote>{x.customer.said}</blockquote></figure>}
+      <div className='qf-draft'><div className='qf-draft-head'><span className='rv-tag'><Rovi tiny className='rv-tag-pet'/>Rovi 起草</span>{x.status==='READY_FOR_REVIEW'&&<span>可以直接改</span>}</div>{x.status==='READY_FOR_REVIEW'?<textarea aria-label={'给 '+item.title+' 的私信'} value={text} maxLength={1000} onChange={e=>setText(e.target.value)}/>:<p>{x.message}</p>}</div></>;
+    if(x.status==='READY_FOR_REVIEW')primary=<Act primary label='通过并复制' busyLabel='正在提交…' onRun={async()=>{const r=await post(`/api/outreach/${x.id}/approve`,{message:text.trim()||undefined});if(r?.outreach?.status!=='APPROVED'){say('「'+item.title+'」的私信没通过发送前检查，已拦下，没有复制。到这位客户的线索页看原因并重新生成。','err');onDone();return}const ok=await copyText(text);finish(ok?'已通过并复制。去小红书粘贴发送，发完点「我已发送」。':'已通过。复制没有成功，请在「待发送」里再点复制。')}}/>;
+    else if(x.can_send)primary=<Act primary label='确认发送' confirm='确认发给客户？再点一次' busyLabel='正在发送…' onRun={async()=>{const r=await post(`/api/outreach/${x.id}/send`);const st=r?.outreach?.status;if(st==='SENT')finish('已发出，平台已确认');else if(st==='BLOCKED'){say('没通过发送前检查，没有发出。到线索页看原因。','err');onDone()}else finish('已提交，平台还没确认，结果出来前不会重发')}}/>;
+    else primary=<Act primary label='复制私信' onRun={async()=>{say(await copyText(x.message)?'已复制，去小红书粘贴发送，发完点「我已发送」':'复制没有成功，请手动选择文字复制')}}/>;
+    more.push(<Act key='sent' label='我已发送' confirm={'确认已由「'+(x.account_name||'负责账号')+'」发出？再点一次'} onRun={async()=>{await post(`/api/outreach/${x.id}/mark-sent`);finish('已登记为人工发送')}}/>);
+    more.push(<Act key='cancel' quiet label='不发了' confirm='确认取消？再点一次' onRun={async()=>{await post(`/api/outreach/${x.id}/cancel`,{reason:'运营在待我处理取消'});finish('已取消')}}/>);
   }else if(x?.kind==='reply'){
-    if(x.account_name)meta.push('由「'+x.account_name+'」回复');
-    body=<>{x.customer_said&&<blockquote className='q-said'>{x.customer_said}</blockquote>}<div className='q-draft'><span className='rv-tag'><Rovi tiny className='rv-tag-pet'/>Rovi 起草</span><textarea aria-label={'回复 '+item.title} value={text} maxLength={1000} onChange={e=>setText(e.target.value)}/></div></>;
-    actions.push(<Act key='ok' primary label='通过并复制' busyLabel='正在提交…' onRun={async()=>{await post(`/api/messages/${x.id}/approve`,{text:text.trim()||undefined});const ok=await copyText(text);done(ok?'回复已通过并复制。发完点「我已发送」。':'回复已通过。复制没有成功，请到对话里复制。')}}/>);
-    actions.push(<Act key='sent' label='我已发送' confirm='确认已在小红书发出？再点一次' onRun={async()=>{await post(`/api/messages/${x.id}/mark-sent`);done('已登记人工发送')}}/>);
+    body=<>{x.customer_said&&<figure className='qf-said'><figcaption>客户说</figcaption><blockquote>{x.customer_said}</blockquote></figure>}<div className='qf-draft'><div className='qf-draft-head'><span className='rv-tag'><Rovi tiny className='rv-tag-pet'/>Rovi 起草</span><span>可以直接改</span></div><textarea aria-label={'回复 '+item.title} value={text} maxLength={1000} onChange={e=>setText(e.target.value)}/></div></>;
+    primary=<Act primary label='通过并复制' busyLabel='正在提交…' onRun={async()=>{await post(`/api/messages/${x.id}/approve`,{text:text.trim()||undefined});const ok=await copyText(text);say(ok?'回复已通过并复制。发完点「我已发送」。':'回复已通过。复制没有成功，请到对话里复制。');refreshData()}}/>;
+    more.push(<Act key='sent' label='我已发送' confirm='确认已在小红书发出？再点一次' onRun={async()=>{await post(`/api/messages/${x.id}/mark-sent`);finish('已登记人工发送')}}/>);
   }else if(x?.kind==='post'){
-    if(x.account_name)meta.push(x.account_name);meta.push(x.image_count?x.image_count+' 张图':'还没有配图');
-    body=x.excerpt?<p className='q-excerpt'>{x.excerpt}</p>:null;
-    actions.push(<Act key='ok' primary label='通过' onRun={async()=>{await post(`/api/posts/${x.id}/approve`);done('内容已通过，进入发布安排')}}/>);
+    body=x.excerpt?<p className='qf-text'>{x.excerpt}</p>:null;
+    primary=<Act primary label='通过' onRun={async()=>{await post(`/api/posts/${x.id}/approve`);finish('内容已通过，进入发布安排')}}/>;
   }else if(x?.kind==='appointment'){
-    actions.push(<Act key='ok' primary label='确认预约' onRun={async()=>{await post(`/api/appointments/${x.id}/confirm`);done('预约已确认')}}/>);
-  }
-  if(item.account_name&&!meta.length)meta.push(item.account_name);
-  return <li className='q-row'>
-    <div className='q-head'><span className='q-name'>{item.title}</span>{meta.length>0&&<span className='q-meta'>{meta.join(' · ')}</span>}<time>{date(item.updated_at)}</time></div>
-    {item.detail&&!body&&<p className='q-excerpt'>{item.detail}</p>}
+    body=item.detail?<p className='qf-text'>{item.detail}</p>:null;
+    primary=<Act primary label='确认预约' onRun={async()=>{await post(`/api/appointments/${x.id}/confirm`);finish('预约已确认')}}/>;
+  }else body=item.detail?<p className='qf-text'>{item.detail}</p>:null;
+  const f=facts(item);
+  return <article className='qf' aria-label={category.title+'：'+item.title}>
+    <header className='qf-head'><div><span className='qf-kind'>{category.title}</span><h2>{item.title}</h2></div><span className='qf-pos'>{position} / {total}</span></header>
+    {f.length>0&&<dl className='qf-facts'>{f.map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>}
     {body}
-    <div className='q-actions'>{actions}<a className='q-link' href={item.href}>{actions.length?'详情':(category.kind==='review'?'打开审核':'打开处理')}<ArrowUpRight size={13}/></a></div>
-  </li>;
+    <footer className='qf-bar'>{primary||<a className='q-act is-primary' href={item.href}>{category.kind==='review'?'打开审核':'打开处理'}</a>}{more}<a className='q-link' href={item.href}>详情<ArrowUpRight size={13}/></a></footer>
+  </article>;
 }
 /** 1 小时内按分钟，两天内按小时（一位小数），更久按天。 */
 function span(ms){const m=ms/60000;if(m<60)return Math.max(1,Math.round(m))+' 分钟';const h=m/60;if(h<48)return (Math.round(h*10)/10)+' 小时';return Math.round(h/24)+' 天'}
@@ -172,10 +201,7 @@ const accounts=<div className='space-y-5'>{d.accounts.map(a=><div key={a.id} cla
 return <SidebarProvider><div dangerouslySetInnerHTML={{__html:brand+ROVI_DEFS}}/><Nav page={page}/><SidebarInset className='min-w-0'><header className='workspace-topbar'><div className='workspace-heading'><SidebarTrigger aria-label='展开或收起导航'/><h1 className='topbar-title'>{pages[page]||'工作台'}</h1></div><div className='topbar-right'>{d.provider_mode==='simulation'&&<span className='mode-pill mode-simulation' title='这里的线索、笔记和评论都是演示用的样例，不是真实客户'>演示数据</span>}<form className='search' method='get' action='/leads' role='search'><Search aria-hidden='true'/><input name='q' placeholder='搜索线索、用户、车型' aria-label='搜索'/><input type='hidden' name='dealer' value={d.dealer.id}/></form><label className='store-pill'><select className='store-select' aria-label='选择门店' value={d.dealer.id} onChange={e=>{location.href='/workspace?dealer='+encodeURIComponent(e.target.value)+'#'+page}}>{d.dealers.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label><Button variant='ghost' size='icon' aria-label={dark?'切换浅色':'切换深色'} onClick={()=>setDark(!dark)}>{dark?<Sun/>:<Moon/>}</Button></div></header><main className='workspace-content'>{['none','manual'].includes(d.provider_mode)&&<p role='status' className='mb-4 rounded-lg border p-3 text-sm'>小红书服务尚未连接。<a className='ml-2 underline' href={business('/accounts')}>检查账号连接</a></p>}
 <div className={page==='workspace'?'hidden':'mb-6 flex flex-wrap gap-2'}>{(page==='workspace'?[['安排工作','/workers'],['经营目标','/operations'],['客户线索','/leads'],['客户对话','/conversations']]:['attention','history'].includes(page)?[]:page==='resources'?[['添加或管理账号','/accounts'],['门店设置','/setup']]:page==='vehicles'?[['新增、编辑或导入车型','/vehicles']]:page==='automation'?[['管理 Worker 与任务','/workers']]:[['编辑与管理内容','/content']]).map(([label,path])=><Button key={path} variant='outline' size='sm' asChild><a href={business(path)}>{({ '/workers': <Workflow size={15}/>, '/operations': <Workflow size={15}/>, '/leads': <Users size={15}/>, '/conversations': <MessageSquare size={15}/>, '/accounts': <Users size={15}/>, '/vehicles': <Car size={15}/>, '/setup': <ShieldCheck size={15}/>, '/content': <FileText size={15}/> })[path]}{label}</a></Button>)}</div>{page==='workspace'&&<OperationsWorkspace openCategory={category=>{setFilter(category);location.hash='attention'}}/>}
 {page==='history'&&<OperationsWorkspace history openCategory={()=>{location.hash='attention'}}/>}
-{page==='attention'&&<div className='q-page'>{d.pending_total===0?<Empty text='目前没有需要你处理的事' detail='有新的私信、回复、内容或预约要你点头时，会出现在这里。'/>:<>
-<div className='q-filters'><div className='q-tabs' role='tablist'>{[{id:'all',title:'全部',count:d.pending_total},...d.queue.filter(c=>c.count>0)].map(c=><button key={c.id} type='button' role='tab' aria-selected={filter===c.id} className={filter===c.id?'is-on':''} onClick={()=>{setFilter(c.id);setQuery('')}}>{c.title}<em>{c.count}</em></button>)}</div><div className='q-search'><Search aria-hidden='true'/><input aria-label='搜索待办' placeholder='搜索客户或标题' value={query} onChange={e=>setQuery(e.target.value)}/></div></div>
-{d.queue.filter(c=>c.count>0&&(filter==='all'||c.id===filter)).map(c=>{const items=c.items.filter(x=>x.title.toLowerCase().includes(query.toLowerCase()));return <section key={c.id} className='q-group'><h2>{c.title}<em>{c.count}</em></h2>{items.length?<ol className='q-list'>{items.map(x=><QueueRow key={x.id} category={c} item={x}/>)}</ol>:<p className='q-none'>没有匹配的待办。</p>}{c.count>c.items.length&&<p className='q-none'>先显示最早的 {c.items.length} 条，共 {c.count} 条。</p>}</section>})}
-</>}</div>}
+{page==='attention'&&<Triage filter={filter} setFilter={setFilter} query={query} setQuery={setQuery}/>}
 {page==='records'&&<Card className='shadow-none'><CardHeader><CardTitle>内容记录</CardTitle><CardDescription>共 {d.post_counts.reduce((n,x)=>n+x.count,0)} 条记录；本页载入 {d.posts.length} 条近期及待审批内容。</CardDescription><Input className='mt-4 max-w-sm' placeholder='搜索标题或正文…' aria-label='搜索内容记录' value={query} onChange={e=>setQuery(e.target.value)}/></CardHeader><CardContent><Table><TableHeader><TableRow><TableHead>内容</TableHead><TableHead>状态</TableHead><TableHead>更新时间</TableHead><TableHead className='text-right'>详情</TableHead></TableRow></TableHeader><TableBody>{posts.map(p=><TableRow key={p.id}><TableCell className='min-w-56 font-medium'>{title(p)}</TableCell><TableCell><Status value={p.status}/></TableCell><TableCell className='whitespace-nowrap text-muted-foreground'>{date(p.updated_at)}</TableCell><TableCell className='text-right'><Button variant='ghost' size='sm' onClick={()=>setSelected({kind:'post',...p})}>查看</Button></TableCell></TableRow>)}</TableBody></Table>{!posts.length&&<Empty text='没有匹配的内容' detail='请尝试其他关键词。'/>}</CardContent></Card>}
 {page==='vehicles'&&<>{d.vehicles.length ? <div className='grid gap-5 md:grid-cols-2'>{d.vehicles.map(v=><Card key={v.id} className='shadow-none'><CardHeader><CardTitle>{v.brand_zh} {v.model_zh}</CardTitle><CardDescription>{v.model_year} · {v.trim}</CardDescription></CardHeader><CardFooter><Button asChild variant='outline'><a href={business('/vehicles/'+v.id)}>查看与编辑车型</a></Button></CardFooter></Card>)}</div> : <Empty text='建立你的车型参考库' detail='当前门店所属组暂无在用车型。添加车型事实和多角度实拍图后，智能体可以据此准备车型介绍、政策解读和用车场景内容。' icon={Car}/>}<div className='mt-6 grid gap-4 md:grid-cols-3'>{[['车型事实','车型、年款、版本、配置与有效政策。'],['多角度参考图','外观、前后侧面、座舱和细节素材。'],['生成时引用','供图片与文案任务共享，保持车辆外观和事实一致。']].map(([t,b])=><div key={t} className='px-2 py-4'><h3 className='text-sm font-medium'>{t}</h3><p className='mt-2 text-sm leading-6 text-muted-foreground'>{b}</p></div>)}</div><p className='mt-4 text-xs text-muted-foreground'>进入车型管理维护资料与图片；查看资料不会触发内容生成。</p></>}
 {page==='resources'&&<><div className='grid gap-5 md:grid-cols-2 xl:grid-cols-3'>{d.accounts.map(a=><Card key={a.id} className='shadow-none'><CardHeader><div className='mb-4 flex items-center justify-between'><Avatar className='size-12 rounded-xl'><AvatarImage src={a.avatar_url} alt={a.nickname}/><AvatarFallback className='rounded-xl'><Users/></AvatarFallback></Avatar><Badge variant='secondary'>{a.site==='rednote'?'Rednote':'小红书'}</Badge></div><CardTitle>{a.nickname}</CardTitle><CardDescription>负责人：{a.salesperson_name||'未指定'}</CardDescription></CardHeader><CardContent className='border-t pt-5 text-xs leading-6 text-muted-foreground'>上次核验：{date(a.auth_checked_at)}<br/>登录状态为上次检测记录；可进入账号页检测连接。</CardContent></Card>)}</div><Card className='mt-6 shadow-none'><CardHeader><CardTitle>{d.dealer.name}</CardTitle><CardDescription>{d.dealer.city} · {d.dealer.address||'地址未填写'}</CardDescription></CardHeader></Card></>}
