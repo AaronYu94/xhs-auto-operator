@@ -482,3 +482,63 @@ it('retains account/task scope through tabs, back and next; stale scopes never w
     assert.match(render(ctx,dealer,{filter:'stale'}),/会话筛选无效/);
   } finally {ctx.db.close();}
 });
+
+it('queue landing opens only a matching customer and preserves the queue on empty recovery', () => {
+  const ctx=createTestContext();
+  try {
+    const dealer=dealerIdByKey(loadDealerFixture(ctx),'hz-bmw');
+    const make=(user:string,status:'BLOCKED'|'APPROVED'|'FAILED')=>{
+      const lead=seedLead(ctx,{dealer_id:dealer,platform_user_id:user});
+      const a=assignLead(ctx,lead.id,{actor:'test'}).assignment!;
+      seedOutreach(ctx,{lead_id:lead.id,account_id:a.account_id,assignment_id:a.id,status});
+      return lead.id;
+    };
+    const blocked=make('landing-blocked','BLOCKED');
+    for(const filter of ['ready','failed'] as const) {
+      const empty=render(ctx,dealer,{filter});
+      const pane=empty.slice(empty.indexOf('class="im-main cv-empty"'));
+      assert.match(pane,/当前筛选暂无会话/);
+      assert.doesNotMatch(pane,/打开最近会话|处理第一条对话/);
+      assert.match(pane,new RegExp('href="[^"]*filter='+filter+'[^"]*new=1'));
+      const matching=make('landing-'+filter,filter==='ready'?'APPROVED':'FAILED');
+      const html=render(ctx,dealer,{filter});
+      const cta=html.match(/class="btn btn-primary" href="([^"]+)">打开最近会话/)![1];
+      assert.match(cta,new RegExp('lead='+matching));assert.match(cta,new RegExp('filter='+filter));
+      assert.ok(!cta.includes(blocked));
+    }
+  } finally {ctx.db.close();}
+});
+
+it('account-filtered threads keep sent history, inbound account and outreach responsibility separate', () => {
+  const ctx=createTestContext();
+  try {
+    const dealer=dealerIdByKey(loadDealerFixture(ctx),'hz-bmw');
+    const person=seedContacted(ctx,dealer,'moved-accounts','客户在乙账号回复');
+    const accountA=ctx.db.table('xhs_accounts').require(person.accountId);
+    const accountB=ctx.db.table('xhs_accounts').findMany({dealer_id:dealer}).find(a=>a.id!==accountA.id)!;
+    ctx.db.table('xhs_accounts').update(accountA.id,{nickname:'甲负责账号'});
+    ctx.db.table('xhs_accounts').update(accountB.id,{nickname:'乙负责账号'});
+    const first=ctx.db.table('outreach').findOne({lead_id:person.leadId})!;
+    ctx.db.table('outreach').update(first.id,{message:'甲账号历史私信'});
+    ctx.db.table('conversations').update(person.conversationId,{account_id:accountB.id});
+    ctx.db.table('lead_assignments').update(first.assignment_id,{active:false,released_at:ctx.clock.iso(),released_reason:'test transfer'});
+    const assignment=seedAssignment(ctx,{lead_id:person.leadId,account_id:accountB.id});
+    const sent=seedOutreach(ctx,{lead_id:person.leadId,account_id:accountB.id,assignment_id:assignment.id,status:'SENT_MANUALLY',kind:'follow_up'});
+    ctx.db.table('outreach').update(sent.id,{message:'乙账号历史私信'});
+    const fromA=render(ctx,dealer,{filter:'sent',account_id:accountA.id,lead:person.leadId});
+    assert.match(fromA,/甲账号历史私信/);assert.doesNotMatch(fromA,/乙账号历史私信|客户在乙账号回复/);
+    assert.match(fromA,new RegExp('name="account_id" value="'+accountA.id+'"'));
+    const intake=render(ctx,dealer,{filter:'sent',account_id:accountA.id,new:'1'});
+    const select=intake.match(/<select name="account_id">([\s\S]*?)<\/select>/)![1];
+    assert.match(select,new RegExp(accountA.id));assert.ok(!select.includes(accountB.id));
+    assert.match(intake,new RegExp('class="im-back" href="[^"]*account_id='+accountA.id+'[^"]*filter=sent'));
+    const fromB=render(ctx,dealer,{filter:'sent',account_id:accountB.id,lead:person.leadId});
+    assert.match(fromB,/乙账号历史私信/);assert.match(fromB,/客户在乙账号回复/);assert.doesNotMatch(fromB,/甲账号历史私信/);
+    assert.match(fromB,new RegExp('name="account_id" value="'+accountB.id+'"'));
+    // The conversation remains on B, but an approved outreach on A must name A in its own controls.
+    const next=seedOutreach(ctx,{lead_id:person.leadId,account_id:accountA.id,assignment_id:first.assignment_id,status:'APPROVED',kind:'follow_up'});
+    const mixed=render(ctx,dealer,{lead:person.leadId,filter:'all'});
+    const editor=mixed.match(new RegExp('<section[^>]*data-outreach="'+next.id+'"[\\s\\S]*?</section>'))![0];
+    assert.match(editor,/由「甲负责账号」发送/);assert.match(editor,/确认已由「甲负责账号」发出/);assert.doesNotMatch(editor,/乙负责账号/);
+  } finally {ctx.db.close();}
+});

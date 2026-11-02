@@ -25,3 +25,13 @@ node --test test/unit/server/message-queue.test.ts test/unit/server/work-queue.t
 New regressions cover the full outreach mapping, cancelled unknown precedence, both active reservation and settled uncertainty, reply audit buckets, all drafts in one conversation, count/item agreement, closed/suppressed exclusion, older outreach visibility, account/task next/back preservation and stale/invalid scopes. Existing unknown-send, no-internals, Rovi and workspace tests also pass.
 
 Browser/CUA review and independent code review are delegated to the root task per the execution assignment; not claimed in this implementation report. No tests use real customers.
+
+## Independent review corrections
+
+Addressed all three P2 findings in `task-4-review.md`:
+
+1. Ready/failed landing panes now receive only matching conversations. Their primary link preserves the selected queue and scope; empty queues state that no conversation matches and never suggest opening unrelated work. Intake/back/recovery links preserve that queue, and account-scoped intake offers only the selected account.
+2. Sent-only eligibility checks inbound messages on the same sender account, and history loads sent outreach only for the selected conversation/person account. A customer's reply on B no longer hides A's sent-only row or relabels A's sent text as B's. Tests verify the inbound form's account for both views.
+3. Each outreach editor resolves its sender from that persisted outreach's account. Both ordinary manual-send confirmation and settled-unknown reconciliation name this sender, even when the containing conversation belongs to another account.
+
+Verification after correction: `npm run typecheck`, `git diff --check`, and the same focused test command above: **49 tests passed, zero failures**. Added regressions for ready/failed empty and nonempty landing, customer account transfer, sent history isolation, inbound account selection, scoped intake/back links and cross-account outreach sender identity. No frontend assets changed in this correction. Root continues CUA/review independently; no live sends/deployment.
