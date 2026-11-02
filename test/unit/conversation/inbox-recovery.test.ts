@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import { it } from 'node:test';
+import { Db } from '../../../src/db/database.ts';
+import { MIGRATIONS } from '../../../src/db/schema.ts';
+import { createAppContext } from '../../../src/app/context.ts';
+import { contactVersion, updateLeadContact } from '../../../src/skills/operations/crm/contact.ts';
+import { buildReport } from '../../../src/providers/xhs/unavailable.ts';
+import type { XhsInboundMessage } from '../../../src/providers/xhs/types.ts';
+import { pollInbox, processInboundMessage } from '../../../src/skills/sales/conversation/index.ts';
+import { createTestContext } from '../../helpers/context.ts';
+import { accountIdByPlatformId, loadDealerFixture } from '../../helpers/fixtures.ts';
+
+function setup() {
+  const ctx = createTestContext();
+  const fixture = loadDealerFixture(ctx);
+  const account = accountIdByPlatformId(fixture, 'xhs-hz-sales-wang');
+  const other = accountIdByPlatformId(fixture, 'xhs-hz-sales-li');
+  const since: (string | null)[] = [];
+  let inbox: XhsInboundMessage[] = [];
+  let sends = 0;
+  ctx.xhs.capabilities = async id => buildReport('test', 'simulation', id ?? null, ctx.clock, {
+    receive_messages: { status: 'AVAILABLE', reason: 'test' },
+  });
+  ctx.xhs.listInboundMessages = async (_id, at) => {
+    since.push(at);
+    return { ok: true, data: inbox.filter(m => !at || m.sent_at > at) };
+  };
+  ctx.xhs.sendMessage = async () => { sends++; throw new Error('polling must never send'); };
+  const message = (id: string, content = '宝马i3现在什么价', sent_at = '2026-09-12T01:00:00.000Z'): XhsInboundMessage => ({
+    provider_message_id: id, account_id: account, from_user_id: `user-${id}`, from_nickname: null, content, sent_at,
+  });
+  return { ctx, account, other, since, message, sendCount: () => sends, setInbox: (rows: XhsInboundMessage[]) => { inbox = rows; } };
+}
+
+it('retries a failed earlier inbound after a later success without persisting partial contacts or drafts', async () => {
+  const s = setup();
+  s.setInbox([s.message('earlier', '我的手机号13800138000'), s.message('later', undefined, '2026-09-12T01:05:00.000Z')]);
+  const decision = s.ctx.audit.decision.bind(s.ctx.audit);
+  let fail = true;
+  s.ctx.audit.decision = input => {
+    if (fail && input.decision_type === 'conversation_reply' && input.inputs.content === '我的手机号13800138000') throw new Error('injected late failure');
+    return decision(input);
+  };
+  const first = await pollInbox(s.ctx, s.account);
+  assert.equal(first.processed, 1);
+  assert.match(first.reason, /失败/);
+  assert.equal(s.ctx.db.table('leads').findOne({ platform_user_id: 'user-earlier' }), undefined);
+  fail = false;
+  assert.equal((await pollInbox(s.ctx, s.account)).processed, 1);
+  assert.deepEqual(s.since, [null, null]);
+  const lead = s.ctx.db.table('leads').findOne({ platform_user_id: 'user-earlier' })!;
+  assert.equal(lead.contact.phone, '13800138000');
+  assert.ok(lead.contact.provenance?.phone?.reference);
+  assert.equal(s.ctx.db.table('conversation_messages').count({ direction: 'inbound' }), 2);
+});
+
+it('replays a durable overlap without duplicating drafts and catches a late message at the checkpoint timestamp', async () => {
+  const s = setup();
+  s.setInbox([s.message('one')]);
+  assert.equal((await pollInbox(s.ctx, s.account)).processed, 1);
+  const count = s.ctx.db.table('conversation_messages').count();
+  assert.equal((await pollInbox(s.ctx, s.account)).processed, 0);
+  assert.equal(s.ctx.db.table('conversation_messages').count(), count);
+  assert.equal(s.sendCount(), 0);
+  assert.ok(s.since[1] && s.since[1] < '2026-09-12T01:00:00.000Z');
+  s.setInbox([s.message('one'), s.message('late')]);
+  assert.equal((await pollInbox(s.ctx, s.account)).processed, 1);
+  assert.equal(s.ctx.db.get<{ at: string }>('SELECT last_message_at AS at FROM inbox_poll_checkpoints WHERE account_id = ?', s.account)?.at, '2026-09-12T01:00:00.000Z');
+});
+
+it('scopes provider IDs by account and rejects same-account peer or direction conflicts', async () => {
+  const s = setup();
+  const input = { account_id: s.account, platform_user_id: 'peer', content: '你好', source: 'provider' as const, provider_message_id: 'shared' };
+  const first = await processInboundMessage(s.ctx, input);
+  const second = await processInboundMessage(s.ctx, { ...input, account_id: s.other });
+  assert.equal(second.duplicate, false);
+  assert.notEqual(first.message.id, second.message.id);
+  assert.equal((await processInboundMessage(s.ctx, input)).duplicate, true);
+  await assert.rejects(processInboundMessage(s.ctx, { ...input, platform_user_id: 'another-peer' }), /conflict/i);
+  s.ctx.db.table('conversation_messages').update(first.message.id, { direction: 'outbound' });
+  await assert.rejects(processInboundMessage(s.ctx, input), /conflict/i);
+});
+
+it('rejects wrong-account inbox data and retains the prior checkpoint', async () => {
+  const s = setup();
+  s.setInbox([{ ...s.message('wrong'), account_id: s.other }]);
+  const result = await pollInbox(s.ctx, s.account);
+  assert.equal(result.processed, 0);
+  assert.match(result.reason, /失败/);
+  assert.equal(s.ctx.db.table('conversation_messages').count(), 0);
+});
+
+it('overlap replay preserves an operator-cleared contact and its correction provenance', async () => {
+  const s = setup();
+  s.setInbox([s.message('phone', '手机号13800138000')]);
+  await pollInbox(s.ctx, s.account);
+  const lead = s.ctx.db.table('leads').findOne({ platform_user_id: 'user-phone' })!;
+  const corrected = updateLeadContact(s.ctx, lead.id, { phone: null }, {
+    dealer_id: lead.dealer_id, actor: 'operator:test', reason: '客户撤回', source: 'operator',
+    expected_updated_at: lead.updated_at, expected_contact_version: contactVersion(lead),
+  });
+  assert.equal((await pollInbox(s.ctx, s.account)).processed, 0);
+  assert.deepEqual(s.ctx.db.table('leads').require(lead.id).contact, corrected.contact);
+  assert.equal(s.sendCount(), 0);
+});
+
+it('migration scopes legacy raw IDs without inventing a successful poll checkpoint', async () => {
+  const s = setup();
+  const input = { account_id: s.account, platform_user_id: 'legacy-peer', content: '你好', source: 'manual' as const, provider_message_id: 'legacy-id' };
+  const old = await processInboundMessage(s.ctx, input);
+  const legacy = new Db(':memory:', { clock: s.ctx.clock });
+  legacy.raw.exec('CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)');
+  for (const migration of MIGRATIONS.filter(m => m.version < 23)) {
+    legacy.raw.exec(migration.sql);
+    legacy.run('INSERT INTO schema_migrations VALUES (?,?,?)', migration.version, migration.name, s.ctx.clock.iso());
+  }
+  const ctx = createAppContext({ db: legacy, clock: s.ctx.clock });
+  loadDealerFixture(ctx);
+  ctx.db.table('leads').insert(old.lead);
+  ctx.db.table('conversations').insert(old.conversation);
+  const { provider_account_id: _scope, ...message } = old.message;
+  const columns = Object.keys(message);
+  ctx.db.run(`INSERT INTO conversation_messages (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`,
+    ...Object.values(message).map(value => typeof value === 'object' && value !== null ? JSON.stringify(value) : value));
+  assert.deepEqual(ctx.db.migrate(), [23]);
+  assert.deepEqual(ctx.db.migrate(), []);
+  const replay = await processInboundMessage(ctx, input);
+  assert.equal(replay.duplicate, true);
+  assert.equal(replay.message.provider_message_id, 'legacy-id');
+  assert.equal(replay.message.provider_account_id, s.account);
+  assert.equal(ctx.db.get<{ count: number }>('SELECT COUNT(*) AS count FROM inbox_poll_checkpoints')?.count, 0);
+  assert.equal((await processInboundMessage(ctx, { ...input, account_id: s.other })).duplicate, false);
+  ctx.db.close();
+});
+
+it('recovering an older failed message cannot overwrite a newer contact from the same peer', async () => {
+  const s = setup();
+  s.setInbox([
+    { ...s.message('old', '手机号13800138000'), from_user_id: 'same-peer' },
+    { ...s.message('new', '手机号13900139000', '2026-09-12T01:05:00.000Z'), from_user_id: 'same-peer' },
+  ]);
+  const decision = s.ctx.audit.decision.bind(s.ctx.audit);
+  let fail = true;
+  s.ctx.audit.decision = input => {
+    if (fail && input.decision_type === 'conversation_reply' && input.inputs.content === '手机号13800138000') throw new Error('injected failure');
+    return decision(input);
+  };
+  assert.equal((await pollInbox(s.ctx, s.account)).processed, 1);
+  const lead = s.ctx.db.table('leads').findOne({ platform_user_id: 'same-peer' })!;
+  const contact = structuredClone(lead.contact);
+  fail = false;
+  assert.equal((await pollInbox(s.ctx, s.account)).processed, 1);
+  assert.deepEqual(s.ctx.db.table('leads').require(lead.id).contact, contact);
+});

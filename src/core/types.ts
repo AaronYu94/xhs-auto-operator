@@ -1192,6 +1192,8 @@ export interface ConversationMessage {
   status: MessageStatus;
   fact_refs: FactRef[];
   provider_message_id: string | null;
+  /** Account scope for provider IDs; optional for legacy/manual callers. */
+  provider_account_id?: string | null;
   /** v3: operator who sent this reply by hand (status sent_manually) */
   sent_by?: string | null;
   engine: Engine;

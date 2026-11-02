@@ -109,3 +109,30 @@ WeChat is unambiguous. This helper does not change accepted phone recognition.
 `approveReply` is always review only, binding exact content and account in audit; `sendReply(ctx, messageId, actor)` (skill action `send_reply`, POST `/api/messages/:id/send`) alone submits. It revalidates current draft, approval, ownership and facts after capability checks. Both DM paths share durable account exclusion. Active submissions block review and manual registration; unknown/receipt-free/thrown submissions block further send/review until human reconciliation. No automatic send behavior is restored.
 
 If explicit send capability is unavailable, `reply.send_unavailable` records status, reason, check time and `submitted:false`; approval remains valid and a later explicit send rechecks capability. This event is never a delivery attempt or uncertain delivery. Console copy distinguishes unchecked, login required and temporarily unavailable capability. Unknown/submitting drafts hide copy/paste; a browser request with an unknown outcome freezes all draft delivery controls until refresh.
+
+## Recoverable inbox ingestion (migration 23)
+`pollInbox` keeps its `{status, processed, reason}` interface. `inbox_poll_checkpoints` stores each account's
+last fully processed batch watermark. An ingestion failure leaves that watermark unchanged, even if later
+messages succeed. Polls replay five minutes before the saved message timestamp; empty polls never advance to
+wall-clock time. Legacy messages do not imply a successful checkpoint. Providers must return the complete
+requested interval; this bounded overlap cannot discover arbitrarily delayed messages older than the window.
+
+Each inbound is processed in one synchronous SQLite transaction, including lead/signals, contact, drafts,
+qualification, suppression and audits. A failure rolls everything back for that message so replay can retry.
+The public function remains async, but its transaction must contain no asynchronous calls. Successful messages
+in a partly failed batch remain committed. Pre-migration partial messages are not automatically reconstructed:
+their existing IDs remain duplicates because the historical completion state is unknown.
+
+Raw provider message IDs remain unchanged. `provider_account_id` scopes the database UNIQUE index; migration
+backfills it from each conversation, including legacy sent messages. All conversation ingestion and explicit
+send writers populate the scope. Duplicate lookup also resolves account and customer through the conversation;
+a same-account ID attached to another customer or direction fails closed. Wrong-account inbox rows are rejected.
+Manual entry without a provider ID retains its two-minute text duplicate behavior.
+
+Overlap duplicates never re-extract or restore contact. When recovering an older failed message, contact extraction
+cannot overwrite newer per-field customer evidence or operator correction timestamps; the original message and
+its extracted slots remain evidence. CRM rejection history remains authoritative. No poll or ingestion sends a DM.
+
+Regression coverage: `test/unit/conversation/inbox-recovery.test.ts` covers late processing failure rollback and
+recovery, overlap/equal timestamps, account collisions and identity conflicts, legacy migration, wrong-account
+rows, no automatic sending, operator corrections, and newer-contact preservation during recovery.

@@ -1038,4 +1038,18 @@ CREATE TABLE workflow_signal_searches (
   { version: 22, name: 'vehicle_series', sql: `
 ALTER TABLE vehicles ADD COLUMN series TEXT DEFAULT NULL;
 ` },
+  { version: 23, name: 'recoverable_inbox', sql: `
+CREATE TABLE inbox_poll_checkpoints (
+ account_id TEXT PRIMARY KEY REFERENCES xhs_accounts(id),
+ last_message_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+);
+ALTER TABLE conversation_messages ADD COLUMN provider_account_id TEXT REFERENCES xhs_accounts(id);
+UPDATE conversation_messages SET provider_account_id = (
+ SELECT account_id FROM conversations WHERE conversations.id = conversation_messages.conversation_id
+);
+DROP INDEX uq_message_provider;
+CREATE UNIQUE INDEX uq_message_provider_account ON conversation_messages(provider_account_id,provider_message_id)
+ WHERE provider_message_id IS NOT NULL;
+` },
 ];

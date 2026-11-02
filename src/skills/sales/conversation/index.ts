@@ -72,6 +72,8 @@ const PLATFORM = 'xiaohongshu' as const;
 export const DM_MAX_LENGTH = DEFAULT_MAX_LENGTH.dm;
 /** Same content typed in twice within this window is treated as one inbound message (manual entry). */
 export const MANUAL_DUPLICATE_WINDOW_MS = 120_000;
+/** Replay recent timestamps to tolerate equal timestamps and modest provider delivery delay. */
+export const INBOX_REPLAY_OVERLAP_MS = 5 * 60_000;
 
 export const HANDOFF_REASONS = {
   non_owner: '非负责账号收到回复',
@@ -382,8 +384,8 @@ function guardReply(ctx: AppContext, p: { lead: Lead; account: XhsAccount; text:
 /** Persist a provider-confirmed send. */
 function finalizeSent(ctx: AppContext, message: ConversationMessage, providerMessageId: string, actor: string): ConversationMessage {
   return ctx.db.tx(() => {
-    const updated = ctx.db.table('conversation_messages').update(message.id, { status: 'sent', provider_message_id: providerMessageId });
     const conv = ctx.db.table('conversations').require(message.conversation_id);
+    const updated = ctx.db.table('conversation_messages').update(message.id, { status: 'sent', provider_message_id: providerMessageId, provider_account_id: conv.account_id });
     ctx.db.table('conversations').update(conv.id, { ai_turns: conv.ai_turns + 1, last_message_at: later(conv.last_message_at, ctx.clock.iso()) });
     ctx.audit.event({
       actor,
@@ -468,7 +470,26 @@ function duplicateResult(ctx: AppContext, message: ConversationMessage): Inbound
 // Inbound processing
 // ─────────────────────────────────────────────────────────────────────────────
 
+function findInboundDuplicate(ctx: AppContext, accountId: string, providerMessageId: string, peerId: string): ConversationMessage | undefined {
+  // Resolve via the conversation as well as the raw ID: legacy rows retain their original provider IDs.
+  const row = ctx.db.get<{ id: string; direction: string; platform_user_id: string }>(
+    `SELECT m.id, m.direction, l.platform_user_id FROM conversation_messages m
+     JOIN conversations c ON c.id = m.conversation_id JOIN leads l ON l.id = c.lead_id
+     WHERE c.account_id = ? AND m.provider_message_id = ?`, accountId, providerMessageId,
+  );
+  if (!row) return undefined;
+  if (row.direction !== 'inbound' || row.platform_user_id !== peerId)
+    throw new PolicyError('inbox_message_conflict', 'provider message ID conflicts with another peer or direction');
+  return ctx.db.table('conversation_messages').require(row.id);
+}
+
 export async function processInboundMessage(ctx: AppContext, rawInput: InboundMessageInput): Promise<InboundResult> {
+  // All ingestion is synchronous. Roll back evidence, contact, qualification, drafts and audits together
+  // so a late failure cannot leave an inbound row which would poison duplicate recovery.
+  return ctx.db.tx(() => processInboundMessageSync(ctx, rawInput));
+}
+
+function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInput): InboundResult {
   const input = inboundValidator(rawInput, 'input');
   const content = input.content.trim();
   if (!content) throw new ValidationError('input.content', 'expected non-empty text');
@@ -485,7 +506,7 @@ export async function processInboundMessage(ctx: AppContext, rawInput: InboundMe
   const conversations = ctx.db.table('conversations');
 
   if (providerMessageId) {
-    const dup = messages.findOne({ provider_message_id: providerMessageId });
+    const dup = findInboundDuplicate(ctx, account.id, providerMessageId, input.platform_user_id);
     if (dup) return duplicateResult(ctx, dup);
   }
   const managed = managedAccountFor(ctx, account.group_id, input.platform_user_id);
@@ -563,6 +584,7 @@ export async function processInboundMessage(ctx: AppContext, rawInput: InboundMe
         status: 'received',
         fact_refs: [],
         provider_message_id: providerMessageId,
+        provider_account_id: account.id,
         engine: 'rules',
         created_at: receivedAt,
       });
@@ -588,7 +610,7 @@ export async function processInboundMessage(ctx: AppContext, rawInput: InboundMe
     });
   } catch (err) {
     if (providerMessageId && isUniqueViolation(err)) {
-      const dup = messages.findOne({ provider_message_id: providerMessageId });
+      const dup = findInboundDuplicate(ctx, account.id, providerMessageId, input.platform_user_id);
       if (dup) return duplicateResult(ctx, dup);
     }
     throw err;
@@ -645,6 +667,16 @@ export async function processInboundMessage(ctx: AppContext, rawInput: InboundMe
     recordDecision({ reply: null, reason: 'contact_needs_review', extracted_contact: contact }, 0.9);
     refreshNextAction(ctx, lead.id);
     return finish(ctx, conversation.id, message, lead.id, intents, null, actions, false);
+  }
+  // A failed older message can be replayed after a newer message succeeded. Keep its evidence,
+  // but never rewind independently recorded contact facts (including an operator's correction).
+  for (const field of ['phone', 'wechat'] as const) {
+    const provenance = lead.contact.provenance?.[field];
+    const currentAt = provenance?.source === 'operator' ? provenance.recorded_at : provenance?.provided_at ?? lead.contact.provided_at;
+    if (contact[field] && currentAt && Date.parse(currentAt) > Date.parse(receivedAt)) {
+      delete contact[field];
+      actions.push(`contact_stale_ignored:${field}`);
+    }
   }
   let contactAcquired = Boolean(contact.phone || contact.wechat);
   if (contactAcquired) {
@@ -737,6 +769,7 @@ export async function processInboundMessage(ctx: AppContext, rawInput: InboundMe
     status: 'draft',
     fact_refs: plan.facts,
     provider_message_id: null,
+    provider_account_id: account.id,
     engine: 'rules',
     created_at: later(ctx.clock.iso(), receivedAt),
   });
@@ -852,17 +885,22 @@ export async function pollInbox(ctx: AppContext, accountId: string): Promise<{ s
   const report = await ctx.xhs.capabilities(account.id);
   const cap = report.capabilities.receive_messages;
   if (cap.status !== 'AVAILABLE') return { status: cap.status, processed: 0, reason: cap.reason };
-  const last = ctx.db.get<{ at: string | null }>(
-    `SELECT MAX(m.created_at) AS at FROM conversation_messages m JOIN conversations c ON c.id = m.conversation_id
-      WHERE c.account_id = ? AND m.direction = 'inbound' AND m.provider_message_id IS NOT NULL`,
-    account.id,
+  const checkpoint = ctx.db.get<{ last_message_at: string }>(
+    'SELECT last_message_at FROM inbox_poll_checkpoints WHERE account_id = ?', account.id,
   );
-  const res = await ctx.xhs.listInboundMessages(account.id, last?.at ?? null);
+  // Never infer a checkpoint from legacy messages: a newer row does not prove earlier messages completed.
+  const since = checkpoint ? new Date(Date.parse(checkpoint.last_message_at) - INBOX_REPLAY_OVERLAP_MS).toISOString() : null;
+  const res = await ctx.xhs.listInboundMessages(account.id, since);
   if (!res.ok) return { status: res.status, processed: 0, reason: res.reason };
   let processed = 0;
   const failures: string[] = [];
-  for (const m of res.data) {
+  let completedAt = checkpoint?.last_message_at ?? null;
+  for (const m of [...res.data].sort((a, b) => Date.parse(a.sent_at) - Date.parse(b.sent_at))) {
     try {
+      if (m.account_id !== account.id) throw new ValidationError('inbox.account_id', 'message belongs to another account');
+      if (!m.provider_message_id?.trim()) throw new ValidationError('inbox.provider_message_id', 'missing message ID');
+      const sentAt = toIso(m.sent_at, 'inbox.sent_at');
+      if (!sentAt) throw new ValidationError('inbox.sent_at', 'missing timestamp');
       const out = await processInboundMessage(ctx, {
         account_id: account.id,
         platform_user_id: m.from_user_id,
@@ -873,9 +911,17 @@ export async function pollInbox(ctx: AppContext, accountId: string): Promise<{ s
         source: 'provider',
       });
       if (!out.duplicate) processed++;
+      const at = Date.parse(sentAt) > ctx.clock.now().getTime() ? ctx.clock.iso() : sentAt;
+      completedAt = completedAt ? later(completedAt, at) : at;
     } catch (err) {
       failures.push(`${m.provider_message_id}: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+  if (failures.length === 0 && completedAt) {
+    ctx.db.run(`INSERT INTO inbox_poll_checkpoints(account_id,last_message_at,updated_at) VALUES (?,?,?)
+      ON CONFLICT(account_id) DO UPDATE SET
+      last_message_at = MAX(inbox_poll_checkpoints.last_message_at, excluded.last_message_at), updated_at = excluded.updated_at`,
+    account.id, completedAt, ctx.clock.iso());
   }
   ctx.audit.event({
     actor: AGENT_ACTOR,
