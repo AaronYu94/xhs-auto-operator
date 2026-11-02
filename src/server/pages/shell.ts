@@ -1,3 +1,4 @@
+import { NAV_GROUPS } from '../nav-model.ts';
 import { workQueueCount, navCounts } from '../work-queue.ts';
 import { isRecentCheck } from './connection-state.ts';
 /** Shared page plumbing: dealer resolution, capability snapshots, honest banners and the page wrapper. */
@@ -184,9 +185,10 @@ export function agentStatus(ctx: AppContext, dealerId: string | null): AgentStat
 }
 
 export function renderPage(env: PageEnv, rc: RequestContext, p: PageInput): Reply {
+  const pageName = (rc.path === '/setup' && !p.dealer) ? undefined : NAV_GROUPS.flatMap(group => group.items).find(item => item.path === rc.path && !item.hash)?.label;
   return {
     html: layout({
-      title: p.title,
+      title: pageName ?? p.title,
       active: p.active,
       dealerId: p.dealer?.id ?? null,
       dealers: p.dealers.map((d) => ({ id: d.id, name: d.name })),
@@ -200,7 +202,7 @@ export function renderPage(env: PageEnv, rc: RequestContext, p: PageInput): Repl
       railCollapsed: railFromRequest(rc),
       agent: agentStatus(env.runtime.ctx, p.dealer?.id ?? null),
       hideHead: p.hideHead ?? (['/operations', '/leads', '/conversations', '/content', '/vehicles', '/accounts', '/workers', '/setup', '/intel', '/system'].includes(rc.path) && rc.query.get('new') !== '1' && !(rc.path === '/setup' && !p.dealer)),
-      h1: `${p.h1}${p.help ? hint(p.help) : ''}`,
+      h1: `${pageName ? esc(pageName) : p.h1}${p.help ? hint(p.help) : ''}`,
       subtitle: p.subtitle,
       body: p.body,
     }),

@@ -216,6 +216,7 @@ const nullableString = v.withDefault(v.nullable(v.string()), null);
 const authorV: Validator<XhsAuthor> = v.object({
   platform_user_id: nullableString,
   nickname: nullableString,
+  avatar_url: v.optional(v.nullable(v.string({ max: 2000 }))),
   profile_url: v.optional(v.nullable(v.string())),
 });
 

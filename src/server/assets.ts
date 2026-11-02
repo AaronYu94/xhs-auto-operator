@@ -284,6 +284,8 @@ table.data{width:100%;border-collapse:collapse}
 .lead-col-signal{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto auto;column-gap:9px;row-gap:3px;align-items:center;min-width:0}
 .lead-col-signal .avatar{grid-row:1/3}
 .avatar{position:relative;display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;flex:0 0 auto;border-radius:50%;background:var(--st-sunken);color:var(--st-muted);font-size:var(--st-fs-meta);overflow:hidden}
+.avatar-fallback{display:block;width:56%;height:56%;color:var(--st-muted)}
+.avatar img[hidden],.acct-avatar img[hidden]{display:none!important}
 .avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .avatar-sm{width:22px;height:22px;font-size:var(--st-fs-micro)}
 .avatar-lg{width:40px;height:40px;font-size:var(--st-fs-item)}
@@ -808,7 +810,7 @@ a.fact:hover{background:color-mix(in srgb,var(--st-sunken) 55%,transparent)}
 .run-actions{display:flex;gap:8px;flex-wrap:wrap}
 .run-progress{display:flex;gap:4px}
 .run-seg{flex:1;height:8px;border-radius:var(--st-r-tag);background:var(--st-sunken)}
-.run-seg.is-done{background:var(--st-text)}
+.run-seg.is-done{background:var(--st-ok)}
 .run-seg.is-skipped{background:repeating-linear-gradient(135deg,var(--st-line-strong) 0 3px,var(--st-sunken) 3px 6px)}
 .run-seg.is-running{background:linear-gradient(90deg,var(--st-gold) 0%,var(--st-gold-line) 50%,var(--st-gold) 100%);background-size:200% 100%;animation:st-shimmer 1.6s linear infinite}
 .run-seg.is-failed{background:var(--st-bad)}
@@ -822,7 +824,7 @@ a.fact:hover{background:color-mix(in srgb,var(--st-sunken) 55%,transparent)}
 .run-step{position:relative;display:grid;grid-template-columns:22px minmax(0,1fr);gap:14px;padding:14px 0}
 .run-step+.run-step{border-top:1px solid var(--st-line)}
 .run-step-mark{margin-top:1px;width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:var(--st-fs-meta);font-weight:700;box-shadow:inset 0 0 0 1.5px var(--st-line-strong);color:var(--st-muted)}
-.run-step.is-done .run-step-mark{background:var(--st-text);box-shadow:none;color:var(--st-primary-fg)}
+.run-step.is-done .run-step-mark{background:var(--st-ok);box-shadow:none;color:var(--st-primary-fg)}
 .run-step.is-done .run-step-mark::after{content:"✓"}
 .run-step.is-failed .run-step-mark{background:var(--st-bad);box-shadow:none;color:var(--st-surface)}
 .run-step.is-failed .run-step-mark::after{content:"!"}
@@ -960,7 +962,8 @@ export const CONSOLE_JS = `(() => {
       let value = el.value;
       const type = el.dataset.type;
       if (value === '' && el.hasAttribute('data-optional')) continue;
-      if (type === 'number' || el.type === 'number') { if (value === '') continue; value = Number(value); }
+      if (type === 'wan') { if (value === '') continue; value = Math.round(Number(value) * 10000); }
+      else if (type === 'number' || el.type === 'number') { if (value === '') continue; value = Number(value); }
       else if (type === 'json') { if (value.trim() === '') continue; try { value = JSON.parse(value); } catch (e) { throw new Error((el.dataset.label || el.name) + ' 不是有效的 JSON'); } }
       else if (type === 'lines') { value = value.split('\\n').map((s) => s.trim()).filter(Boolean); }
       else if (type === 'bool') { value = value === 'true'; }
@@ -1236,6 +1239,25 @@ export const CONSOLE_JS = `(() => {
       card.appendChild(closeBtn());
     }
   }
+  // Keep native validity constraints, present their feedback in the console language.
+  document.addEventListener('invalid', function(event) {
+    const field=event.target;
+    if (!field.validity || !field.closest('form')) return;
+    event.preventDefault();
+    let note=field.parentElement.querySelector('[data-validation-feedback]');
+    if(!note){note=document.createElement('span');note.dataset.validationFeedback='';note.className='small';note.style.color='var(--st-bad)';note.setAttribute('role','alert');field.parentElement.append(note);}
+    const v=field.validity;
+    note.textContent=v.valueMissing?'请填写这一项。':v.typeMismatch?'请填写有效的格式。':v.tooShort?'填写的内容太短，请补充。':v.rangeUnderflow?'数值不能小于 '+field.min+'。':v.rangeOverflow?'数值不能大于 '+field.max+'。':v.stepMismatch?'请按要求填写数值。':'请检查这一项的内容。';
+    field.setAttribute('aria-invalid','true');
+    const first=field.form.querySelector('[aria-invalid="true"]');if(first===field)field.focus({preventScroll:false});
+  }, true);
+  document.addEventListener('input', function(event) {
+    const field=event.target;
+    if(!field.validity?.valid)return;
+    field.removeAttribute('aria-invalid');
+    const note=field.parentElement?.querySelector('[data-validation-feedback]');if(note)note.remove();
+  });
+
   // A thread opens where a chat opens: at the newest message.
   for (const box of document.querySelectorAll('[data-scroll-bottom]')) box.scrollTop = box.scrollHeight;
 

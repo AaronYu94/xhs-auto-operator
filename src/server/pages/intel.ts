@@ -50,12 +50,13 @@ function briefHtml(b: ResearchBrief, tz: string): string {
 export function intelPage(env: PageEnv, rc: RequestContext): Reply {
   const { ctx } = env.runtime;
   const { dealer, dealers } = resolveDealer(ctx, rc);
-  if (!dealer) return renderPage(env, rc, { title: '情报', active: 'intel', dealer: null, dealers, h1: '情报', subtitle: '还没有门店', body: noDealerBody() });
+  if (!dealer) return renderPage(env, rc, { title: '研究情报', active: 'intel', dealer: null, dealers, h1: '研究情报', subtitle: '还没有门店', body: noDealerBody() });
   const tz = dealerTz(dealer);
   const nowMs = ctx.clock.now().getTime();
   const eff = getQueryEffectiveness(ctx, dealer.id);
   const maxDensity = Math.max(0.0001, ...eff.map((e) => e.lead_density));
-  const queryRows = eff.slice(0, 80).map((e) => {
+  const orderedEffects = eff.slice(0, 80);
+  const queryRows = orderedEffects.map((e) => {
     const [sl, st] = QUERY_STATUS[e.query.status] ?? [e.query.status, 'neutral'];
     return [
       `<span class="primary">${esc(e.query.text)}</span>`,
@@ -69,6 +70,9 @@ export function intelPage(env: PageEnv, rc: RequestContext): Reply {
       `<span class="num">${esc(e.appointments)} / ${esc(e.won)}</span>`,
     ];
   });
+  const hasActivity = (e: (typeof eff)[number]) => e.runs > 0 || e.users_evaluated > 0 || e.candidates > 0 || e.appointments > 0 || e.won > 0;
+  const activeQueryRows = queryRows.filter((_, i) => hasActivity(orderedEffects[i]!));
+  const unusedQueryRows = queryRows.filter((_, i) => !hasActivity(orderedEffects[i]!));
   const texts = new Map(ctx.db.table('search_queries').findMany({ dealer_id: dealer.id }).map((q) => [q.id, q.text]));
   const runs = ctx.db.table('search_runs').findMany({ dealer_id: dealer.id }, { orderBy: 'started_at DESC', limit: 25 });
   const runRows = runs.map((r) => {
@@ -101,7 +105,7 @@ export function intelPage(env: PageEnv, rc: RequestContext): Reply {
     ],
     right: `<button class="btn btn-ghost btn-sm" data-rovi="menu" data-rovi-detail="按最近的效果调整找客户用的搜索词" data-action="call" data-url="/api/queries/evolve" data-body="${dataBody({ dealer_id: dealer.id })}" data-success="已按效果调整搜索词">优化搜索词</button>`,
   })}
-${table(['搜索词', '类型/状态', '系统看重', '搜过', '笔记/评论', '已评估用户', '候选/合格/高意向', '线索密度', '预约/成交'], queryRows, { compact: true, empty: '还没有搜索词。下达一个经营目标，系统会自己生成。' })}
+${table(['搜索词', '类型/状态', '系统看重', '搜过', '笔记/评论', '已评估用户', '候选/合格/高意向', '线索密度', '预约/成交'], activeQueryRows, { compact: true, empty: '尚无已执行的搜索词。' })}${unusedQueryRows.length ? `<details><summary>尚无采集记录的搜索词 · ${unusedQueryRows.length} 个</summary>${table(['搜索词', '类型/状态', '系统看重', '搜过', '笔记/评论', '已评估用户', '候选/合格/高意向', '线索密度', '预约/成交'], unusedQueryRows, { compact: true })}</details>` : ''}
 <div class="block">${sectionHead('最近几次搜索', {
     note: '没搜到东西时，这里会说是为什么',
     help: ['搜不到结果分三种：账号登录已失效、连不上、或者被小红书限流。系统不会把「没搜到」和「搜不了」混在一起说。'],
@@ -121,11 +125,11 @@ ${unfinishedBlock('lost_reason_analysis')}
     help: ['按最近的真实成绩算一遍：分数门槛是不是卡太严、哪类内容更能带来客户、哪个账号接得太多。建议目前只能看一次，不会存下来。'],
   })}${unfinishedTag('optimization_view')}<form data-api="/api/optimization/${esc(dealer.id)}" data-redirect="none" data-success="已生成建议"><button class="btn btn-ink btn-sm" type="submit">算一次</button>${resultBox}</form></div>`;
   return renderPage(env, rc, {
-    title: '情报',
+    title: '研究情报',
     active: 'intel',
     dealer,
     dealers,
-    h1: '情报',
+    h1: '研究情报',
     help: [
       '这一页回答一个问题：哪些搜索词真正带来了客户和成交。',
       '系统靠搜索词在小红书上找正在看车的人，这里按真实成交给每个词算一笔账，效果差的自动换掉。',

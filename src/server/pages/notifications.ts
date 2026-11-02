@@ -9,7 +9,7 @@
 import type { AppContext } from '../../app/context.ts';
 import { NOTIFICATION_TABS, type Dealer, type NotificationKind, type NotificationTab, type XhsNotification } from '../../core/types.ts';
 import { countNewNotifications, listNotifications } from '../../skills/operations/notification-inbox/index.ts';
-import { ago, esc, href, pill, type Tone } from '../render.ts';
+import { ago, emptyState, esc, href, pill, type Tone } from '../render.ts';
 import { avatarHtml } from './components.ts';
 
 export const NOTIFICATION_VIEWS: Record<NotificationTab, string> = {
@@ -102,13 +102,14 @@ function row(n: XhsNotification, accountName: string, dealerId: string, nowMs: n
 export function notificationsPane(ctx: AppContext, dealer: Dealer, tab: NotificationTab, nowMs: number): string {
   const rows = listNotifications(ctx, dealer.id, { tab, limit: 200 });
   const names = new Map(ctx.db.table('xhs_accounts').findMany({ dealer_id: dealer.id }).map((a) => [a.id, a.nickname]));
+  const unread = countNewNotifications(ctx, dealer.id)[tab];
   const list = rows.length
     ? rows.map((n) => row(n, names.get(n.account_id) ?? '（已移除的账号）', dealer.id, nowMs)).join('')
-    : `<p class="im-list-empty">还没有${esc(NOTIFICATION_VIEWS[tab])}。点右上角「同步消息」去小红书读一次。</p>`;
+    : emptyState('还没有'+NOTIFICATION_VIEWS[tab]+'，可以同步消息查看最新记录。');
   return `<div class="ntf-pane">
   <div class="ntf-head">
     <span class="ntf-head-title">${esc(NOTIFICATION_VIEWS[tab])}</span>
-    <span class="muted small">${rows.length} 条</span>
+    <span class="muted small">${unread} 条未处理 · ${rows.length} 条记录</span>
     <span class="spacer"></span>
     <button class="btn btn-ink btn-sm" data-action="call" data-url="/api/notifications/sync" data-body='${esc(JSON.stringify({ dealer_id: dealer.id }))}' data-pending="读取中…" data-success="已同步">同步消息</button>
   </div>
@@ -119,7 +120,7 @@ export function notificationsPane(ctx: AppContext, dealer: Dealer, tab: Notifica
 /** 私信 + the three notification tabs, in the order the app shows them. */
 export function messageViewTabs(dealerId: string, active: NotificationTab | 'dm', counts: Record<NotificationTab, number>): string {
   const tab = (label: string, on: boolean, params: Record<string, string | undefined>, n = 0) =>
-    `<a class="im-tab${on ? ' is-on' : ''}" href="${esc(href('/conversations', { dealer: dealerId, ...params }))}">${esc(label)}${n > 0 ? `<span class="tab-n">${esc(n)}</span>` : ''}</a>`;
+    `<a class="im-tab${on ? ' is-on' : ''}" ${on ? 'aria-current="page"' : ''} href="${esc(href('/conversations', { dealer: dealerId, ...params }))}">${esc(label)}${n > 0 ? `<span class="tab-n">${esc(n)}</span>` : ''}</a>`;
   return `<nav class="view-tabs" aria-label="消息分区">
   ${tab('私信', active === 'dm', {})}
   ${NOTIFICATION_TABS.map((t) => tab(NOTIFICATION_VIEWS[t], active === t, { view: t }, counts[t])).join('')}

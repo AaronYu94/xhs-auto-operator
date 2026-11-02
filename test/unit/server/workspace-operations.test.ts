@@ -43,7 +43,7 @@ it('only latest responsibility failures need review; blocked successful runs dif
   assert.deepEqual(result.attention.filter(a=>a.kind==='run').map(a=>a.id),['blocked']);
   assert.equal(result.activity.some(a=>a.id==='other-failure'),false);
   assert.equal(result.activity.find(a=>a.id==='new-success')?.summary,'35 条私信草稿 · 3 条待审核');
-  assert.equal(result.activity.find(a=>a.id==='new-success')?.business_link?.label,'客户线索');
+  assert.equal(result.activity.find(a=>a.id==='new-success')?.business_link?.label,'线索');
   assert.match(result.activity.find(a=>a.id==='new-success')?.business_link?.href??'',/^\/leads\?dealer=/);
   assert.equal(result.upcoming.find(r=>r.id==='pending')?.status,'pending');
   assert.ok(result.activity.find(a=>a.id==='idle')?.summary?.includes('没有待生成私信'));

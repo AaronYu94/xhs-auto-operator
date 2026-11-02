@@ -78,13 +78,13 @@ export const PURCHASE_STAGE: Record<PurchaseStage, string> = {
 
 export const OUTREACH_STATUS: LabelMap<OutreachStatus> = {
   DRAFT: ['草稿', 'neutral'],
-  BLOCKED: ['被拦下了', 'red'],
+  BLOCKED: ['发送受阻', 'red'],
   READY_FOR_REVIEW: ['待审核', 'amber'],
-  APPROVED: ['你已通过，等发送', 'amber'],
-  SENT: ['已发出', 'green'],
-  SENT_MANUALLY: ['已由人发出', 'green'],
+  APPROVED: ['已通过，待发送', 'amber'],
+  SENT: ['已发送', 'green'],
+  SENT_MANUALLY: ['已发送', 'green'],
   FAILED: ['发送失败', 'red'],
-  CANCELLED: ['已取消', 'neutral'],
+  CANCELLED: ['已作废', 'neutral'],
 };
 
 export const POST_STATUS: LabelMap<PostStatus> = {
@@ -158,7 +158,7 @@ export const WORKFLOW_STATUS: LabelMap<WorkflowStatus> = {
   SUCCEEDED: ['成功', 'green'],
   FAILED: ['失败', 'red'],
   PARTIAL: ['部分成功', 'amber'],
-  CANCELLED: ['已取消', 'neutral'],
+  CANCELLED: ['已作废', 'neutral'],
 };
 
 export const STEP_STATUS: LabelMap<StepStatus> = {
@@ -575,7 +575,8 @@ export function layout(i: LayoutInput): string {
     .map((t) => {
       const on = t.key === current;
       const n = i.navCounts?.[t.key] ?? 0;
-      const badge = n > 0 ? `<span class="nav-badge">${esc(n)}</span>` : '';
+      const scope = t.key === 'leads' ? '预约待确认' : t.key === 'conversations' ? '对话待办' : t.key === 'content' ? '内容待办' : '业务待办';
+      const badge = n > 0 ? `<span class="nav-badge" title="${esc(scope)}" aria-label="${esc(scope)} ${esc(n)}">${esc(n)}</span>` : '';
       return `<a class="nav-item${on ? ' active' : ''}" href="${esc(href(t.path, dealerParam))}${t.hash ? `#${t.hash}` : ''}"${on ? ' aria-current="page"' : ''} title="${esc(t.label)}"><span class="nav-glyph"><svg class="st-icon" viewBox="0 0 24 24" aria-hidden="true">${NAV_ICON[t.icon as keyof typeof NAV_ICON] ?? ''}</svg></span><span class="nav-label">${esc(t.label)}</span>${badge}</a>`;
     })
     .join('')}</div>`).join('');
@@ -621,7 +622,7 @@ ${SVG_DEFS}${ROVI_DEFS}
     <div class="workspace-heading"><button class="icon-btn rail-btn" type="button" data-action="rail" title="收起 / 展开导航" aria-label="收起或展开导航">${iconSvg('rail')}</button><button class="icon-btn mobile-nav" type="button" data-action="mobile-nav" aria-label="展开导航" aria-expanded="false">${iconSvg('rail')}</button><h1 class="topbar-title">${i.h1}</h1>${!i.hideHead && i.subtitle ? `<span class="subtitle">${esc(i.subtitle)}</span>` : ''}</div>
     <div class="topbar-right">
       ${providerModePill(i.provider)}
-      <form class="search" method="get" action="/leads" role="search">${ICON.search}<input name="q" placeholder="搜索线索、用户、车型" aria-label="搜索">${i.dealerId ? `<input type="hidden" name="dealer" value="${esc(i.dealerId)}">` : ''}</form>
+      <form class="search" method="get" action="/leads" role="search">${ICON.search}<input name="q" placeholder="搜索客户线索" aria-label="搜索">${i.dealerId ? `<input type="hidden" name="dealer" value="${esc(i.dealerId)}">` : ''}</form>
       ${dealerSelect}
       ${connectionIndicator}
       <button class="icon-btn" type="button" data-action="theme" aria-label="切换深浅色">${iconSvg('moon')}</button>

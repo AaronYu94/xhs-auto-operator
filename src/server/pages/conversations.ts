@@ -303,9 +303,9 @@ function inboxList(people: Person[], dealerId: string, openLead: string | null, 
   const tab = (label: string, on: boolean, params: Record<string, string | undefined>) =>
     `<a class="im-tab${on ? ' is-on' : ''}" ${on ? 'aria-current="page"' : ''} href="${esc(href('/conversations', { dealer: dealerId, ...params }))}">${label}</a>`;
   return `<div class="im-list">
-    <div class="im-list-head"><h2 class="im-list-title">消息 <span>${people.length}</span></h2><a class="cv-new-link" aria-label="登记新客户消息" href="${esc(href('/conversations', { dealer: dealerId, new: '1' }))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></a></div>
+    <div class="im-list-head"><h2 class="im-list-title">消息 <span data-conversation-header-count>${shown.length}</span></h2><a class="cv-new-link" aria-label="登记客户消息" href="${esc(href('/conversations', { dealer: dealerId, new: '1' }))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></a></div>
     <label class="cv-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" id="conversation-search" placeholder="搜索客户、账号或消息" aria-label="搜索当前会话列表" autocomplete="off"></label>
-    <nav class="im-tabs" aria-label="会话筛选">${tab(`待你审核 <span>${review}</span>`, filter === 'review', { filter: 'review' })}${tab(`需要人工 <span>${needs}</span>`, needsOnly, { filter: 'needs_human' })}${tab('全部', filter === 'all', { filter: 'all' })}</nav>
+    <nav class="im-tabs" aria-label="会话筛选">${tab(`待审核 <span>${review}</span>`, filter === 'review', { filter: 'review' })}${tab(`需要人工 <span>${needs}</span>`, needsOnly, { filter: 'needs_human' })}${tab('全部', filter === 'all', { filter: 'all' })}</nav>
     <div class="im-people" data-scroll-keep>${shown.map(p => personRow(p, dealerId, openLead, nowMs, filter)).join('')}
       ${!shown.length ? `<div class="cv-list-empty"><strong>${filter === 'review' ? '没有等你审核的消息' : needsOnly ? '暂时无需人工处理' : '会话从这里开始'}</strong><p>${needsOnly ? '客户需要销售协助时，会优先显示在这里。' : '发出私信或登记客户消息后，会话会出现在这里。'}</p>${needsOnly ? `<a class="link" href="${esc(href('/conversations', { dealer: dealerId }))}">查看全部会话</a>` : ''}</div>` : ''}
       <div class="cv-list-empty" id="conversation-no-match" hidden><strong>没有匹配的会话</strong><p>试试客户昵称或负责账号。</p><button class="btn btn-ghost btn-sm" type="button" data-conversation-action="clear-search">清除搜索</button></div>
@@ -314,7 +314,7 @@ function inboxList(people: Person[], dealerId: string, openLead: string | null, 
   </div>`;
 }
 
-/** 待你审核: oldest first, the order the operator should clear them in. */
+/** 待审核: oldest first, the order the operator should clear them in. */
 function filterPeople(people: Person[], filter: string | undefined): Person[] {
   if (filter === 'review') return people.filter(inReview).sort((a, b) => a.at.localeCompare(b.at));
   if (filter === 'needs_human') return people.filter((p) => p.needs_human);
@@ -340,8 +340,8 @@ function draftEditor(ctx: AppContext, draft: ConversationMessage, dealerId: stri
       <div class="cv-reply-feedback" role="alert" tabindex="-1" hidden></div>
       <p class="cv-edit-warning" hidden>文字尚未保存，不能登记为已发送。审核会尝试实际发送，请先核对。</p>
       <div class="cv-draft-actions"><button class="btn btn-ghost btn-sm" type="button" data-action="copy" data-target="#reply-text-${esc(draft.id)}">复制文字</button>
-        <span class="spacer"></span>
-        <button class="btn btn-ghost btn-sm" type="button" data-conversation-action="mark-sent" data-url="/api/messages/${esc(draft.id)}/mark-sent">登记已人工发送</button>
+        <a class="btn btn-ghost btn-sm" href="https://www.xiaohongshu.com/explore" target="_blank" rel="noopener noreferrer">去小红书粘贴</a>
+        <button class="btn btn-ghost btn-sm" type="button" data-conversation-action="mark-sent" data-url="/api/messages/${esc(draft.id)}/mark-sent">我已在小红书发送</button>
         ${state.canSend ? `<button class="btn btn-primary btn-sm" type="button" data-conversation-action="approve" data-url="/api/messages/${esc(draft.id)}/approve">${state.kind === 'failed' ? '重试发送' : '审核并尝试发送'}</button>` : ''}
       </div>
       <div class="cv-manual-confirm" hidden><p>仅在已用负责账号发出这份原文后登记。此操作不会替你发送消息。</p><div class="row"><button type="button" class="btn btn-ghost btn-sm" data-conversation-action="cancel-manual">取消</button><button type="button" class="btn btn-ink btn-sm" data-conversation-action="confirm-manual" data-url="/api/messages/${esc(draft.id)}/mark-sent">确认已发出原文</button></div></div>
@@ -389,7 +389,7 @@ function outreachEditor(ctx: AppContext, p: Person): string {
     <div class="cv-outreach-head">${roviTag(review ? 'Rovi 起草 · 待审核' : 'Rovi 起草 · 已通过，待发送')}<span>由「${esc(p.account)}」发送</span></div>
     <label class="sr-only" for="outreach-text-${esc(o.id)}">私信内容</label><textarea id="outreach-text-${esc(o.id)}" maxlength="${DM_MAX_LENGTH}" ${review ? '' : 'readonly'}>${esc(o.message)}</textarea>
     <div class="cv-reply-feedback" role="alert" tabindex="-1" hidden></div>
-    <div class="cv-draft-actions"><button class="btn btn-ghost btn-sm cv-quiet" type="button" data-outreach-action="cancel" data-url="/api/outreach/${esc(o.id)}/cancel" data-confirm="确认不发了？再点一次">不发了</button><span class="spacer"></span><button class="btn btn-ghost btn-sm" type="button" data-outreach-action="mark-sent" data-url="/api/outreach/${esc(o.id)}/mark-sent" data-confirm="确认已由「${esc(p.account)}」发出？再点一次">我已在小红书发送</button>${primary}</div>
+    <div class="cv-draft-actions">${!review && canSend ? '<button class="btn btn-ghost btn-sm" type="button" data-outreach-action="copy">复制私信</button>' : ''}${primary}${!review ? '<a class="btn btn-ghost btn-sm" href="https://www.xiaohongshu.com/explore" target="_blank" rel="noopener noreferrer">去小红书粘贴</a>' : ''}<button class="btn btn-ghost btn-sm cv-quiet" type="button" data-outreach-action="cancel" data-url="/api/outreach/${esc(o.id)}/cancel" data-confirm="确认不发了？再点一次">不发了</button><span class="spacer"></span><button class="btn btn-ghost btn-sm" type="button" data-outreach-action="mark-sent" data-url="/api/outreach/${esc(o.id)}/mark-sent" data-confirm="确认已由「${esc(p.account)}」发出？再点一次">我已在小红书发送</button></div>
   </section>`;
 }
 
@@ -400,12 +400,12 @@ function inboundConsequence(ctx: AppContext, accountId: string): string {
 /** Inbound capture is never presented as an outbound message composer. */
 function composer(ctx: AppContext, p: Person, open = false): string {
   if (p.suppressed) return '<div class="cv-blocked"><strong>已停止联系</strong><p>该客户已加入勿扰名单，不再登记或回复消息。</p></div>';
-  return `<details class="cv-inbound" ${open ? 'open' : ''}><summary>登记客户新消息<span>从小红书粘贴原话</span></summary>
+  return `<details class="cv-inbound" ${open ? 'open' : ''}><summary>登记客户消息<span>从小红书粘贴原话</span></summary>
     <form class="im-compose" data-api="/api/conversations/inbound" data-success="客户消息已登记">
       <input type="hidden" name="account_id" value="${esc(p.account_id)}"><input type="hidden" name="platform_user_id" value="${esc(p.platform_user_id)}"><input type="hidden" name="username" value="${esc(p.username)}">
       <label class="im-compose-label" for="im-say-${esc(p.lead_id)}">客户消息原文</label>
       <textarea id="im-say-${esc(p.lead_id)}" name="content" required maxlength="5000" placeholder="粘贴客户发来的私信内容"></textarea>
-      <div class="im-compose-foot"><span>${esc(inboundConsequence(ctx, p.account_id))}</span><button class="btn btn-ink btn-sm" type="submit">登记并处理消息</button></div>
+      <div class="im-compose-foot"><span>${esc(inboundConsequence(ctx, p.account_id))}</span><button class="btn btn-ink btn-sm" type="submit">登记客户消息</button></div>
     </form></details>`;
 }
 
@@ -426,8 +426,8 @@ function newPersonPane(ctx: AppContext, accounts: XhsAccount[], dealerId: string
   return `<section class="im-main cv-new-person"><header class="im-head"><a class="im-back" href="${esc(href('/conversations',{dealer:dealerId}))}">返回会话</a><h2 class="im-head-name">新客户主动私信</h2></header>
     <div class="cv-new-body"><h3>把客户的第一句话记下来</h3><p class="cv-empty-description">选择收到私信的账号，粘贴客户主页和消息原文。回复草稿将关联到这个客户。</p>
     ${accounts.length ? `<form class="im-compose im-compose-new" data-api="/api/conversations/inbound" data-success="客户消息已登记">
-      <div class="form-grid"><label>收到私信的账号<select name="account_id">${accounts.map(a=>`<option value="${esc(a.id)}" data-inbound-consequence="${esc(inboundConsequence(ctx, a.id))}">${esc(a.nickname)}</option>`).join('')}</select></label><label>客户主页链接${hint('在对方主页点右上角「分享」→「复制链接」，整条粘进来就行；也可以只填链接最后那一段。')}<input type="text" name="platform_user_id" required maxlength="300" placeholder="粘贴他的小红书主页链接"></label><label>客户昵称 <span class="muted">可选</span><input type="text" name="username" maxlength="200" data-optional></label></div>
-      <label class="im-compose-label" for="im-say-new">客户说了什么（粘贴原话）</label><textarea id="im-say-new" name="content" required maxlength="5000" placeholder="把对方发来的话原样粘贴"></textarea><div class="im-compose-foot"><span data-inbound-consequence>${esc(inboundConsequence(ctx, accounts[0]!.id))}</span><button class="btn btn-primary" type="submit">登记并处理消息</button></div>
+      <div class="form-grid"><label>收到私信的账号<select name="account_id">${accounts.map(a=>`<option value="${esc(a.id)}" data-inbound-consequence="${esc(inboundConsequence(ctx, a.id))}">${esc(a.nickname)}</option>`).join('')}</select></label><label>客户主页链接${hint('在对方主页点右上角「分享」→「复制链接」，整条粘进来就行；也可以只填链接最后那一段。')}<input type="text" name="platform_user_id" required maxlength="300" placeholder="粘贴他的小红书主页链接"></label><label>客户昵称 <span class="muted">选填</span><input type="text" name="username" maxlength="200" data-optional></label></div>
+      <label class="im-compose-label" for="im-say-new">客户说了什么（粘贴原话）</label><textarea id="im-say-new" name="content" required maxlength="5000" placeholder="把对方发来的话原样粘贴"></textarea><div class="im-compose-foot"><span data-inbound-consequence>${esc(inboundConsequence(ctx, accounts[0]!.id))}</span><button class="btn btn-primary" type="submit">登记客户消息</button></div>
     </form>` : `<div class="cv-blocked"><strong>先添加一个负责账号</strong><p>客户消息需要关联到实际接收私信的小红书账号。</p><a class="btn btn-primary" href="${esc(href('/accounts',{dealer:dealerId}))}#add-account">添加账号</a></div>`}</div>
   </section>`;
 }
@@ -449,7 +449,8 @@ function inbox(env: PageEnv, rc: RequestContext, openConversationId: string | nu
 
   const tz = dealerTz(dealer);
   const nowMs = ctx.clock.now().getTime();
-  const viewParam = queryString(rc.query, 'view');
+  const requestedView = queryString(rc.query, 'view');
+  const viewParam = requestedView === 'comments' ? 'mentions' : requestedView;
   const view = (NOTIFICATION_TABS as readonly string[]).includes(viewParam ?? '') ? (viewParam as NotificationTab) : null;
   const counts = newCounts(ctx, dealer.id);
   const tabs = messageViewTabs(dealer.id, view ?? 'dm', counts);
@@ -472,11 +473,11 @@ function inbox(env: PageEnv, rc: RequestContext, openConversationId: string | nu
   }
   const people = inboxPeople(ctx, dealer.id);
   const wantNew = queryString(rc.query, 'new') === '1';
-  // 返回会话 on a phone asks for the list itself, so 待你审核 must not reopen its first person.
+  // 返回会话 on a phone asks for the list itself, so 待审核 must not reopen its first person.
   const wantList = queryString(rc.query, 'list') === '1';
   const leadParam = queryString(rc.query, 'lead');
   const reviewList = filterPeople(people, 'review');
-  // Land where the work is: with nothing asked for, open on 待你审核 while anything waits there.
+  // Land where the work is: with nothing asked for, open on 待审核 while anything waits there.
   const filterParam = queryString(rc.query, 'filter') ?? (queryString(rc.query, 'needs_human') === '1' ? 'needs_human' : undefined);
   const filter = filterParam && ['review', 'needs_human', 'all'].includes(filterParam)
     ? filterParam
@@ -488,7 +489,7 @@ function inbox(env: PageEnv, rc: RequestContext, openConversationId: string | nu
       : filter === 'review' && !wantNew && !wantList
         ? (reviewList[0] ?? null)
         : null;
-  // In 待你审核, finishing one person opens the next (or the previous one when this was the last).
+  // In 待审核, finishing one person opens the next (or the previous one when this was the last).
   const at = open && filter === 'review' ? reviewList.findIndex((p) => p.lead_id === open.lead_id) : -1;
   const following = at >= 0 ? (reviewList[at + 1] ?? reviewList[at - 1] ?? null) : null;
   const nextUrl = at >= 0 ? (following ? personUrl(following, dealer.id, 'review') : href('/conversations', { dealer: dealer.id, filter: 'review' })) : '';
@@ -505,7 +506,8 @@ function inbox(env: PageEnv, rc: RequestContext, openConversationId: string | nu
   const right = open ? threadPane(ctx, open, dealer.id, tz, nowMs, href('/conversations', { dealer: dealer.id, filter, list: '1' })) : wantNew ? newPersonPane(ctx, accounts, dealer.id) : missingThread
     ? `<section class="im-main cv-empty"><div class="cv-empty-content"><h2>暂时无法打开这条对话</h2><p class="cv-empty-description">当前门店未找到对应的会话记录。客户可能尚未建立对话，请从客户资料确认负责账号和跟进状态。</p><div class="cv-empty-actions">${requestedLead?.dealer_id === dealer.id ? `<a class="btn btn-primary" href="${esc(href(`/leads/${requestedLead.id}`, { dealer: dealer.id }))}">查看客户资料</a>` : ''}<a class="btn btn-ghost" href="${esc(href('/conversations', { dealer: dealer.id }))}">返回全部会话</a></div></div></section>`
     : explainPane(dealer.id, people, sent);
-  const body = `<div class="cv"${nextUrl ? ` data-next="${esc(nextUrl)}" data-review="1"` : ''}>${tabs}<div class="im${open || wantNew || missingThread ? ' has-open' : ''}${!people.length && !wantNew ? ' is-empty' : ''}">${inboxList(people, dealer.id, open?.lead_id ?? null, filter, nowMs)}${right}</div></div>
+  const reviewPosition = at >= 0 ? `<div class="cv-review-position"><span>第 ${at + 1}/${reviewList.length} 条待审核</span>${following ? `<a href="${esc(nextUrl)}">下一位</a>` : ''}</div>` : '';
+  const body = `<div class="cv"${nextUrl ? ` data-next="${esc(nextUrl)}" data-review="1"` : ''}>${tabs}<div class="im${open || wantNew || missingThread ? ' has-open' : ''}${!people.length && !wantNew ? ' is-empty' : ''}">${inboxList(people, dealer.id, open?.lead_id ?? null, filter, nowMs)}${reviewPosition ? right.replace('<header class="im-head">', reviewPosition+'<header class="im-head">') : right}</div></div>
 `;
   return renderPage(env, rc, {
     title: open ? `对话 ${open.username}` : '对话',

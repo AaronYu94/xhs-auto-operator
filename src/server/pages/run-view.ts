@@ -207,12 +207,17 @@ export function buildRunView(
   let tone: RunView['tone'];
   let advice: string | null = null;
   if (status === 'RUNNING' || status === 'PENDING') {
-    headline = current ? `Steer 正在${current.title}` : 'Steer 正在准备';
+    headline = current ? `Rovi 正在${current.title}` : 'Rovi 正在准备';
     tone = 'running';
   } else if (status === 'SUCCEEDED') {
     // A skipped step did not do its work (e.g. search timed out): never present that as "all done".
     const skipped = views.filter((v) => v.state === 'skipped');
-    if (skipped.length) {
+    const unfinished = views.filter(v => ['failed', 'running', 'waiting'].includes(v.state));
+    if (unfinished.length) {
+      headline = '执行已结束，部分步骤结果待确认';
+      tone = 'warn';
+      advice = `有 ${unfinished.length} 步未记录完成结果，请查看对应步骤。`;
+    } else if (skipped.length) {
       headline = `已结束，但有 ${skipped.length} 步被跳过`;
       tone = 'warn';
       // Steps skipped for the same reason share one sentence; different reasons are each said once.
@@ -220,8 +225,10 @@ export function buildRunView(
       for (const v of skipped) byProblem.set(v.problem ?? '', [...(byProblem.get(v.problem ?? '') ?? []), v.title]);
       advice = `${[...byProblem].map(([problem, titles]) => `「${titles.join('」「')}」没有执行。${problem}`).join('')}原因解决后可以再运行一次。`;
     } else {
-      headline = '全部完成';
-      tone = 'ok';
+      const summaries = views.map(v => v.summary).filter(Boolean);
+      headline = summaries[0] ?? '执行已结束';
+      tone = summaries.length ? 'ok' : 'neutral';
+      if (!summaries.length) advice = '这次执行没有记录新的业务产出，查看下方步骤了解结果。';
     }
   } else if (status === 'PARTIAL') {
     headline = '大部分完成，有步骤没有成功';

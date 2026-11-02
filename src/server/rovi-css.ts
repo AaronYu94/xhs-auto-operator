@@ -75,7 +75,7 @@ html.rv-paused .rv-mascot *{animation-play-state:paused!important}
 @media (max-width:900px){.rv-trigger{height:36px}.rv-trigger-text{display:none}.rv-trigger{padding:0 4px}}
 
 /* panel */
-.rv-panel{position:fixed;z-index:60;top:10px;right:10px;bottom:10px;width:min(404px,calc(100vw - 20px));display:flex;flex-direction:column;background:var(--rv-surface);color:var(--rv-ink);border:1px solid var(--rv-line);border-radius:var(--st-r-surface);box-shadow:var(--rv-shadow);font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;font-size:var(--st-fs-body);transform:translateX(calc(100% + 24px));opacity:0;visibility:hidden;transition:transform .32s var(--rv-ease),opacity .2s,visibility 0s .32s}
+.rv-panel{position:fixed;z-index:60;top:10px;right:10px;bottom:auto;max-height:calc(100dvh - 20px);width:min(404px,calc(100vw - 20px));display:flex;flex-direction:column;background:var(--rv-surface);color:var(--rv-ink);border:1px solid var(--rv-line);border-radius:var(--st-r-surface);box-shadow:var(--rv-shadow);font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;font-size:var(--st-fs-body);transform:translateX(calc(100% + 24px));opacity:0;visibility:hidden;transition:transform .32s var(--rv-ease),opacity .2s,visibility 0s .32s}
 .rv-panel.is-open{transform:none;opacity:1;visibility:visible;transition:transform .32s var(--rv-ease),opacity .2s}
 @media (max-width:640px){.rv-form textarea{font-size:var(--st-fs-head)}.rv-panel{top:auto;right:0;bottom:0;left:0;width:auto;height:min(86vh,720px);border-radius:var(--st-r-surface) var(--st-r-surface) 0 0;transform:translateY(104%)}}
 .rv-head{display:flex;align-items:center;gap:12px;padding:14px 12px 12px 14px;border-bottom:1px solid var(--rv-line)}
@@ -93,7 +93,7 @@ html.rv-paused .rv-mascot *{animation-play-state:paused!important}
 .rv-icon-btn:hover{background:var(--rv-soft);color:var(--rv-ink)}
 .rv-icon-btn:focus-visible,.rv-item:focus-visible,.rv-send:focus-visible{outline:2px solid var(--rv-primary);outline-offset:1px}
 .rv-icon{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
-.rv-scroll{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:14px 14px 4px}
+.rv-scroll{flex:0 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:14px 14px 4px}
 .rv-log{display:flex;flex-direction:column;gap:8px;margin:14px 0 8px}.rv-log:empty{display:none}.rv-greet{margin-bottom:2px}
 .rv-msg{max-width:92%;padding:10px 13px;border-radius:var(--st-r-surface);line-height:1.65;font-size:var(--st-fs-body);white-space:pre-line;word-break:break-word}
 .rv-msg.is-rovi{align-self:flex-start;background:var(--rv-canvas);border:1px solid var(--rv-line);border-top-left-radius:4px}
@@ -118,11 +118,11 @@ html.rv-paused .rv-mascot *{animation-play-state:paused!important}
 .rv-work[data-state=running] .rv-work-meta{color:var(--rv-soft-ink)}
 .rv-work[data-state=failed] .rv-work-meta{color:var(--rv-err)}
 .rv-work-detail{font-size:var(--st-fs-meta);line-height:1.55;color:var(--rv-muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.rv-dock{border-top:1px solid var(--rv-line);padding-top:10px}
-.rv-suggest{display:flex;gap:6px;padding:0 14px;overflow-x:auto;scrollbar-width:none;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 28px),transparent)}
+.rv-dock{flex:none;border-top:1px solid var(--rv-line);padding-top:10px}
+.rv-suggest{display:flex;flex-wrap:wrap;gap:8px;padding:0 14px;max-height:144px;overflow:auto;scrollbar-width:thin}
 .rv-suggest::-webkit-scrollbar{display:none}
 .rv-suggest[hidden]{display:none}
-.rv-chip{flex:none;height:28px;padding:0 10px;border:1px solid var(--rv-line-2);border-radius:var(--st-r-pill);background:var(--rv-surface);color:var(--rv-ink);font:inherit;font-size:var(--st-fs-meta);cursor:pointer;white-space:nowrap}
+.rv-chip{flex:none;min-height:36px;height:auto;padding:0 10px;border:1px solid var(--rv-line-2);border-radius:var(--st-r-pill);background:var(--rv-surface);color:var(--rv-ink);font:inherit;font-size:var(--st-fs-meta);cursor:pointer;white-space:nowrap}
 .rv-chip:hover{border-color:var(--rv-primary);color:var(--rv-soft-ink)}
 .rv-chip[aria-disabled=true]{opacity:.6;cursor:progress}
 .rv-chip:focus-visible{outline:2px solid var(--rv-primary);outline-offset:1px}
@@ -147,6 +147,7 @@ html.rv-paused .rv-mascot *{animation-play-state:paused!important}
 .rv-notice .rv-icon-btn{position:absolute;top:6px;right:6px;width:24px;height:24px}
 html.rv-open .rv-notice{display:none}
 html.rv-on #toast{visibility:hidden!important}
+@media(max-width:640px){.rv-scroll{flex:1}.rv-chip{min-height:44px}.rv-icon-btn{width:44px;height:44px}.rv-suggest{max-height:144px}}
 
 /* Rovi on a page. One rule: the character marks what Rovi did or is doing, and stands still unless its state is news. */
 .rv-art{display:inline-block;flex:none;line-height:0;vertical-align:middle}
@@ -187,3 +188,4 @@ summary.rv-titled{display:list-item}
 .rv-cv-pet{display:block;width:72px;height:66px;margin-bottom:8px}
 @media (prefers-reduced-motion:reduce){.rv-mascot *,.rv-panel,.rv-notice{animation:none!important;transition:none!important}.rv-mascot[data-state=success] .rv-wl{transform:rotate(-12deg)}.rv-mascot[data-state=success] .rv-wr{transform:rotate(12deg)}}
 `;
+

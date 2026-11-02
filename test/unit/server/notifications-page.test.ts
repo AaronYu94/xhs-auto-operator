@@ -68,6 +68,9 @@ describe('对话 page: 消息中心 tabs', () => {
     seedNotification(ctx, hz, account, { provider_notification_id: 'n1' });
     const html = render(ctx, hz, { view: 'mentions' });
     assert.match(html, /想换车的小王/);
+    assert.match(html, /1 条未处理 · 1 条记录/);
+    assert.match(html, /aria-current="page" href="[^"]*view=mentions/);
+    assert.match(render(ctx, hz, { view: 'comments' }), /这款落地多少钱/);
     assert.match(html, /评论了你的笔记/);
     assert.match(html, /这款落地多少钱？杭州有现车吗/);
     assert.match(html, /杭州提车作业/);

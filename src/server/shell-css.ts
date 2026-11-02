@@ -23,5 +23,19 @@ export const SHELL_CSS = `
 .sub-links a.is-on{color:var(--st-text);font-weight:600;box-shadow:inset 0 -2px 0 var(--st-text)}
 .ops-heading-links{display:inline-flex;gap:14px}
 @media (max-width:900px){.app .topbar,.workspace-topbar{padding:0 12px;gap:8px}.topbar .search,.workspace-topbar .search,.workspace-heading .subtitle{display:none}.topbar-title{font-size:var(--st-fs-item)}}
-@media (max-width:520px){.topbar .store-pill,.workspace-topbar .store-pill,.app .topbar .mode-pill,.workspace-topbar .mode-pill{display:none}}
+@media (max-width:520px){
+.app .topbar,.workspace-topbar{height:auto;min-height:96px;flex-wrap:wrap;padding-block:8px;gap:6px 10px;align-content:center}
+.topbar-right{display:contents}.workspace-heading{flex:1}.topbar .store-pill,.workspace-topbar .store-pill{display:inline-flex;order:5;flex:1 1 190px;min-width:0;height:32px}
+.topbar .store-select,.workspace-topbar .store-select{max-width:100%;width:100%}
+.app .topbar .mode-pill,.workspace-topbar .mode-pill{display:inline-flex;order:6;max-width:100%;height:28px}
+.topbar .icon-btn,.workspace-topbar [data-slot=button],.topbar .hint>summary,.workspace-topbar .hint>summary{min-width:44px;min-height:44px}
+.topbar .rv-trigger,.workspace-topbar .rv-trigger{margin-left:auto}
+.hint[open] .hint-body{position:fixed;left:16px;right:16px;top:104px;width:auto;max-width:none;max-height:calc(100dvh - 128px);overflow:auto}
+}
+.nav-glyph svg,[data-slot=sidebar-menu-button]>svg,.search svg,.st-icon,.rv-icon,.btn svg:not(.rv-mascot){stroke-width:1.75}
+.btn svg:not(.rv-mascot){width:16px;height:16px}
+.reference-model>summary::before{display:none!important}
+.empty.rv-empty{display:flex;align-items:center;gap:16px;padding:24px 0;border:0;background:transparent;border-radius:0;color:var(--st-muted)}
+.empty.rv-empty .rv-empty-pet{width:56px;height:52px;flex:none}
+
 `;

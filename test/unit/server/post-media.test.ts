@@ -37,7 +37,15 @@ it('uploads only bounded raster images, uses private routes, and serves only att
     assert.equal(preview.kind,'found'); if(preview.kind!=='found') return;
     assert.notEqual(preview.route.opts.public,true);
     assert.deepEqual((await preview.route.handler({params:preview.params} as RequestContext)).body,png);
+    const cover = router.match('GET','/api/posts/post_media/cover');
+    assert.equal(cover.kind,'found');
+    if (cover.kind !== 'found') return;
+    assert.notEqual(cover.route.opts.public,true);
+    assert.deepEqual((await cover.route.handler({params:cover.params} as RequestContext)).body,png);
+    assert.equal((await cover.route.handler({params:cover.params, query:new URLSearchParams({index:'999'})} as RequestContext)).status,404);
+    assert.equal((await cover.route.handler({params:cover.params, query:new URLSearchParams({index:'../0'})} as RequestContext)).status,404);
     ctx.db.table('posts').update('post_media',{images:[]});
+    assert.equal((await cover.route.handler({params:cover.params} as RequestContext)).status,404);
     assert.equal((await preview.route.handler({params:preview.params} as RequestContext)).status,404);
     ctx.db.table('posts').update('post_media',{status:'PUBLISHED'});
     await assert.rejects(async()=>call(png));

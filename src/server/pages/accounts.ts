@@ -1,3 +1,4 @@
+import { avatarFallbackSvg } from './components.ts';
 import { accountNotesStatus } from '../../operator/account-profile-sync.ts';
 import { isRecentCheck } from './connection-state.ts';
 /** 账号: the dealer's own Xiaohongshu accounts — add, QR login, persona, focus, health, workload and performance. */
@@ -77,7 +78,7 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
       const account = brain?.account;
       // Never present an imported / assumed login as fact: until a live probe has run, the state is "not checked".
       const recent = isRecentCheck(s.auth_checked_at, nowMs);
-      const [authLabel, authTone] = recent ? AUTH[s.auth_state] : (['自动检查中', 'neutral'] as [string, 'neutral']);
+      const [authLabel, authTone] = recent ? AUTH[s.auth_state] : ([s.auth_checked_at ? '登录待复检' : '登录未检测', 'neutral'] as [string, 'neutral']);
       const caps = KEY_CAPS.map((cap) => {
         const view = s.capabilities[cap];
         return `<span class="tiny">${esc(CAPABILITY_NAME[cap])} ${view && isRecentCheck(view.checked_at, nowMs) ? capabilityPill(view.status, '上次检测：' + humanCapability(cap, view.status, view.reason)) : pill('待复检', 'neutral')}</span>`;
@@ -106,20 +107,19 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
       const qrButton = (label: string, cls: string) =>
         `<button class="btn ${cls} btn-sm"${disabled} data-action="qr-login" data-url="/api/accounts/${esc(s.account_id)}/login" data-sync-url="/api/accounts/${esc(s.account_id)}/sync" data-account="${esc(s.nickname)}"${loginWindow ? ' data-window="1"' : ''}>${label}</button>`;
       const loginButtons = !loginApi
-        ? '<span class="tiny muted">当前服务未启用账号登录连接</span>'
+        ? '<span class="tiny muted">扫码连接暂不可用，请稍后重试；已有账号仍会保留</span>'
         : loginWindow
-          ? `<button class="btn btn-primary btn-sm"${disabled} data-action="window-login" data-url="/api/accounts/${esc(s.account_id)}/login-window" data-status-url="/api/accounts/${esc(s.account_id)}/login-window/status" data-sync-url="/api/accounts/${esc(s.account_id)}/sync" data-account="${esc(s.nickname)}"${windowHere ? ' data-here="1"' : ''}>${windowHere ? '扫码登录（登录窗口）' : '扫码登录'}</button>${windowHere ? qrButton('二维码（备用）', 'btn-ghost') : ''}`
-          : qrButton('扫码登录', 'btn-primary');
+          ? `<button class="btn btn-ghost btn-sm"${disabled} data-action="window-login" data-url="/api/accounts/${esc(s.account_id)}/login-window" data-status-url="/api/accounts/${esc(s.account_id)}/login-window/status" data-sync-url="/api/accounts/${esc(s.account_id)}/sync" data-account="${esc(s.nickname)}"${windowHere ? ' data-here="1"' : ''}>${windowHere ? '扫码登录（登录窗口）' : '扫码登录'}</button>${windowHere ? qrButton('二维码（备用）', 'btn-ghost') : ''}`
+          : qrButton('扫码登录', 'btn-ghost');
       // Real Xiaohongshu profile from the account's last confirmed login check; nothing is shown before one ran.
       const profile = s.platform_profile;
       const notesSync=ctx.db.get<{state:string}>('SELECT state FROM account_profile_sync WHERE account_id=?',s.account_id);
       const notesPending=notesSync && notesSync.state!=='succeeded';
       const siteLabel = profile?.site === 'rednote' ? 'Rednote · 资料读取测试' : '小红书';
-      const letter = esc(Array.from(profile?.nickname ?? s.nickname)[0] ?? '号');
       const avatarSrc = xhsImageSrc(profile?.avatar_url);
       // Status dot = real login state only; an unchecked session is a hollow dot, never drawn as logged in.
       const dot = !recent ? 'st-dot-idle' : s.auth_state === 'authenticated' ? 'st-dot-ok' : s.auth_state === 'requires_auth' ? 'st-dot-warn' : 'st-dot-idle';
-      const avatar = `<span class="acct-avatar">${letter}${avatarSrc ? `<img src="${esc(avatarSrc)}" alt="" loading="lazy">` : ''}<span class="st-dot ${dot}" title="${esc(authLabel)}"></span></span>`;
+      const avatar = `<span class="acct-avatar">${avatarFallbackSvg}${avatarSrc ? `<img src="${esc(avatarSrc)}" alt="" loading="lazy">` : ''}<span class="st-dot ${dot}" title="${esc(authLabel)}"></span></span>`;
       const count = (n: number | null) => (n === null ? '未知' : esc(n));
       const xhsBlock = profile
         ? `<div class="acct-xhs">
@@ -144,10 +144,10 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
       const paused = s.status !== 'active';
       rows.push(`<tr class="account-row" data-account-row="${esc(s.account_id)}" data-account-name="${esc((profile?.nickname ?? s.nickname) + ' ' + (account?.salesperson_name ?? ''))}" data-account-type="${esc(s.account_type)}" data-account-paused="${paused}" data-account-attention="${!recent || s.auth_state !== 'authenticated'}"><td><button type="button" class="account-row-link" data-account-open="${esc(s.account_id)}" aria-controls="account-${esc(s.account_id)}" aria-expanded="false">${avatar}<span><span class="primary">${esc(profile?.nickname ?? s.nickname)}</span><span class="secondary">${siteLabel} · ${esc(ACCOUNT_TYPE[s.account_type])} · ${esc(account?.city ?? '')}</span></span></button></td><td>${pill(authLabel, authTone)}${paused ? pill('已暂停', 'neutral') : ''}</td><td class="account-owner">${esc(account?.salesperson_name || '未设置负责人')}</td><td>${esc(o?.active_leads ?? 0)}</td></tr>`);
       return `<article class="acct" id="account-${esc(s.account_id)}" data-account-panel="${esc(s.account_id)}">
-  <div class="acct-top">${avatar}<div><div class="primary">${esc(profile?.nickname ?? s.nickname)}</div><div class="secondary">${esc(ACCOUNT_TYPE[s.account_type])}${account?.salesperson_name ? ` · ${esc(account.salesperson_name)}` : ''} · ${esc(account?.city ?? '')}</div>${profile?.nickname && profile.nickname !== s.nickname ? `<div class="tiny muted">控制台记录的昵称：${esc(s.nickname)}</div>` : ''}</div></div>
+  <div class="acct-top">${avatar}<div><div class="primary">${esc(profile?.nickname ?? s.nickname)}</div><div class="secondary">${esc(ACCOUNT_TYPE[s.account_type])}${account?.salesperson_name ? ` · ${esc(account.salesperson_name)}` : ''} · ${esc(account?.city ?? '')}</div>${profile?.nickname && profile.nickname !== s.nickname ? `<div class="tiny muted">已保存昵称：${esc(s.nickname)}</div>` : ''}</div></div>
   <div class="row">${pill(authLabel, authTone)}<span class="small muted">${s.auth_checked_at ? `上次检测：${esc(ago(s.auth_checked_at, nowMs))}` : '尚未检测'} · 操作前会再次校验</span></div>
   <div class="acct-foot">
-    ${needsEndpoint || recent && s.auth_state === 'requires_auth' ? loginButtons : `<span class="small muted">${recent && s.auth_state === 'authenticated' ? '账号已连接，系统会自动维护连接状态' : '系统正在自动检查连接，无需手动操作'}</span>`}
+    ${needsEndpoint || recent && s.auth_state === 'requires_auth' ? loginButtons.replace('btn-ghost', 'btn-primary') : `<span class="small muted">${recent && s.auth_state === 'authenticated' ? '账号已连接，系统会自动维护连接状态' : '操作前会自动校验连接状态'}</span>`}
     <details class="account-maintenance"><summary>重新登录</summary><div class="row">${loginButtons}</div><p class="tiny muted">系统自动准备登录环境；只需扫码并在手机上确认。</p></details>
     <details class="account-maintenance"><summary>账号管理</summary><div class="row">${loginApi && !needsEndpoint ? `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/accounts/${esc(s.account_id)}/logout" data-confirm="退出后这个账号要重新扫码登录，确认？" data-success-detail="1" data-success="已退出登录" title="清掉这个账号保存下来的登录状态。换人接手、或者登错号了才用">退出登录</button>` : ''}
     <button class="btn btn-ghost btn-sm" data-action="call" data-method="PATCH" data-url="/api/accounts/${esc(s.account_id)}" data-body="${dataBody({ status: paused ? 'active' : 'paused' })}" data-confirm="${paused ? '恢复运营？' : '暂停后该账号不会被分配线索或发布，确认？'}" data-success="已更新">${paused ? '恢复' : '暂停'}</button>
@@ -156,13 +156,14 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
     ${unfinishedButton('account_persona_edit', '编辑人设')}
     ${unfinishedButton('account_policy_edit', '审批策略与限额')}
   </div>
+  <p class="small muted">发布节奏：${persona?.goals.monthly_posts ? `每月目标 ${esc(persona.goals.monthly_posts)} 篇` : '尚未设置月度目标'} · ${o?.posts_published_30d ?? 0} 篇近30天已发布</p>
   <p class="acct-pos">${persona?.content_positioning || persona?.bio ? `运营定位：${esc(persona?.content_positioning || persona?.bio || '')}` : ''}</p>
   <div class="acct-meta">
     <span>手上客户<b>${esc(o?.active_leads ?? 0)}</b></span><span>30天私信<b>${esc(o?.outreach_sent_30d ?? 0)}</b></span>
-    <span>回复率<b>${esc(pct(o?.reply_rate_30d ?? 0))}</b></span><span>90天预约<b>${esc(o?.appointments_90d ?? 0)}</b></span>
+    <span>30天回复率<b>${o?.outreach_sent_30d ? esc(pct(o.reply_rate_30d)) : '暂无私信记录'}</b></span><span>90天预约<b>${esc(o?.appointments_90d ?? 0)}</b></span>
     <span>90天成交<b>${esc(o?.won_90d ?? 0)}</b></span><span>30天发笔记<b>${esc(o?.posts_published_30d ?? 0)}</b></span>
   </div>
-  <div class="row"><span class="muted small">历史运营评分</span> ${healthPill(o?.health_state ?? null, o?.health_score ?? null)} ${pill(authLabel, authTone)} ${paused ? pill(s.status === 'paused' ? '已暂停' : s.status, 'red') : ''}</div>
+  <div class="row"><span class="muted small">历史运营评分（非登录状态）</span> ${o && (o.outreach_sent_30d > 0 || o.posts_published_30d > 0 || o.appointments_90d > 0) ? healthPill(o.health_state, o.health_score) : '<span class="small muted">暂无近期运营数据</span>'} ${pill(authLabel, authTone)} ${paused ? pill(s.status === 'paused' ? '已暂停' : s.status, 'red') : ''}</div>
   <details class="acct-details"><summary>账号资料与能力</summary><div class="acct-detail-body">
   ${xhsBlock}
   <div class="chips">${(persona?.focus_models ?? []).map((m) => `<span class="chip-neutral">${esc(m)}</span>`).join('')}${persona?.tone ? `<span class="ev">${esc(persona.tone)}</span>` : ''}</div>
@@ -186,7 +187,7 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
 
   const rednoteAdd = ctx.xhs.auth?.instancePool?.list().some(p => p.site === 'rednote')
     ? `<button class="btn btn-ghost btn-sm" type="button" data-account-onboard="${esc(dealer.id)}" data-dealer-name="${esc(dealer.name)}" data-account-site="rednote">添加 Rednote 测试账号</button>` : '';
-  const addForm = `<section class="stack" id="add-account"><h3>连接你的小红书账号</h3><p class="small muted">扫码读取真实资料，再确认负责人。账号作为共享资源，可在 Workers 中授权使用。</p><button class="btn btn-primary" type="button" data-account-onboard="${esc(dealer.id)}" data-dealer-name="${esc(dealer.name)}">添加小红书账号</button>${rednoteAdd}</section>`;
+  const addForm = `<section class="stack" id="add-account"><h3>连接你的小红书账号</h3><p class="small muted">扫码读取真实资料，再确认负责人。账号作为共享资源，可在执行分工中授权使用。</p><button class="btn btn-primary" type="button" data-account-onboard="${esc(dealer.id)}" data-dealer-name="${esc(dealer.name)}">添加小红书账号</button>${rednoteAdd}</section>`;
 
   const extra =
     sessions.length > 0 && sessions.length < RECOMMENDED_FLEET && sessions.every(s => isRecentCheck(s.auth_checked_at, nowMs) && s.auth_state === 'authenticated')
@@ -197,7 +198,7 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
   <button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/research-session/status" data-redirect="none" data-success="已检测，结果见上方提示">检测登录状态</button>
   ${
     loginWindow
-      ? `<button class="btn btn-primary btn-sm" data-action="window-login" data-url="/api/research-session/login-window" data-status-url="/api/research-session/login-window/status" data-sync-url="/api/research-session/status" data-account="研究账号"${windowHere ? ' data-here="1"' : ''}>${windowHere ? '扫码登录（登录窗口）' : '扫码登录'}</button>${
+      ? `<button class="btn btn-ghost btn-sm" data-action="window-login" data-url="/api/research-session/login-window" data-status-url="/api/research-session/login-window/status" data-sync-url="/api/research-session/status" data-account="研究账号"${windowHere ? ' data-here="1"' : ''}>${windowHere ? '扫码登录（登录窗口）' : '扫码登录'}</button>${
           windowHere
             ? `
   <button class="btn btn-ghost btn-sm" data-action="qr-login" data-url="/api/research-session/login" data-sync-url="/api/research-session/status" data-account="研究账号" data-window="1">二维码（备用）</button>`
@@ -213,18 +214,13 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
   const removedNote = removedCount > 0
     ? `<p class="small muted">另有 ${esc(removedCount)} 个已经不用的号${hint('它们不再接客户、也不发内容，只保留以前发过的私信、对话和笔记，方便回头查。客户是门店的，移走账号时已经回到公共客户池，会重新分给别人。')}</p>`
     : '';
-  const body = `${sectionHead('小红书账号', {
-    help: [
-      '每个号的登录各自独立，系统不会把内容发到别的号上。',
-      '二维码只在弹窗里显示，不保存也不写进记录，请用这个号本人的手机扫。',
-      '登录状态每次都去小红书实际查一遍；没查过就写「登录未检测」，不会替你猜。',
-    ],
+  const body = `${sectionHead('当前账号', {
     note: sessions.length ? `${sessions.length} 个号` : '还没有账号',
-    right: sessions.length ? `<div class="section-actions" id="add-account"><button class="btn btn-primary btn-sm" type="button" data-account-onboard="${esc(dealer.id)}" data-dealer-name="${esc(dealer.name)}">添加小红书账号</button>${rednoteAdd}</div>` : '',
+    right: sessions.length ? `<div class="section-actions" id="add-account"><button class="btn btn-ghost btn-sm" type="button" data-account-onboard="${esc(dealer.id)}" data-dealer-name="${esc(dealer.name)}">添加小红书账号</button>${rednoteAdd}</div>` : '',
   })}
 ${sessions.length ? '' : `<div style="margin-bottom:20px">${addForm}</div>`}
 ${research ? `<details class="account-research"><summary class="btn btn-ghost btn-sm">研究账号</summary>${research}</details>` : ''}
-${sessions.length ? `<div class="account-workspace" data-dealer="${esc(dealer.id)}" data-auth-snapshot="${esc(JSON.stringify(sessions.map(s=>[s.account_id,s.auth_state,s.auth_checked_at])))}"><div class="account-register"><div class="account-tools"><label class="sr-only" for="account-search">搜索账号或负责人</label><input id="account-search" type="search" placeholder="搜索账号或负责人"><select id="account-state" aria-label="筛选账号状态"><option value="all">全部账号</option><option value="attention">需要关注</option><option value="paused">已暂停</option></select><select id="account-type" aria-label="筛选账号类型"><option value="">全部类型</option>${ACCOUNT_TYPES.map((type) => `<option value="${type}">${esc(ACCOUNT_TYPE[type])}</option>`).join('')}</select></div><div class="table-wrap"><table class="data"><thead><tr><th scope="col">账号名称</th><th scope="col">登录状态</th><th scope="col" class="account-owner">负责人</th><th scope="col">客户</th></tr></thead><tbody>${rows.join('')}</tbody></table></div><div class="empty" id="account-empty" hidden>没有符合条件的账号。<button class="btn btn-ghost" data-action="account-reset">清除筛选</button></div><p class="account-register-footer" id="account-results" role="status">共 ${sessions.length} 个账号</p></div><aside class="account-inspector" aria-label="账号详情"><div class="inspector-toolbar"><span>账号详情</span><button class="btn btn-ghost btn-sm" type="button" data-action="account-close">关闭详情</button></div>${cards}</aside></div>` : ''}
+${sessions.length ? `<div class="account-workspace" data-dealer="${esc(dealer.id)}" data-auth-snapshot="${esc(JSON.stringify(sessions.map(s=>[s.account_id,s.auth_state,s.auth_checked_at])))}"><div class="account-register"><div class="account-tools"><label class="sr-only" for="account-search">搜索账号或负责人</label><input id="account-search" type="search" placeholder="搜索账号或负责人"><select id="account-state" aria-label="筛选账号状态"><option value="all">全部账号</option><option value="attention">需要关注</option><option value="paused">已暂停</option></select><select id="account-type" aria-label="筛选账号类型"><option value="">全部类型</option>${ACCOUNT_TYPES.map((type) => `<option value="${type}">${esc(ACCOUNT_TYPE[type])}</option>`).join('')}</select></div><div class="table-wrap"><table class="data"><thead><tr><th scope="col">账号名称</th><th scope="col">登录状态</th><th scope="col" class="account-owner">负责人</th><th scope="col">当前客户</th></tr></thead><tbody>${rows.join('')}</tbody></table></div><div class="empty" id="account-empty" hidden>没有符合条件的账号。<button class="btn btn-ghost" data-action="account-reset">清除筛选</button></div><p class="account-register-footer" id="account-results" role="status">共 ${sessions.length} 个账号</p></div><aside class="account-inspector" aria-label="账号详情"><div class="inspector-toolbar"><span>账号详情</span><button class="btn btn-ghost btn-sm" type="button" data-action="account-close">关闭详情</button></div>${cards}</aside></div>` : ''}
 ${removedNote}`;
   return renderPage(env, rc, { title: '账号', active: 'accounts', dealer, dealers, h1: '账号',
     help: [

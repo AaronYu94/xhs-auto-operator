@@ -207,14 +207,14 @@ function renderSections(force){
   for(const t of (tasks||[])){const sig=t.label+'|'+t.status+'|'+((t.result_lines||[])[0]||'')+'|'+(t.error||'');const same=merged.find(m=>m.sig===sig&&!(t.status==='RUNNING'||t.status==='QUEUED'));if(same){same.times++;continue;}merged.push({sig,t,times:1});if(merged.length>=3)break;}
   fill(secTasks,merged.map(m=>workItem(m.t,m.times)));
   const pageUrls=new Set(pageActions.map(a=>a.url));
-  const chips=[...pageActions.filter(a=>a.node.isConnected).map(a=>chip(a.label,a.detail,n=>runPageAction(a,n))),...SHORTCUTS.filter(s=>!pageUrls.has(s.url())).map(s=>chip(s.label,s.detail,n=>runShortcut(s,n)))];
+  const chips=[...pageActions.filter(a=>a.node.isConnected).map(a=>chip(a.label,a.detail,n=>runPageAction(a,n))),...SHORTCUTS.filter(s=>!pageUrls.has(s.url())&&(/\/content/.test(location.pathname)?s.icon==='pen'||s.icon==='file':/\/(leads|conversations)/.test(location.pathname)?s.icon==='users':s.icon==='users'||s.report)).map(s=>chip(s.label,s.detail,n=>runShortcut(s,n)))];
   suggest.replaceChildren(...chips);suggest.hidden=!chips.length;
 }
 
 // ── shell ──────────────────────────────────────────────────────────────────────────────────────────
 function isOpen(){return !!panel&&panel.classList.contains('is-open');}
 let lastFocus=null;
-function open(){if(!panel)return;lastFocus=document.activeElement;collect();renderLog();renderSections(true);panel.classList.add('is-open');panel.removeAttribute('inert');document.documentElement.classList.add('rv-open');trigger.setAttribute('aria-expanded','true');hideNotice();refreshSummary();setTimeout(()=>{const sc=panel.querySelector('.rv-scroll');sc.scrollTop=sc.scrollHeight;input.focus({preventScroll:true});},60);}
+function open(){if(!panel)return;lastFocus=document.activeElement;input.placeholder=document.querySelector('#st-command-input')?.placeholder||'说一个经营目标，如：本月多找 30 个 SUV 客户';collect();renderLog();renderSections(true);panel.classList.add('is-open');panel.removeAttribute('inert');document.documentElement.classList.add('rv-open');trigger.setAttribute('aria-expanded','true');hideNotice();refreshSummary();setTimeout(()=>{const sc=panel.querySelector('.rv-scroll');sc.scrollTop=0;input.focus({preventScroll:true});},350);}
 function close(){if(!isOpen())return;panel.classList.remove('is-open');panel.setAttribute('inert','');document.documentElement.classList.remove('rv-open');trigger.setAttribute('aria-expanded','false');if(lastFocus&&lastFocus.isConnected)lastFocus.focus({preventScroll:true});else trigger.focus({preventScroll:true});}
 function build(){
   if(!document.getElementById('rv-pf')){const d=el('div');d.id='rv-defs';d.style.cssText='position:absolute;width:0;height:0;overflow:hidden';d.setAttribute('aria-hidden','true');d.innerHTML=ROVI_DEFS;document.body.append(d);}

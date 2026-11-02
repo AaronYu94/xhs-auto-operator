@@ -175,7 +175,7 @@ describe('console e2e (simulation provider, real runtime)', { timeout: 240_000 }
       const detail = await page(c, `/leads/${item.lead.id}?dealer=${HZ_DEALER_ID}`);
       assert.match(detail, /查看原帖/);
       assert.match(detail, /模拟数据/);
-      assert.match(detail, /已由人发出/);
+      assert.match(detail, /已发送/);
       const overview = await page(c, `/operations?dealer=${HZ_DEALER_ID}`);
       assert.match(overview, /演示数据/);
       assert.doesNotMatch(overview, /发送成功/);
@@ -225,7 +225,7 @@ describe('console e2e (simulation provider, real runtime)', { timeout: 240_000 }
       const site = await fetch(`${c.url}/`, { redirect: 'manual' });
       assert.equal(site.status, 200);
       const siteHtml = await site.text();
-      assert.match(siteHtml, /小红书 AI 运营官/);
+      assert.match(siteHtml, /小红书运营/);
       assert.match(siteHtml, /href="\/login">客户登录/);
       assert.match(siteHtml, /action="\/demo-request"/);
       assert.equal((await fetch(`${c.url}/assets/site.css`)).status, 200);
@@ -234,6 +234,20 @@ describe('console e2e (simulation provider, real runtime)', { timeout: 240_000 }
       const img = await fetch(`${c.url}${shot}`);
       assert.equal(img.status, 200, 'the screenshots load without a session');
       assert.equal(img.headers.get('content-type'), 'image/webp');
+      const displayFont = await fetch(`${c.url}/assets/site/steer-display.woff2`);
+      assert.equal(displayFont.status, 200);
+      assert.equal(displayFont.headers.get('content-type'), 'font/woff2');
+      assert.equal(Buffer.from(await displayFont.arrayBuffer()).subarray(0, 4).toString(), 'wOF2');
+      const videoRange = await fetch(`${c.url}/assets/site/hero-showcase.mp4`, { headers: { range: 'bytes=0-15' } });
+      assert.equal(videoRange.status, 206);
+      assert.equal(videoRange.headers.get('content-type'), 'video/mp4');
+      assert.match(videoRange.headers.get('content-range')!, /^bytes 0-15\/\d+$/);
+      assert.equal((await videoRange.arrayBuffer()).byteLength, 16);
+      const suffix = await fetch(`${c.url}/assets/site/hero-showcase.mp4`, { headers: { range: 'bytes=-20' } });
+      assert.equal(suffix.status, 206);
+      assert.equal((await suffix.arrayBuffer()).byteLength, 20);
+      const invalidRange = await fetch(`${c.url}/assets/site/hero-showcase.mp4`, { headers: { range: 'bytes=999999999-' } });
+      assert.equal(invalidRange.status, 416);
       assert.equal((await fetch(`${c.url}/assets/site/nope.webp`)).status, 404);
 
       // The demo form stores a real request, turns a bad one away with the input kept, and needs no session.
@@ -291,7 +305,7 @@ describe('console e2e (simulation provider, real runtime)', { timeout: 240_000 }
       assert.match(await page(c, `/leads?dealer=${dealerId}`), /设置未完成/);
       const setup = await page(c, `/setup?dealer=${dealerId}`);
       assert.match(setup, /已录入 1 款车型/);
-      assert.match(setup, /打开车型库/);
+      assert.match(setup, /打开车型资料/);
       assert.match(setup, new RegExp(`href="/vehicles\\?dealer=${dealerId}"`));
       assert.match(await page(c, `/vehicles?dealer=${dealerId}`), /城南特供款/);
       assert.match(setup, /还没有小红书账号/);

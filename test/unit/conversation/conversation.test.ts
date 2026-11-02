@@ -74,7 +74,7 @@ describe('processInboundMessage — fact-grounded drafts', () => {
     assert.ok(draft, 'a draft is prepared');
     assert.equal(draft.status, 'draft');
     assert.equal(draft.provider_message_id, null);
-    assert.match(draft.content, /^您好，我是销售小王～/);
+    assert.match(draft.content, /^您好，我是王磊～/);
     assert.match(draft.content, /eDrive35L指导价35\.39万/);
     assert.match(draft.content, /优惠9万/);
     assert.ok([...draft.content].length <= 300);

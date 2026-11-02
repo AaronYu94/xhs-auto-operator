@@ -1,3 +1,4 @@
+import { consoleMetrics } from './console-metrics.ts';
 import { GLOBAL_TASK_SCRIPT } from './global-task-progress.ts';
 import { ROVI_SCRIPT } from './rovi.ts';
 import { TOKENS_CSS } from './tokens.ts';
@@ -29,6 +30,7 @@ export function workspaceData(ctx: AppContext, dealerId: string, schedulerEnable
   return {
     captured_at: ctx.clock.iso(), live: true, timezone: dealer.settings.timezone || 'Asia/Shanghai',
     provider_mode: ctx.xhs.mode,
+    metrics: consoleMetrics(ctx, dealerId),
     operations: workspaceOperations(ctx, dealerId, schedulerEnabled),
     dealer: { id: dealer.id, name: dealer.name, city: dealer.city, address: dealer.address },
     dealers: ctx.db.table('dealers').findMany().map(d => ({ id: d.id, name: d.name })),

@@ -1,3 +1,4 @@
+import { computeGoalProgress } from '../../operator/workflows.ts';
 import { isRecentCheck } from './connection-state.ts';
 /** 今日: Steer hero (real counts, command bar), needs-you bento, pipeline, account fleet, goals, briefing, activity rail. */
 import type { AppContext } from '../../app/context.ts';
@@ -82,13 +83,15 @@ function goalRows(ctx: AppContext, dealer: Dealer): string[][] {
   const nowMs = ctx.clock.now().getTime();
   return goals.map((g) => {
     const run: WorkflowRun | undefined = ctx.db.table('workflow_runs').findOne({ goal_id: g.id }, { orderBy: 'started_at DESC' });
+    const progress = computeGoalProgress(ctx, g);
+    const progressText = progress.target_leads !== null ? `${progress.qualified_leads} / ${progress.target_leads} 位合格线索` : progress.target_posts !== null ? `${progress.posts_published} / ${progress.target_posts} 篇已发布` : `${progress.qualified_leads} 位合格线索 · ${progress.posts_published} 篇已发布`;
     const models = g.spec.models.length ? g.spec.models.join('、') : '全部在售车型';
     return [
       `<div class="primary">${esc(g.text)}</div><div class="secondary">${esc(models)}${g.spec.location ? ` · ${esc(g.spec.location)}` : ''}${g.spec.timeframe ? ` · ${esc(g.spec.timeframe.label)}` : ''}</div>`,
       pill(g.status === 'active' ? '已启用' : g.status === 'completed' ? '已完成' : g.status === 'paused' ? '已暂停' : '失败', g.status === 'active' ? 'violet' : g.status === 'completed' ? 'green' : g.status === 'failed' ? 'red' : 'neutral'),
       run ? `<span class="goal-field-label">最近执行：</span><time class="small muted">${esc(fmtTime(run.started_at, dealerTz(dealer)))}</time> ${workflowStatusPill(run.status)} <a class="link small" href="${esc(href(`/system/runs/${run.id}`, { dealer: dealer.id }))}">任务详情</a>` : '<span class="goal-field-label">最近执行：</span><span class="muted small">未启动</span>',
       `<span class="goal-field-label">创建：</span><span class="small muted">${esc(ago(g.created_at, nowMs))}</span>`,
-      unfinishedButton('goal_pause', '暂停 / 恢复'),
+      `<span class="small">${esc(progressText)}</span>${hint('从目标创建起，按该目标车型和截止时间统计；已发布篇数只计入该目标创建的内容计划。目标未指定数量时不编造分母。')}${unfinishedButton('goal_pause', '暂停 / 恢复')}`,
     ];
   });
 }
@@ -306,7 +309,7 @@ export function overviewPage(env: PageEnv, rc: RequestContext): Reply {
         .map((x) => `<li><span class="act-time">${esc(ago(x.created_at, nowMs))}</span><div class="act-title">${esc(decisionTitle(x.decision_type))}</div>${decisionText(x) ? `<div class="act-desc">${esc(clip(tidy(scrubInternals(decisionText(x))), 90))}</div>` : ''}</li>`)
         .join('')}</ul>`
     : `<div class="st-help" style="padding:4px 0 12px">它还没有做过判断。${hint('给它派个活，或者等每天的例行任务跑起来，这里会按时间列出每一步的判断和依据。')}</div>`;
-  const rail = `<aside class="rail" aria-label="Steer 动态"><div class="rail-card"><div class="rail-head"><span class="st-dot st-dot-ai${running ? ' is-running' : ''}" aria-hidden="true"></span><h2>Steer 动态</h2><span class="live">${running ? '运行中' : '最近'}</span></div>${activity}<a class="btn-muted" href="${esc(href('/system', { dealer: dealer.id }))}#decisions">查看全部动态</a></div>
+  const rail = `<aside class="rail" aria-label="Rovi 动态"><div class="rail-card"><div class="rail-head"><span class="st-dot st-dot-ai${running ? ' is-running' : ''}" aria-hidden="true"></span><h2>Rovi 动态</h2><span class="live">${running ? '运行中' : '最近'}</span></div>${activity}<a class="btn-muted" href="${esc(href('/system', { dealer: dealer.id }))}#decisions">查看全部动态</a></div>
   <div class="rail-note">发送方式取决于门店规则与账号能力。${hint('提交前请确认动作是生成草稿、尝试发送，还是登记已发送；只有平台确认或人工登记才计为已发送。')}</div></aside>`;
 
   const group = (title: string, stats: string) => `<div class="stat-group-title">${esc(title)}</div><div class="stat-grid">${stats}</div>`;
@@ -319,10 +322,10 @@ export function overviewPage(env: PageEnv, rc: RequestContext): Reply {
   ].join('');
 
   const body = `<div class="stack">
-<section class="st-section"><div class="section-head"><h2 class="section-title">经营目标</h2><a class="link" href="${esc(href('/workspace', { dealer: dealer.id }))}">返回工作台</a></div><p class="small muted">定义经营目标，查看每次实际执行。审批、客户跟进与账号问题统一在工作台处理。</p>
-<div class="goal-register">${table(['目标与范围', '目标状态', '最近执行', '创建时间', '说明'], goalRows(ctx, dealer), { compact: true, empty: '尚未创建经营目标。先确认账号和门店资料，再描述要完成的任务。' })}</div></section>
+<section class="st-section"><div class="section-head"><h2 class="section-title">已安排的目标</h2><a class="link" href="${esc(href('/workspace', { dealer: dealer.id }))}">返回工作台</a></div>
+<div class="goal-register">${table(['目标与范围', '目标状态', '最近执行', '创建时间', '实际进度'], goalRows(ctx, dealer), { compact: true, empty: '尚未创建经营目标。先确认账号和门店资料，再描述要完成的任务。' })}</div></section>
 <section class="st-section"><h2 class="section-title">新建经营目标</h2>${setup.ready ? '' : setupSteps(setup, dealer.id)}${command}</section>
-<details class="st-section"><summary class="section-title">运营统计与历史概览</summary>${unfinishedButton('dashboard_filters', '筛选：账号 · 车型 · 地区 · 日期')}<p class="small muted">以下为已保存记录的统计。当前待办请以工作台为准。</p>${progress}<div class="now">${leadTile}<div class="now-side">${replyTile}${contentTile}${apptTile}</div></div>${pipeline}${fleet}${report ? `<p>最新日报：${esc(report.date)} · <a href="${esc(href('/intel', { dealer: dealer.id }))}#report">查看日报</a></p>` : ''}${statGroups}${rail}</details>
+
 </div>`;
 
   return renderPage(env, rc, {

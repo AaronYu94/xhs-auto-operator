@@ -9,7 +9,7 @@ body{font-family:var(--st-font)}button,a,input{outline-offset:3px}button:focus-v
 .workspace-content>.page-heading>div{min-width:0}
 .workspace-content>.page-heading>span{padding-top:0;text-align:right;line-height:1.6}
 .workspace-content .ops-body{grid-template-columns:minmax(0,2fr) minmax(240px,1fr);gap:32px;align-items:start}
-.workspace-content .ops-plan{padding-left:24px}
+.workspace-content .ops-plan{padding-left:0}
 .workspace-content .ops-section-heading{min-height:32px;align-items:center;margin-bottom:16px}
 .workspace-content .ops-section-heading h2{font-size:var(--st-fs-head);line-height:1.5}
 .workspace-content .ops-attention-heading{align-items:center}
@@ -23,7 +23,7 @@ body{font-family:var(--st-font)}button,a,input{outline-offset:3px}button:focus-v
 @media(max-width:767px){.workspace-content{padding:24px 16px}.workspace-content>.page-heading>span{flex-basis:100%;text-align:left}.workspace-content .ops-attention-heading{align-items:flex-start}.workspace-content .ops-activity-title{align-items:flex-start}}
 
 .ops-insights{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:32px;margin:28px 0 8px;padding-bottom:28px;border-bottom:1px solid var(--st-line)}
-.ops-insights .ops-section-heading h2{font-size:var(--st-fs-item);font-weight:650}
+.ops-insights .ops-section-heading h2{font-size:var(--st-fs-head);font-weight:650}
 .ins-steps{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:2px}
 .ins-steps li{display:grid;grid-template-columns:52px minmax(0,1fr) 44px 40px;align-items:center;gap:10px;height:28px;font-size:var(--st-fs-body)}
 .ins-label{color:var(--st-text-2)}

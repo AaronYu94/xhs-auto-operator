@@ -120,7 +120,7 @@ it('retries a lost creation response with exactly the same request ID',async()=>
 it('ends automatic recovery after a bounded number of failures',async()=>{
   const h=harness();await h.open({state:'scanning'});h.fire(1800);
   for(let i=1;i<=5;i++){h.respond(i,{error:{message:'offline'}},503);await h.flush();if(i<5){h.fire(Math.min(8000,1000*2**i));await h.flush();}}
-  assert.ok(h.all().some(e=>e.textContent==='暂时无法完成连接'));assert.equal(h.calls.length,6);
+  assert.ok(h.all().some(e=>e.textContent==='连接尚未恢复'));assert.equal(h.calls.length,6);
 });
 
 it('ignores a stale identity response after the user replaces the QR',async()=>{
@@ -138,7 +138,7 @@ it('does not reset the identity retry budget on no-progress verifying responses'
     h.fire(1800);h.respond(call++,{error:{code:'identity_unverified'}},409);await h.flush();
     if(n<5){h.fire(Math.min(8000,1000*2**n));h.respond(call++,{state:'scanning',phase:'verifying'});await h.flush();}
   }
-  assert.ok(h.all().some(e=>e.textContent==='暂时无法完成连接'));
+  assert.ok(h.all().some(e=>e.textContent==='连接尚未恢复'));
 });
 
 it('shows binding success before notes complete and updates note progress separately',async()=>{

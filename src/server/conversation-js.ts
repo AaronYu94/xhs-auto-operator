@@ -78,6 +78,8 @@ export const CONVERSATION_JS = String.raw`
     for (const row of rows) { row.hidden = !row.dataset.search.toLocaleLowerCase().includes(query); if (!row.hidden) count++; }
     page.querySelector('#conversation-no-match').hidden = count > 0 || !query;
     page.querySelector('[data-conversation-count]').textContent = count + ' 个会话';
+    const headingCount = page.querySelector('[data-conversation-header-count]');
+    if (headingCount) headingCount.textContent = String(count);
   }
   search?.addEventListener('input', filter);
   const failureCopy = {

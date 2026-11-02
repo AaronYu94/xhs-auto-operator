@@ -65,16 +65,17 @@ type View = (typeof VIEWS)[number];
  * A note the way Xiaohongshu shows one: a cover tile carrying the cover line, then the title. Before the AI writes,
  * the cover shows the topic, so an empty plan still looks like the note it will become.
  */
-function noteCard(p: Post, accountName: string, dealerId: string, extra = ''): string {
+function noteCard(p: Post, accountName: string, dealerId: string, extra = '', compact = false, hideDate = false): string {
   // The cover carries the cover line only. Printing the title twice (once inside the cover, once under it) read as
   // a rendering bug, and a note with no cover line has none yet — say that instead of repeating the title.
-  const cover = (p.cover_text ?? '').trim();
+  const cover = (p.cover_text || p.title || p.topic.split(':').at(-1) || '待创作').trim();
+  const image = p.images?.length ? `<img src="/api/posts/${esc(p.id)}/cover" alt="${esc(p.title || '笔记封面')}" loading="lazy">` : '';
   return `<a class="note" href="${esc(href(`/content/posts/${p.id}`, { dealer: dealerId }))}">
-  <span class="note-cover${cover ? '' : ' is-blank'}">${cover ? `<span class="note-cover-text">${esc(cover.slice(0, 28))}</span>` : '<span class="note-cover-note">未添加封面</span>'}</span>
+  <span class="note-cover${cover ? '' : ' is-blank'}">${image || `<span class="note-cover-text">${esc(cover.slice(0, 28))}</span>`}</span>
   <span class="note-body">
     <span class="note-title">${esc(p.title || p.topic.split(':').at(-1) || '待生成正文')}</span>
-    <span class="note-meta">${postStatusPill(p.status)}<span class="note-meta-text">${esc(PILLAR[p.pillar] ?? p.pillar)} · ${esc(p.slot_date.slice(5))}</span></span>
-    <span class="note-meta-text">${esc(accountName)}</span>
+    <span class="note-meta">${postStatusPill(p.status)}<span class="note-meta-text">${esc(PILLAR[p.pillar] ?? p.pillar)}${compact || hideDate ? '' : ' · ' + esc(p.slot_date.slice(5))}</span></span>
+    ${compact ? '' : `<span class="note-meta-text">${esc(accountName)}</span>`}
     ${extra}
   </span>
 </a>`;
@@ -82,9 +83,12 @@ function noteCard(p: Post, accountName: string, dealerId: string, extra = ''): s
 
 /** The week board: one row per account, one column per day, notes sitting in their slot. */
 function weekBoard(posts: Post[], accounts: { id: string; nickname: string; account_type: string }[], days: string[], today: string, dealerId: string): string {
+  // Historical posts remain visible after an account is archived.
+  const known = new Set(accounts.map(a => a.id));
+  accounts = [...accounts, ...[...new Set(posts.map(p => p.account_id))].filter(id => !known.has(id)).map(id => ({ id, nickname: '历史账号', account_type: '历史内容' }))];
   const byCell = new Map<string, Post[]>();
   for (const p of posts) byCell.set(`${p.account_id}|${p.slot_date}`, [...(byCell.get(`${p.account_id}|${p.slot_date}`) ?? []), p]);
-  return `<div class="table-wrap"><div class="board">
+  return `<div class="table-wrap content-week-grid"><div class="board">
   <div class="board-head"></div>${days
     .map((d) => `<div class="board-head${d === today ? ' is-today' : ''}">${esc(WEEKDAY[new Date(`${d}T00:00:00Z`).getUTCDay()])}<span class="board-date">${esc(d.slice(5))}</span></div>`)
     .join('')}
@@ -94,12 +98,12 @@ function weekBoard(posts: Post[], accounts: { id: string; nickname: string; acco
       return `<div class="board-acct"><span class="board-acct-name">${esc(a.nickname)}</span><span class="note-meta-text">${esc(ACCOUNT_TYPE[a.account_type as keyof typeof ACCOUNT_TYPE] ?? a.account_type)} · 本周 ${esc(week)} 篇</span></div>${days
         .map((d) => {
           const cell = byCell.get(`${a.id}|${d}`) ?? [];
-          return `<div class="board-cell${d === today ? ' is-today' : ''}">${cell.length ? cell.map((p) => noteCard(p, a.nickname, dealerId)).join('') : '<span class="board-empty">—</span>'}</div>`;
+          return `<div class="board-cell${d === today ? ' is-today' : ''}">${cell.length ? cell.map((p) => noteCard(p, a.nickname, dealerId, '', true)).join('') : '<span class="board-empty">—</span>'}</div>`;
         })
         .join('')}`;
     })
     .join('')}
-</div></div>`;
+</div></div><div class="content-agenda">${days.map(d => {const scheduled = posts.filter(p => p.slot_date === d);return `<section${d === today ? ' class="is-today"' : ''}><h3>${esc(d.slice(5))} · ${esc(WEEKDAY[new Date(`${d}T00:00:00Z`).getUTCDay()])}</h3>${scheduled.length ? scheduled.map(p => noteCard(p, accounts.find(a => a.id === p.account_id)?.nickname || '', dealerId, '', false, true)).join('') : '<p class="small muted">暂无安排</p>'}</section>`;}).join('')}</div>`;
 }
 
 function reviewResult(p: Post): string {
@@ -120,14 +124,19 @@ export function contentPage(env: PageEnv, rc: RequestContext): Reply {
   const accounts = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealer.id, removed_at: null }, { orderBy: 'created_at ASC' });
   const accountName = new Map(accounts.map((a) => [a.id, a.nickname]));
   const weekPosts = ctx.db.table('posts').query('dealer_id = ? AND slot_date >= ? AND slot_date <= ?', [dealer.id, days[0], days[6]], { orderBy: 'slot_date ASC, created_at ASC' });
-  const todo = ctx.db.table('posts').findMany({ dealer_id: dealer.id, status: [...TODO_STATUSES] }, { orderBy: 'slot_date ASC', limit: 60 });
-  const replies = ctx.db.table('engagement_replies').findMany({ dealer_id: dealer.id, status: ['READY_FOR_REVIEW', 'APPROVED', 'BLOCKED'] }, { orderBy: 'created_at DESC', limit: 50 });
+  const countStatuses = (table: 'posts' | 'engagement_replies', statuses: readonly string[]) => Number(ctx.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table} WHERE dealer_id=? AND status IN (${statuses.map(()=>'?').join(',')})`, dealer.id, ...statuses)?.n ?? 0);
+  const todoCount = countStatuses('posts', TODO_STATUSES);
+  const replyCount = countStatuses('engagement_replies', ['READY_FOR_REVIEW', 'APPROVED', 'BLOCKED']);
+  const pageNumber = (key: string, total: number, size: number) => Math.min(Math.max(1, Math.ceil(total / size)), Math.max(1, Number.parseInt(queryString(rc.query, key) ?? '1', 10) || 1));
+  const todoPage = pageNumber('todo_page', todoCount, 60), replyPage = pageNumber('reply_page', replyCount, 50);
+  const todo = ctx.db.table('posts').findMany({ dealer_id: dealer.id, status: [...TODO_STATUSES] }, { orderBy: 'slot_date ASC, id ASC', limit: 60, offset: (todoPage-1)*60 });
+  const replies = ctx.db.table('engagement_replies').findMany({ dealer_id: dealer.id, status: ['READY_FOR_REVIEW', 'APPROVED', 'BLOCKED'] }, { orderBy: 'created_at DESC, id DESC', limit: 50, offset: (replyPage-1)*50 });
   const attribution = getContentAttribution(ctx, { dealer_id: dealer.id, from: addDaysToKey(today, -90) });
   const lineup = vehicleLineup(ctx, dealer);
   const vehicles = lineup.priced;
   const planned = Number(ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM posts WHERE dealer_id = ? AND status IN ('PLANNED', 'DRAFTED')", dealer.id)?.n ?? 0);
 
-  const counts = { week: weekPosts.length, todo: todo.length, published: attribution.length, replies: replies.length };
+  const counts = { week: weekPosts.length, todo: todoCount, published: attribution.length, replies: replyCount };
   const wanted = queryString(rc.query, 'view');
   // Land where the work is: an operator opening this page should see what waits for them, not an empty calendar.
   const view: View = (VIEWS as readonly string[]).includes(wanted ?? '') ? (wanted as View) : counts.todo > 0 ? 'todo' : 'week';
@@ -157,8 +166,9 @@ export function contentPage(env: PageEnv, rc: RequestContext): Reply {
 
   const tab = (key: View, label: string, n: number) =>
     `<a class="im-tab${view === key ? ' is-on' : ''}" href="${esc(href('/content', { dealer: dealer.id, view: key, week: key === 'week' && weekParam ? weekParam : undefined }))}">${esc(label)}${n > 0 ? `<span class="tab-n">${esc(n)}</span>` : ''}</a>`;
-  const tabs = `<div class="view-tabs">${tab('week', '本周计划', counts.week)}${tab('todo', '待处理', counts.todo)}${tab('published', '已发布', counts.published)}${tab('replies', '评论回复', counts.replies)}</div>`;
+  const tabs = `<div class="view-tabs">${tab('week', '本周计划', counts.week)}${tab('todo', '待处理', counts.todo)}${tab('published', '已发布 · 近90天', counts.published)}${tab('replies', '评论回复', counts.replies)}</div>`;
 
+  const listPaging = (view: 'todo' | 'replies', page: number, size: number, total: number, loaded: number) => total ? `<nav class="row content-list-paging" aria-label="${view === 'todo' ? '待处理笔记' : '评论回复'}分页"><span class="small muted">共 ${total} 条，当前显示第 ${(page-1)*size+1}–${(page-1)*size+loaded} 条</span><span class="spacer"></span>${page>1?`<a class="btn btn-ghost btn-sm" href="${esc(href('/content',{dealer:dealer.id,view,[view==='todo'?'todo_page':'reply_page']:String(page-1)}))}">上一页</a>`:''}${page*size<total?`<a class="btn btn-ghost btn-sm" href="${esc(href('/content',{dealer:dealer.id,view,[view==='todo'?'todo_page':'reply_page']:String(page+1)}))}">下一页</a>`:''}</nav>`:'';
   let main = '';
   if (view === 'week') {
     const nav = `<a class="btn btn-ghost btn-sm" href="${esc(href('/content', { dealer: dealer.id, week: addDaysToKey(start, -7) }))}">上一周</a><a class="btn btn-ghost btn-sm" href="${esc(href('/content', { dealer: dealer.id }))}">本周</a><a class="btn btn-ghost btn-sm" href="${esc(href('/content', { dealer: dealer.id, week: addDaysToKey(start, 7) }))}">下一周</a>`;
@@ -166,10 +176,10 @@ export function contentPage(env: PageEnv, rc: RequestContext): Reply {
       help: ['一行是一个账号，一列是一天，格子里就是那天要发的笔记。', '同一款车、同一个主题不会在几个账号里重复发，避免几个号看起来像一个号。'],
       right: nav,
     })}
-${accounts.length ? weekBoard(weekPosts, accounts, days, today, dealer.id) : emptyState('还没有账号，先在「账号」页添加。')}
-${accounts.length && counts.week === 0 ? `<p class="st-help" style="margin-top:12px">这一周还没有排选题。点上面的「让 Rovi 排下周选题」，它会按每个账号的人设和主推车型排出一周不重复的选题。</p>` : ''}`;
+${accounts.length || weekPosts.length ? weekBoard(weekPosts, accounts, days, today, dealer.id) : emptyState('还没有账号，先在「账号」页添加。')}
+${accounts.length && counts.week === 0 ? `<p class="st-help content-week-help">这一周还没有排选题。点上面的「让 Rovi 排下周选题」，它会按每个账号的人设和主推车型排出一周不重复的选题。</p>` : ''}`;
   } else if (view === 'todo') {
-    main = `${sectionHead('待处理', {
+    main = `${listPaging('todo',todoPage,60,todoCount,todo.length)}${sectionHead('待处理', {
       live: false,
       help: [
         '「事实核查」查这篇里的价格、现车、优惠是不是都能在你填的车型和门店资料里找到。',
@@ -189,7 +199,7 @@ ${
               ),
             )
             .join('')}</div>`
-        : emptyState('暂无待处理笔记。完成生成与核查后，待审核内容会显示在这里。')
+        : emptyState('暂无待处理笔记。完成生成与核查后，待审核内容会显示在这里。') + `<a class="btn btn-ghost btn-sm" href="${esc(href('/content/create', {dealer:dealer.id}))}">创作一篇图文</a>`
     }`;
   } else if (view === 'published') {
     const rows = [...attribution].sort((a, b) => b.won - a.won || b.appointments - a.appointments || b.qualified_leads - a.qualified_leads);
@@ -207,7 +217,7 @@ ${
               return post ? noteCard(post, r.account_nickname, dealer.id, foot) : '';
             })
             .join('')}</div>`
-        : emptyState('还没有已发布的笔记。发布并跑一段时间后，这里按每篇带来的线索、预约和成交排序。')
+        : emptyState('还没有已发布的笔记。发布并跑一段时间后，这里按每篇带来的线索、预约和成交排序。') + `<a class="btn btn-ghost btn-sm" href="${esc(href('/content', {dealer:dealer.id,view:'todo'}))}">查看待处理笔记</a>`
     }
 <div class="block">${unfinishedBlock('own_note_reconcile')}</div>`;
   } else {
@@ -225,9 +235,9 @@ ${
     editable
       ? `<div class="row">
     <button class="btn btn-ghost btn-sm" data-action="copy" data-target="#er-text-${esc(r.id)}">复制</button>
-    ${r.status === 'READY_FOR_REVIEW' ? `<button class="btn btn-primary btn-sm" data-action="call" data-url="/api/engagement-replies/${esc(r.id)}/approve" data-form="#er-${esc(r.id)}" data-success="审核已处理，请查看最新状态">通过并安排发布</button>` : ''}
-    ${r.status === 'APPROVED' && replyCap?.status === 'AVAILABLE' ? `<button class="btn btn-primary btn-sm" data-action="call" data-url="/api/engagement-replies/${esc(r.id)}/send" data-success="已提交，以平台确认为准">通过平台回复</button>` : ''}
-    <button class="btn btn-primary btn-sm" data-action="call" data-url="/api/engagement-replies/${esc(r.id)}/mark-sent" data-confirm="确认已在小红书回复？再点一次" data-success="已登记">我已在小红书回复</button>
+    ${r.status === 'READY_FOR_REVIEW' ? `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/engagement-replies/${esc(r.id)}/approve" data-form="#er-${esc(r.id)}" data-success="审核已处理，请查看最新状态">通过并安排发布</button>` : ''}
+    ${r.status === 'APPROVED' && replyCap?.status === 'AVAILABLE' ? `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/engagement-replies/${esc(r.id)}/send" data-success="已提交，以平台确认为准">通过平台回复</button>` : ''}
+    <button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/engagement-replies/${esc(r.id)}/mark-sent" data-confirm="确认已在小红书回复？再点一次" data-success="已登记">我已在小红书回复</button>
     <span class="spacer"></span>
     <button class="btn btn-danger btn-sm" data-action="call" data-url="/api/engagement-replies/${esc(r.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-success="已取消">取消</button>
   </div>`
@@ -235,16 +245,16 @@ ${
   }
 </div>`;
     });
-    main = `${sectionHead('评论回复', {
+    main = `${listPaging('replies',replyPage,50,replyCount,replies.length)}${sectionHead('评论回复', {
       note: '只回自己笔记下的评论',
       help: ['我们不去陌生人的笔记下面刷评论，只回自家笔记下客户问的问题。', 'Rovi 先写好，你改一改点通过；能自动发的就自动发，不能的你复制去小红书发完回来点一下。'],
       right: `<button class="btn btn-ghost btn-sm" data-rovi="menu" data-action="call" data-url="/api/engagement-replies/draft" data-body="${dataBody({ dealer_id: dealer.id })}" data-success="已起草回复">起草评论回复</button>`,
     })}
-${cards.length ? `<div class="reply-list">${cards.join('')}</div>` : emptyState('没有待回复的评论。采集到自家笔记下的新评论后，Rovi 会先起草回复，你审核后发出。')}`;
+${cards.length ? `<div class="reply-list">${cards.join('')}</div>` : emptyState('没有待回复的评论。采集到自家笔记下的新评论后，Rovi 会先起草回复，你审核后发出。') + `<a class="btn btn-ghost btn-sm" href="${esc(href('/content', {dealer:dealer.id,view:'published'}))}">查看已发布笔记</a>`}`;
   }
 
   // One toolbar: what you are looking at on the left, what you can do on the right.
-  const body = `<div class="toolbar">${tabs}<span class="spacer"></span><a class="btn btn-ghost btn-sm" href="${esc(href('/content/create', {dealer:dealer.id}))}">创作图文 / 生图</a>${more}${primary}</div>
+  const body = `<div class="toolbar content-page-controls">${tabs}<span class="spacer"></span><a class="btn btn-ghost btn-sm" href="${esc(href('/content/create', {dealer:dealer.id}))}">创作图文 / 生图</a>${more}${primary}</div>
 ${banner}
 ${main}`;
   return renderPage(env, rc, {
@@ -301,8 +311,8 @@ export function postDetailPage(env: PageEnv, rc: RequestContext): Reply {
   <li><span class="${review.compliance.passed ? 'g-ok' : 'g-block'}">${review.compliance.passed ? '✓' : '✕'}</span><span><b>合规</b> ${esc(review.compliance.issues.join('；') || '无问题')}</span></li>
 </ul><p class="tiny muted">核查于 ${esc(fmtTime(review.reviewed_at, tz))}</p>`
     : '<p class="muted small">尚未核查</p>';
-  const body = `<nav class="row"><a class="btn btn-ghost btn-sm" href="${esc(href('/content', { dealer: post.dealer_id, view: 'todo' }))}">返回内容列表</a></nav><div class="detail-grid content-review">
-  <div class="post-preview panel"><h2 class="panel-title">发布预览 <span class="tiny muted">以小红书最终展示为准</span></h2><div data-post-cover="${esc(post.id)}"></div><p class="small muted">${esc(account?.nickname ?? '')}</p><h2>${esc(post.title || '标题待生成')}</h2><div class="post-preview-body">${esc(post.body || '正文待生成')}</div><p class="small muted">${post.tags.map(t => '#' + esc(t)).join(' ')}</p></div>
+  const body = `<nav class="row"><a class="btn btn-ghost btn-sm" href="${esc(href('/content', { dealer: post.dealer_id, view: 'todo' }))}">返回内容日历</a></nav><div class="detail-grid content-review">
+  <div class="post-preview panel"><h2 class="panel-title">发布预览 <span class="tiny muted">以小红书最终展示为准</span></h2><div class="post-phone"><div class="post-phone-account">${esc(account?.nickname ?? '')}</div><div data-post-cover="${esc(post.id)}"></div><h2>${esc(post.title || '标题待生成')}</h2><div class="post-preview-body">${esc(post.body || '正文待生成')}</div><p class="small muted">${post.tags.map(t => '#' + esc(t)).join(' ')}</p></div></div>
   <div class="review-controls"><div class="panel stack">
     <h2 class="panel-title">审核与操作</h2><div class="row">${postStatusPill(post.status)} ${pill(PILLAR[post.pillar] ?? post.pillar, 'neutral')} ${post.model ? pill(post.model, 'violet') : ''}<span class="spacer"></span><span class="small muted">${esc(account?.nickname ?? '')} · ${esc(post.slot_date)}</span></div>
     ${readiness}${nextStep ? `<p class="small">${esc(nextStep)}</p>` : ''}${publishReason ? `<p class="notice" role="status">上次发布反馈：${esc(publishReason)}</p>` : ''}<div class="small">${accountLink}</div>
@@ -323,7 +333,7 @@ export function postDetailPage(env: PageEnv, rc: RequestContext): Reply {
     <div class="panel stack"><h2 class="panel-title">素材与发布记录${hint(PUBLISH_HELP)}</h2>
       ${!images.length && !post.video && ['DRAFTED','CHANGES_REQUIRED','IN_REVIEW'].includes(post.status) ? `<button class="btn btn-ink btn-sm" data-rovi="button" data-action="call" data-url="/api/posts/${esc(post.id)}/generate-images" data-pending="正在匹配车型素材和生成配图…" data-success="图片已生成，请重新核查图文">补齐这篇配图</button>` : ''}<p class="tiny muted">车型介绍匹配对应年款与角度的素材；出行场景以车型参考图生图。AI 图片会单独标注，图文仍需一起审核。</p><div class="post-media" data-post-media="${esc(post.id)}">
       <p class="small muted">第一张为封面，可调整顺序。${post.video ? '当前已选择视频，发布时使用视频而不带图片。' : '图文笔记至少需要一张图片。'}</p>
-      ${!['PUBLISHED', 'REJECTED'].includes(post.status) ? '<label class="btn btn-ghost">上传图片<input data-image-upload type="file" accept="image/png,image/jpeg,image/webp" multiple></label><p class="tiny muted">PNG、JPEG、WebP；单张最多 2 MB，最多 18 张。上传即保存，排序与移除需点保存。文件保存在服务所在电脑；异机发布请使用图片链接。</p>' : ''}
+      ${!['PUBLISHED', 'REJECTED'].includes(post.status) ? '<div class="post-upload-drop" data-image-drop><label class="btn btn-ghost">选择图片<input data-image-upload type="file" accept="image/png,image/jpeg,image/webp" multiple></label><span>或拖放图片到这里</span><p class="tiny muted">PNG、JPEG、WebP；单张最多 2 MB，最多 18 张。上传即保存，排序与移除需点保存。</p></div>' : ''}
       <div data-visual-progress hidden role="status" aria-live="polite"><progress aria-label="配图进度"></progress><p data-visual-phase class="small"></p></div><div data-media-feedback role="status" aria-live="polite"></div><div class="post-media-grid" data-media-grid></div>
       <form class="stack" data-api="/api/posts/${esc(post.id)}/images" data-success="图片顺序已保存">
         <details><summary>图片链接或文件位置</summary><label>每行一张图片<textarea name="images" data-type="lines" data-media-values>${esc(images.join('\n'))}</textarea></label></details>

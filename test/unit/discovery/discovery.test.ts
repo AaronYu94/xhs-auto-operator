@@ -523,7 +523,7 @@ describe('lead-discovery: import path and live provider provenance', () => {
             {
               platform_comment_id: 'real-comment-1',
               parent_comment_id: null,
-              author: { platform_user_id: 'real-buyer-1', nickname: '钱塘小李' },
+              author: { platform_user_id: 'real-buyer-1', nickname: '钱塘小李', avatar_url: 'https://sns-avatar-qc.xhscdn.com/avatar/real-buyer' },
               content: '杭州i3 35L落地多少',
               ip_location: '浙江',
               like_count: 0,
@@ -542,6 +542,7 @@ describe('lead-discovery: import path and live provider provenance', () => {
     assert.equal(post.url, 'https://www.xiaohongshu.com/explore/66f1a2b3c4d5e6f7a8b9c0d1?xsec_token=ABimport%3D');
     const lead = findLeadByIdentity(ctx, groupId, 'real-buyer-1')!;
     assert.equal(lead.data_mode, 'import');
+    assert.equal(lead.avatar_url, 'https://sns-avatar-qc.xhscdn.com/avatar/real-buyer');
     assert.equal(lead.actor_type, 'BUYER');
     assert.equal(lead.profile_url, 'https://www.xiaohongshu.com/user/profile/real-buyer-1');
     assert.equal(ctx.db.table('audit_events').count({ action: 'public_content.ingested' }), 1);

@@ -32,9 +32,12 @@ describe('Workers console', () => {
     try {
       for (const a of ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId })) ctx.db.table('xhs_accounts').update(a.id, { status: 'paused' });
       const html = render(ctx, dealerId);
-      assert.match(html, /创建你的第一个 Worker/);
+      assert.match(html, /创建第一个分工/);
+      assert.match(html, /empty rv-empty/);
       assert.match(html, /连接共享账号/);
       assert.match(html, /data-worker-create/);
+      assert.equal((html.match(/data-worker-create/g) ?? []).length, 1, 'empty state has one creation entry');
+      assert.doesNotMatch(html.replace(/data-workers="[^"]*"/g, ''), /新建 Worker|Fork Worker|选择一个 Worker/);
       assert.ok(config(html).accounts.every((a: { available: boolean }) => !a.available));
     } finally { ctx.db.close(); }
   });
@@ -44,6 +47,7 @@ describe('Workers console', () => {
       const account = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId })[0]!;
       const worker = createWorker(ctx, dealerId, { name: '<img src=x onerror=alert(1)>', instructions: '</script><script>alert(1)</script>', duties: ['content'], account_ids: [account.id], status: 'active' }, 'test');
       const html = render(ctx, dealerId, worker.id), data = config(html);
+      assert.equal((html.match(/class="btn btn-primary(?: |")/g) ?? []).length, 1, 'selected responsibility exposes one primary action');
       assert.ok(!html.includes('<img src=x'));
       assert.ok(!html.includes('</script><script>alert(1)'));
       assert.equal(data.worker.name, worker.name);

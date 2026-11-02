@@ -217,7 +217,7 @@ function greetingFor(account: XhsAccount, persona: AccountPersona): string {
   const type: AccountType = account.account_type;
   switch (type) {
     case 'salesperson':
-      return `您好，我是${persona.persona_name || account.salesperson_name || account.nickname}～`;
+      return `您好，我是${account.salesperson_name?.trim() || persona.persona_name?.trim() || account.nickname}～`;
     case 'local_guide':
       return `你好呀，这里是${account.nickname}～`;
     case 'model_specialist':

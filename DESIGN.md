@@ -131,3 +131,73 @@ Use control and surface radius roles where the component needs a boundary. Conti
 - Don't copy fictional mock accounts, metrics or successful action feedback into production.
 - Don't treat every mock-specific layout as implemented in the server-rendered console.
 - Don't replace existing business handlers or API payloads during visual work.
+
+
+# PUBLIC LANDING — screenshot-led local review
+
+## Overview
+
+**Creative North Star: "Product clarity through real evidence"**
+
+Status: local desktop/mobile review implementation, not deployed or approved as a new production default. `docs/design-review/landing-screenshot-led-plan.md` is the current direction and supersedes earlier cinematic/video-first compositions. Ground truth is `src/server/pages/landing.ts`, `src/server/site-css.ts` and registered assets in `src/server/site-images.ts`.
+
+This is a public marketing extension. Preserve the production workspace frontmatter, tokens, component rules and commitments above. The public surface uses an Attio-like light composition and Linear-like product layering while retaining the existing vector STEER wordmark, mark, Chinese product positioning, appointment action and login. The actual interface now leads the story; supplied video remains available in an expandable demonstration.
+
+**Key Characteristics:**
+- Immediate positioning and appointment action above a large real workspace.
+- White/lilac fields and a consistent pale-border screenshot shell.
+- Actual draft, lead reason and responsible-account evidence, with complete-source links.
+
+## Colors
+
+Public source tokens are white canvas/surface (`--canvas: #fff`, `--surface: #fff`), tint (`#e9edf0`), divider (`#dce1e5`), strong divider (`#c5ced5`), ink (`#17202a`), secondary ink (`#4d5b66`), muted (`#62717c`), violet action (`#5a4fe3`) and deeper hover (`#493bc9`). The lead passage uses a faint lilac (`#faf9fe`); screenshot borders are pale lilac (`#e5e2ed`). The one hero halo is radial violet at (.065) opacity. The former midnight creative gallery and dark footer are superseded; the current footer is white. Existing trust and demo passages retain their source cool fills (`#e8edf0`, `#edf0f4`). Do not turn screenshot framing colors into semantic console states.
+
+## Typography
+
+Public headings retain the self-hosted Noto Sans SC weight-600 subset exposed as `Steer Display` (`steer-display.woff2`, OFL license alongside). Body retains the Chinese-capable `--st-font` system stack. Hero title is `clamp(38px,4.6vw,68px)` at line-height (1.25), tracking (-.03em); phones ≤760px use `clamp(30px,6.7vw,44px)`. Positioning is (20px), reducing to (17px); capability copy is (16px), reducing to (14px). Major evidence headings use `clamp(32px,3.8vw,56px)`. Body is (16px)/(1.75); feature prose (15px)/(1.95), controls/navigation (13–14px), source labels and AI disclosure (10–12px). These marketing sizes do not replace the app ramp.
+
+## Layout
+
+The public gutter is `clamp(20px,4vw,80px)`. Standard sections use (100px) vertical spacing, (120px) at ≥1600px and (64px) at ≤760px. Navigation is (92px), reducing to (76px); link navigation becomes a disclosure at ≤1100px. The centered hero begins at (142px), or (112px) on phones. Positioning and appointment action remain visible without waiting for an effect.
+
+Desktop product proof is `min(90vw,1680px)`, with a (42px) top gap. Preserve the real workspace's complete (8:5) source, including sidebar and bottom execution/Rovi status row; do not blanket-crop it to (16:9). Complete captures are (3200×2000) and remain one click away. Phones use available width minus (32px), stack feature copy above evidence and retain complete-image links. At ≤760px the workspace intentionally uses a meaningful (600:270) queue crop with scaled/offset original pixels, while the complete (8:5) image remains linked. Full-source preservation applies to desktop; the phone composition makes the queue readable without reconstructing pixels.
+
+Evidence follows the hero: actual G6 draft, lead table with source-linked reason magnification, then actual responsible-account/next-step correlation. Desktop draft shows image, title, body and review UI in a (1334:855) cut; phone detail uses a taller (375:795) crop. The lead table cut is (1334:456), preserving header and five whole rows; phones inspect a (1000px) wide scroll region with a visible hint. The (280:65) reason magnification uses the same screenshot pixels, with its original cell outlined. The accounts proof is a narrow (260:456) cut of responsible account and next step from that same real lead list, not an account overview or task-allocation screen. A separate real overview/allocation capture is missing. Every scaled source explicitly retains `height:auto`.
+
+The supplied video remains a native `details` disclosure beneath the hero proof. When expanded it uses full available width at (16:9), with complete contained frames. It is no longer the primary hero.
+
+## Elevation & Depth
+
+All principal screenshot frames use one pale (1px) border, (12px) radius and soft offset shadow (`0 28px 80px rgba(34,26,70,.10)`). A very faint hero halo separates the real workspace from white; no fake browser chrome or fictional activity layers are added. Mobile menu retains `0 14px 40px #00152426`.
+
+## Shapes
+
+Use the shared (12px) screenshot shell consistently for workspace, draft, lead table, magnified reason and account correlation. The source-cell marker is a violet (1px) outline with (4px) corners. Public buttons/fields remain (3px), demo panel (4px), menu (6px). These are public-only choices; retain existing app radius roles.
+
+## Components
+
+- **Appointment action:** violet, minimum (44px), padding (12px 22px); hero minimum (52px), padding (14px 24px). Deeper fill slides on hover; press scale (.98). Violet focus outline is (2px) offset (5px). Hero and header appointment actions remain usable on phones.
+- **Hero proof:** real anonymized workspace, leads and content captures, keyboard-accessible product tabs, and complete-source links. The proof makes one (800ms) arrival from perspective (1600px), translation (28px), rotateX (6deg), scale (.97) and opacity (.55) to completely flat final pixels. Reduced motion is static. No-JavaScript keeps all captures inline.
+- **Draft proof:** actual G6 draft pixels and review controls. Keep “Rovi 准备图文，你来审核。” and the explicit AI-scene/unpublished disclosure plus vehicle-detail verification against actual cars and official materials. The previous separate official-reference/dark-gallery composition is superseded.
+- **Source-linked reason:** the magnification identifies “首条线索 · 原因列（原图放大）”. “在原图中定位” centers the outlined original cell in the horizontal source region. Keyboard activation is immediate and focuses the inspection region; reduced motion is immediate. Native hash targets that same marker without JavaScript. No source pixels are reconstructed.
+- **Account correlation:** show only the real responsible-account and next-step columns currently captured. Do not suggest the missing account overview/task-allocation asset has been supplied.
+- **Rovi review presence:** existing `roviSvg('idle')` once beside draft-review copy, (64px), reducing to (48px) at ≤480px. First viewport entry plays one existing (3.8s) float/shadow cycle, then disconnects the observer; eyes remain still. Reduced motion, no JavaScript or unavailable observer remains static. No rotating task states or duplicate setup icon.
+- **Expandable video:** retain supplied `主页video.mp4`, matching two-second poster, same-origin byte ranges, muted inline loop, explicit play/pause and supported full-screen button. Native controls appear in full-screen only. Pause offscreen and when tab-hidden; reduced motion stays on poster until explicit non-looping play. Native disclosure and static poster remain usable without JavaScript.
+- **Form, FAQ and trust:** real appointment persistence and validation; privacy disclosure; human review, sources, work records and private deployment details. Preserve manual App private-message sending and unavailable automatic inbox collection. No guaranteed leads, sales, reach or account safety.
+
+## Do's and Don'ts
+
+### Do:
+- Do preserve the existing vector identity and actual anonymized evidence.
+- Do keep the complete hero workspace source and full-image links available.
+- Do connect every magnification to its real original cell.
+- Do retain review, privacy, AI-image and messaging capability limits.
+- Do identify this version as local review until desktop/mobile review is completed.
+
+### Don't:
+- Don't apply marketing display, palette, scale or framing to console screens.
+- Don't fabricate account-overview/task-allocation evidence or redraw source pixels.
+- Don't invent performance figures, testimonials, private messages or live activity.
+- Don't restore video-first or dark-gallery composition as the current review direction.
+
+The existing `/tmp/steer-cinematic-detector.json` is one historical comparison against the app-only record, predating this screenshot-led review. Public font, type size, radius and palette differences are intentional within this route only. Superseded findings are not tokens. No detector rerun, browser check or deployment is claimed by this documentation pass.

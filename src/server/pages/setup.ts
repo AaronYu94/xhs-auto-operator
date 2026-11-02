@@ -173,9 +173,10 @@ export function setupPage(env: PageEnv, rc: RequestContext): Reply {
         help: '和厂商价格表写成一样，客户报配置名时系统才认得出是哪一台。',
       })}
       ${field('年款', '<input type="number" name="model_year" required min="1990" max="2100">')}
-      ${field('厂商指导价（元）', '<input type="number" name="msrp" required min="1">', {
-        help: '填指导价。实际售价在「车型资料」里每款车的「编辑资料」填；Rovi 只报门店写过的数字。',
+      ${field('厂商指导价（万元）', '<input type="number" name="msrp" data-type="wan" required min="0.0001" step="0.0001" placeholder="例如 20.99">', {
+        help: '按万元填写，例如20.99表示209900元。Rovi只使用门店填写的价格。',
       })}
+      ${field('当前售价（万元）', '<input type="number" name="current_price" data-type="wan" data-optional min="0.0001" step="0.0001" placeholder="不填则按指导价">', { optional: true })}
       ${field('动力类型', `<select name="powertrain" data-optional><option value="">不填</option>${Object.entries(POWERTRAIN_LABEL).map(([k, label]) => `<option value="${k}">${esc(label)}</option>`).join('')}</select>`, { optional: true })}
       ${field('卖点', '<textarea name="highlights" maxlength="1000" data-optional placeholder="每行一条"></textarea>', {
         optional: true,
@@ -193,7 +194,7 @@ export function setupPage(env: PageEnv, rc: RequestContext): Reply {
 
   const body = `<div class="setup">
 ${setupSteps(status, dealer.id)}
-<nav class="toolbar" aria-label="设置分区"><a href="#dealer-info">门店信息</a><a href="#vehicles">车型资料</a><a href="#policies">私信方式</a><a href="#accounts">账号连接</a></nav>
+
 <section class="setting" id="dealer-info">
   ${settingHead('门店信息')}
   ${savedSettings('dealer-info-editor', [
@@ -219,7 +220,7 @@ ${setupSteps(status, dealer.id)}
             : '还没有车型。填好在售车型的价格和现车，Rovi 写笔记和私信时才有真实的数字可说。',
           { label: lineup.pictured.length ? '填价格和现车' : '添加车型', href: '#vehicle-add' },
         )}
-    <div class="row vehicle-links"><a class="link small" href="${esc(href('/vehicles', { dealer: dealer.id }))}">打开车型库</a><a class="link small" href="${esc(href('/vehicles', { dealer: dealer.id }))}#import">批量导入</a></div>
+    <div class="row vehicle-links"><a class="link small" href="${esc(href('/vehicles', { dealer: dealer.id }))}">打开车型资料</a><a class="link small" href="${esc(href('/vehicles', { dealer: dealer.id }))}#import">批量导入</a></div>
     <details class="adder" id="vehicle-add"${lineup.priced ? '' : ' open'}><summary>${lineup.priced ? '添加车型' : '填写车型的价格和现车'}</summary>${vehicleForm}</details>
   </div>
 </section>
@@ -230,7 +231,7 @@ ${setupSteps(status, dealer.id)}
 </section>
 <section class="setting" id="accounts">
   ${settingHead('小红书账号', '每个账号都要本人扫码登录一次，系统才能用它搜内容、发笔记。登录已失效这里会显示。')}
-  <div class="row"><span>${esc(status.accounts_active)} 个账号${status.login_api ? `，${esc(status.accounts_logged_in)} 个近期确认登录` : ''}</span><span class="spacer"></span><a class="btn btn-ghost btn-sm" href="${esc(stepHref('/accounts#add-account', dealer.id))}">管理账号</a></div>
+  <div class="row"><span>${esc(status.accounts_active)} 个账号，${esc(status.accounts_logged_in)} 个近期确认登录</span><span class="spacer"></span><a class="btn btn-ghost btn-sm" href="${esc(href('/accounts', { dealer: dealer.id }))}">管理账号</a></div>
 </section>
 <section class="setting">
   ${settingHead('其他')}
@@ -238,8 +239,9 @@ ${setupSteps(status, dealer.id)}
     <a class="btn btn-ghost btn-sm" href="/setup?new=1">新增门店</a>
     <a class="btn btn-ghost btn-sm" href="${esc(href('/system', { dealer: dealer.id }))}#dealer-brain">整包导入门店资料</a>
     <span class="spacer"></span>
+  </div></section><section class="setting"><details><summary>删除门店</summary><p class="small muted">仅适用于没有线索和内容的门店。删除后将无法在门店列表中查看。</p>
     <button class="btn btn-danger btn-sm" data-action="call" data-method="DELETE" data-url="/api/dealers/${esc(dealer.id)}" data-confirm="确认删除门店？" data-success="门店已删除" data-redirect="/setup" title="已经有线索或内容的门店不能删除">删除门店</button>
-  </div>
+  </details>
 </section>
 </div>`;
 

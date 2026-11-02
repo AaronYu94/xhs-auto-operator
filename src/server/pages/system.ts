@@ -160,6 +160,16 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
     `<span class="tiny muted nowrap">${esc(ago(s.checked_at, nowMs))}</span>`,
     ];
   });
+  const connectionRows = [...new Set(snaps.map(s => s.account_id))].map(accountId => {
+    const group = snaps.filter(s => s.account_id === accountId);
+    const fresh = group.filter(s => isRecentCheck(s.checked_at, nowMs));
+    const needsLogin = fresh.some(s => s.status === 'REQUIRES_AUTH');
+    const unavailable = fresh.filter(s => s.status === 'UNAVAILABLE').length;
+    const status = needsLogin ? pill('需要登录', 'amber') : !fresh.length ? pill('等待自动检查', 'neutral') : unavailable ? pill('部分功能暂不可用', 'amber') : pill('连接可用', 'green');
+    return [esc(accountId ? nickname.get(accountId) ?? '已移除的账号' : '全店通用'), status,
+      esc(fresh.length ? `已检测 ${fresh.length} 项功能${unavailable ? `，${unavailable} 项暂不可用` : ''}` : '历史记录已折叠，系统会自动更新连接状态'),
+      accountId ? `<a class="link" href="${esc(href('/accounts', { dealer: dealer.id }))}#account-${esc(accountId)}">查看账号</a>` : ''];
+  });
   const llm = ctx.llm.status();
   const source = humanProviderMode(ctx.xhs.mode);
   const ai = humanLlm(llm.status);
@@ -174,8 +184,8 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
     return [
       `<div class="primary">${esc(WORKFLOW_LABEL[r.workflow] ?? r.workflow)}</div><div class="secondary">${esc(TRIGGER_LABEL[r.trigger] ?? r.trigger)}</div>`,
       workflowStatusPill(r.status),
-      `<span class="small">${esc(fmtTime(r.started_at, tz))}${duration !== null ? ` · 用时 ${esc(duration)} 秒` : ''}</span>${r.error ? `<div class="tiny muted">${esc(humanProblem(r.error) ?? '')}</div>` : ''}`,
-      `<a class="btn btn-ghost btn-sm" href="${esc(href(`/system/runs/${r.id}`, { dealer: dealer.id }))}">查看进度</a>${workerTask ? ` <a class="btn btn-ghost btn-sm" href="${esc(href(`/workers/${workerTask.worker_id}`, { dealer: dealer.id }))}">管理 Worker 任务</a>` : ''}${resumable ? ` <button class="btn btn-ink btn-sm" data-action="call" data-url="/api/workflow-runs/${esc(r.id)}/resume" data-success="已恢复运行">恢复</button>` : ''}${r.workflow !== 'worker_manual_task' && r.status === 'RUNNING' ? ` <button class="btn btn-danger btn-sm" data-action="call" data-url="/api/workflow-runs/${esc(r.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-confirm="确认取消？" data-success="已请求取消">取消</button>` : ''}`,
+      `<span class="small">${esc(fmtTime(r.started_at, tz))}${duration !== null ? ` · 用时 ${duration === 0 ? '不足 1 秒' : esc(duration) + ' 秒'}` : ''}</span>${r.error ? `<div class="tiny muted">${esc(humanProblem(r.error) ?? '')}</div>` : ''}`,
+      `<a class="btn btn-ghost btn-sm" href="${esc(href(`/system/runs/${r.id}`, { dealer: dealer.id }))}">查看进度</a>${workerTask ? ` <a class="btn btn-ghost btn-sm" href="${esc(href(`/workers/${workerTask.worker_id}`, { dealer: dealer.id }))}">管理分工任务</a>` : ''}${resumable ? ` <button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/workflow-runs/${esc(r.id)}/resume" data-success="已恢复运行">恢复</button>` : ''}${r.workflow !== 'worker_manual_task' && r.status === 'RUNNING' ? ` <button class="btn btn-danger btn-sm" data-action="call" data-url="/api/workflow-runs/${esc(r.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-confirm="确认取消？" data-success="已请求取消">取消</button>` : ''}`,
     ];
   });
   const runButtons = defs
@@ -227,7 +237,7 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
   </div>
   <label>条件<input type="text" name="conditions" maxlength="500"></label>
   <label>说明<input type="text" name="description" maxlength="500"></label>
-  <div class="row"><span class="small muted">Rovi 只按这里填的数字讲优惠，不会自己编。</span><span class="spacer"></span><button class="btn btn-ink btn-sm" type="submit">创建</button></div>
+  <div class="row"><span class="small muted">Rovi 只按这里填的数字讲优惠，不会自己编。</span><span class="spacer"></span><button class="btn btn-ghost btn-sm" type="submit">创建</button></div>
 </form>`;
   const knowledge = ctx.db.table('dealer_knowledge').query('group_id = ? AND (dealer_id IS NULL OR dealer_id = ?)', [dealer.group_id, dealer.id], { orderBy: 'category ASC, key ASC' });
   const knowledgeRows = knowledge.map((k) => [
@@ -242,7 +252,7 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
   <div class="small muted">权重加起来建议 100 分</div>
   <div class="form-grid">${Object.entries(scoring.weights).map(([k, x]) => `<label>${esc(FACTOR[k] ?? k)}<input type="number" min="0" max="100" name="weights.${esc(k)}" value="${esc(x)}"></label>`).join('')}</div>
   <div class="form-grid">${Object.entries(scoring.thresholds).map(([k, x]) => `<label>${esc({ candidate: '候选阈值', qualified: '合格阈值', high_intent: '高意向阈值', immediate: '立即跟进阈值' }[k] ?? k)}<input type="number" min="0" max="100" name="thresholds.${esc(k)}" value="${esc(x)}"></label>`).join('')}</div>
-  <div class="row"><span class="spacer"></span><button class="btn btn-ink btn-sm" type="submit">保存</button></div></form>`;
+  <div class="row"><span class="spacer"></span><button class="btn btn-ghost btn-sm" type="submit">保存</button></div></form>`;
 
   // DNC
   const dnc = ctx.db.table('contact_suppressions').findMany({}, { orderBy: 'created_at DESC', limit: 50 });
@@ -259,7 +269,7 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
     '手上已经有一批导出的小红书公开笔记和评论时，可以直接倒进来让系统分析意向、生成线索，不用再搜一遍。',
     '这样进来的内容会被标成「导入」，不会冒充是刚刚实时抓到的。导出文件的格式找技术同事确认。',
   ])}<textarea class="code" name="notes" data-type="json" data-label="笔记内容" placeholder="把导出的内容粘贴到这里"></textarea></label>
-  <div class="row"><span class="spacer"></span><button class="btn btn-ink btn-sm" type="submit">导入并分析</button></div>${resultBox}</form>`;
+  <div class="row"><span class="spacer"></span><button class="btn btn-ghost btn-sm" type="submit">导入并分析</button></div>${resultBox}</form>`;
 
   const decisions = dealerDecisions(ctx, dealer.id, 40);
   const subjectCell = (type: string, id: string) => {
@@ -290,12 +300,12 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
     note: `${source.label} · ${ai.label}`,
     help: [
       `${source.note}。${ai.note}。`,
-      '下面每一行是最近一次检测的记录，超过15分钟标为待复检。某一项不可用时，靠它吃饭的自动动作会停下来等人，不会偷偷跳过。',
+      '每个账号汇总为一行。超过15分钟的记录仅供参考，系统会自动检查；具体功能结果可展开查看。',
       '账号掉登录是最常见的原因，去「账号」页重新扫码就能恢复；如果提示需要技术同事处理，说明是这台机器上的服务没起来。',
     ],
-    right: `<button class="btn btn-ink btn-sm" data-action="call" data-url="/api/accounts/sync" data-body="${dataBody({ dealer_id: dealer.id })}" data-success="已重新检测">重新检测</button>`,
+    right: `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/accounts/sync" data-body="${dataBody({ dealer_id: dealer.id })}" data-success="已重新检测">重新检测</button>`,
   })}
-${table(['账号', '能力', '状态', '说明', '检测时间'], capRows, { compact: true, empty: '还没有检测记录，点右上角「重新检测」。' })}</div>
+${table(['账号', '连接状态', '检测摘要', ''], connectionRows, { compact: true, empty: '连接状态将由系统自动检查。' })}<details><summary>查看各项功能检测记录</summary>${table(['账号', '能力', '状态', '说明', '检测时间'], capRows, { compact: true, empty: '还没有检测记录。' })}</details></div>
 <div class="block" id="tasks">${sectionHead('自动任务', {
     note: env.runtime.config.scheduler?.enabled ? '本机自动调度已开启；实际执行仍需账号连接可用' : '本机自动调度未开启；下方是历史执行记录',
     help: [
@@ -405,7 +415,7 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
   const dealerParam = dealer ? { dealer: dealer.id } : {};
 
   const actions = [
-    workerTask ? `<a class="btn btn-ghost" href="${esc(href(`/workers/${workerTask.worker_id}`, { dealer: run.dealer_id ?? undefined }))}">前往 Worker 管理任务</a>` : '',
+    workerTask ? `<a class="btn btn-ghost" href="${esc(href(`/workers/${workerTask.worker_id}`, { dealer: run.dealer_id ?? undefined }))}">前往分工管理任务</a>` : '',
     resumable ? `<button class="btn btn-primary" data-action="call" data-url="/api/workflow-runs/${esc(run.id)}/resume" data-success="已从中断处继续">从中断处继续</button>` : '',
     run.workflow !== 'worker_manual_task' && view.running ? `<button class="btn btn-danger" data-action="call" data-url="/api/workflow-runs/${esc(run.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-confirm="确认取消这个任务？再点一次" data-success="已请求取消">取消任务</button>` : '',
   ].join('');

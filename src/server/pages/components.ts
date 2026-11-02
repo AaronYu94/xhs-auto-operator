@@ -4,13 +4,12 @@ import { cny, esc, fmtTime, messageStatusPill, roviTag } from '../render.ts';
 import { xhsImageSrc } from '../api/media.ts';
 
 /**
- * A person's or an account's real Xiaohongshu avatar, proxied. Without one it stays the first character of the name:
- * the console never borrows a stock face for someone whose picture it has not seen.
+ * A person's or an account's real Xiaohongshu avatar, proxied. Without one it uses a neutral silhouette; the console never borrows a stock face for an unknown person.
  */
+export const avatarFallbackSvg = '<svg class="avatar-fallback" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/></svg>';
 export function avatarHtml(name: string, url: string | null | undefined, cls = ''): string {
   const src = xhsImageSrc(url);
-  const letter = esc([...name.trim()][0] ?? '·');
-  return `<span class="avatar${cls ? ` ${cls}` : ''}" aria-hidden="true">${letter}${src ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async">` : ''}</span>`;
+  return `<span class="avatar${cls ? ` ${cls}` : ''}" aria-hidden="true">${avatarFallbackSvg}${src ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async">` : ''}</span>`;
 }
 
 export function threadHtml(messages: ConversationMessage[], tz: string): string {

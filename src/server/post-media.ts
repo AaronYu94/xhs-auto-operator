@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises';
 import { ValidationError } from '../core/errors.ts';
 import { setPostImages, MAX_IMAGES } from '../skills/content/publishing/index.ts';
-import type { Router } from './http.ts';
+import type { Router, Reply } from './http.ts';
 import type { ServerRuntime } from './runtime.ts';
 
 export function rasterType(bytes: Buffer): 'png' | 'jpg' | 'webp' | null {
@@ -15,6 +15,20 @@ export function rasterType(bytes: Buffer): 'png' | 'jpg' | 'webp' | null {
 }
 export function registerPostMedia(router: Router, runtime: ServerRuntime): void {
   const root = join(runtime.config.data_dir, 'post-media');
+  router.get('/api/posts/:id/cover', async (rc): Promise<Reply> => {
+    const post = runtime.ctx.db.table('posts').require(rc.params.id);
+    const rawIndex = rc.query?.get('index') ?? '0';
+    if (!/^\d{1,2}$/.test(rawIndex)) return { status: 404, text: '图片不存在' };
+    const path = post.images?.[Number(rawIndex)];
+    if (!path) return { status: 404, text: '还没有封面' };
+    if (/^https:\/\//.test(path)) return { status: 302, headers: { location: '/media/vehicle-image?src=' + encodeURIComponent(path) } };
+    try {
+      const bytes = await readFile(path);
+      const type = rasterType(bytes);
+      if (!type || bytes.length > 20 * 1024 * 1024) return { status: 404, text: '图片暂不可预览' };
+      return { body: bytes, contentType: 'image/' + (type === 'jpg' ? 'jpeg' : type), headers: { 'cache-control': 'private, no-cache' } };
+    } catch { return { status: 404, text: '图片暂不可预览' }; }
+  });
   router.post('/api/posts/:id/upload-image', async (rc) => {
     const post = runtime.ctx.db.table('posts').require(rc.params.id);
     if (['PUBLISHED', 'REJECTED'].includes(post.status)) throw new ValidationError('post', '这篇笔记已结束审核，不能修改素材');

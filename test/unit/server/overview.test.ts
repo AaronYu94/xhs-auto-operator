@@ -25,15 +25,11 @@ describe('今日: dealer / sales accounts found by lead research are not today�
 
     const html = render(ctx, dealerId);
     assert.match(html, /经营目标/);
-    assert.ok(html.indexOf('目标与范围') < html.indexOf('运营统计与历史概览'));
-    assert.doesNotMatch(html, /今天要你处理/);
-    const tile = html.slice(html.indexOf('now-main'), html.indexOf('now-side'));
-    assert.match(tile, /now-n st-num">1</, 'one buyer today, not two');
-    assert.match(tile, /已排除 <span class="st-num">1<\/span> 位/);
-    assert.match(tile, /另有 1 位核实下来不是本地要买车的人/, 'why they were left out is one click away, not in the sentence');
-    assert.ok(tile.includes(`/leads/${buyer.id}`));
-    assert.ok(!tile.includes(`/leads/${seller.id}`), 'the closed seller account is not listed as a buyer');
-    assert.match(html, /<span class="num">1<\/span><span class="tiny muted">购车意向用户/, "today's strip counts buyers only");
+    assert.match(html, /goal-register/);
+    assert.doesNotMatch(html, /运营统计与历史概览|当前待办请以工作台为准|now-main/);
+    assert.ok(ctx.db.table('leads').get(buyer.id));
+    assert.equal(ctx.db.table('leads').require(seller.id).stage, 'LOST');
+
   });
 
   it('without excluded accounts the counts are unchanged and no note is shown', () => {
@@ -45,4 +41,12 @@ describe('今日: dealer / sales accounts found by lead research are not today�
     assert.doesNotMatch(html, /核实下来不是本地要买车的人/);
     assert.doesNotMatch(html, /已排除 <span class="st-num">/);
   });
+});
+
+it('shows a target denominator only when it was actually specified',()=>{
+  const ctx=createTestContext();try{
+    const dealerId=dealerIdByKey(loadDealerFixture(ctx),'hz-bmw');
+    ctx.db.table('operator_goals').insert({id:'goal_target_test',dealer_id:dealerId,text:'找到10位购车客户',spec:{type:'lead_generation',models:[],target_leads:10},status:'active',plan:[],created_at:ctx.clock.iso(),updated_at:ctx.clock.iso()});
+    const html=render(ctx,dealerId);assert.match(html,/0 \/ 10 位合格线索/);assert.match(html,/从目标创建起/);
+  }finally{ctx.db.close();}
 });

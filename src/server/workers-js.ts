@@ -27,11 +27,11 @@ export const WORKERS_JS = String.raw`
     const error=el('p',null,'worker-error');error.setAttribute('role','alert');const footer=el('div',null,'worker-form-footer'),cancel=el('button','取消','btn btn-ghost'),submit=el('button',label,'btn btn-primary');cancel.type='button';cancel.onclick=m.end;submit.type='submit';footer.append(cancel,submit);m.form.append(error,footer);return {error,submit};
   }
   function configure(mode,opener){
-    const source=mode==='create'?null:worker,m=dialog(mode==='create'?'新建 Worker':mode==='fork'?'Fork Worker':'编辑 Worker 与账号授权',opener);
+    const source=mode==='create'?null:worker,m=dialog(mode==='create'?'新建 分工':mode==='fork'?'复制分工':'编辑 分工 与账号授权',opener);
     const name=field(m.form,'名称','input',source?(source.name+(mode==='fork'?' 副本':'')):'');name.required=true;name.maxLength=80;
     let readDuties=()=>source?.duties||[],instructions;
     if(mode!=='fork'){
-      instructions=field(m.form,'工作说明（可选）','textarea',source?.instructions||'');instructions.maxLength=8000;
+      instructions=field(m.form,'工作说明（选填）','textarea',source?.instructions||'');instructions.maxLength=8000;
       m.form.append(el('p','说明供可用的模型参考；任务仍遵循现有技能规则与事实校验。','small muted'));
       readDuties=checks(m.form,'职责',config.duties.map(d=>({id:d.id,name:d.name,description:config.actions.filter(a=>a.duty===d.id).map(a=>a.label).join(' · ')})),source?.duties||[]);
     }else m.form.append(el('p','复制职责与工作说明。副本保持暂停，拥有独立任务与历史记录；账号只是共享授权，不复制登录态。','small muted'));
@@ -39,8 +39,8 @@ export const WORKERS_JS = String.raw`
     for(const id of existing)if(!available.some(a=>a.id===id))available.push({id,name:'已移除的账号',available:false});
     const initial=mode==='edit'?existing:(source?.account_ids||[]).filter(id=>available.some(a=>a.id===id&&a.available));
     const readAccounts=checks(m.form,'授权账号',available.map(a=>({id:a.id,name:a.name,description:a.available?'共享账号资源': '当前不可执行；取消勾选可撤销授权'})),initial);
-    if(!available.some(a=>a.available)){const p=el('p',null,'small muted');p.append(document.createTextNode('暂无可用账号。可先保存 Worker，再'));const link=el('a','连接账号','link');link.href='/accounts?dealer='+encodeURIComponent(config.dealer_id)+'#add-account';p.append(link);m.form.append(p);}
-    if(mode==='create')m.form.append(el('p','新 Worker 保存后处于暂停状态。配置完成后可启用并手动执行任务。','small muted'));
+    if(!available.some(a=>a.available)){const p=el('p',null,'small muted');p.append(document.createTextNode('暂无可用账号。可先保存 分工，再'));const link=el('a','连接账号','link');link.href='/accounts?dealer='+encodeURIComponent(config.dealer_id)+'#add-account';p.append(link);m.form.append(p);}
+    if(mode==='create')m.form.append(el('p','新 分工 保存后处于暂停状态。配置完成后可启用并手动执行任务。','small muted'));
     const {error,submit}=submitControls(m,mode==='fork'?'创建暂停的副本':'保存');
     m.form.onsubmit=async e=>{e.preventDefault();if(!name.value.trim()){name.setCustomValidity('请输入名称');name.reportValidity();name.oninput=()=>name.setCustomValidity('');return;}submit.disabled=true;submit.textContent='保存中…';error.textContent='';try{
       const ids=readAccounts();const body={name:name.value.trim()};
@@ -57,7 +57,7 @@ export const WORKERS_JS = String.raw`
     const account=field(m.form,'使用账号','select');config.accounts.filter(a=>a.available&&worker.account_ids.includes(a.id)).forEach(a=>account.append(new Option(a.name,a.id)));
     const target=field(m.form,'任务目标','select'),targetLabel=target.parentElement;
     const guidance=el('p',null,'small muted');m.form.append(guidance);
-    const instructions=field(m.form,'本次说明（可选）','textarea');instructions.maxLength=8000;
+    const instructions=field(m.form,'本次说明（选填）','textarea');instructions.maxLength=8000;
     m.form.append(el('p','任务仅执行所选技能，不发送消息或发布笔记。说明供可用模型参考。','small muted'));
     const {error,submit}=submitControls(m,'执行任务');let requestKey=null,requestBody=null;
     const sync=()=>{const a=actions.find(a=>a.id===action.value);target.replaceChildren();targetLabel.hidden=!a?.input_label;target.required=Boolean(a?.input_label);

@@ -69,7 +69,7 @@ describe('账号: giving a new account its own instance', () => {
     assert.match(html, /data-action="qr-login"/);
     assert.doesNotMatch(html, /data-url="\/api\/accounts\/[^"]+\/instance"/);
     assert.doesNotMatch(html, /disabled title="请先点/);
-    assert.match(html, /自动检查中/);
+    assert.match(html, /登录待复检|登录未检测/);
 
   });
 
@@ -169,7 +169,7 @@ describe('账号: historical probes are not current readiness', () => {
     const account = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId })[0]!;
     ctx.db.table('xhs_accounts').update(account.id, { auth_state: 'authenticated', auth_checked_at: '2026-08-01T00:00:00.000Z' });
     const html = render(ctx, dealerId);
-    assert.match(html, /自动检查中/);
+    assert.match(html, /登录待复检|登录未检测/);
     const panel = html.slice(html.indexOf(`id="account-${account.id}"`));
     assert.doesNotMatch(panel, />检测登录状态<\/button>/);
     assert.match(panel, /系统自动准备登录环境/);

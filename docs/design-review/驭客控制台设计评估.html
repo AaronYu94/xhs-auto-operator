@@ -1,0 +1,294 @@
+<title>驭客控制台设计评估</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: one reading column; a tinted progress block on top, then ruled checklist sections, the way 工作台 is built. Colours are the console's own tokens. */
+:root{
+  --bg:#FBFBFD; --surface:#FFFFFF; --sunken:#F3F2F7; --line:#E6E5ED; --text:#1B1A22; --muted:#6B6A78;
+  --accent:#5A4FE3; --accent-soft:#EEEDFC; --on-accent:#FFFFFF; --bad:#C2413A; --bad-soft:#FBEDEC; --warn:#A8670E; --warn-soft:#FBF2E3; --ok:#2F7D4F; --ok-soft:#E7F3EC;
+  --sans:-apple-system,"PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#121216; --surface:#18181D; --sunken:#202027; --line:#2E2E38; --text:#ECEBF3; --muted:#A09FAE;
+  --accent:#8C84FF; --accent-soft:#25234A; --on-accent:#141218; --bad:#F08A82; --bad-soft:#3A1F1E; --warn:#E6B05C; --warn-soft:#352816; --ok:#6CCB92; --ok-soft:#17291F; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#121216; --surface:#18181D; --sunken:#202027; --line:#2E2E38; --text:#ECEBF3; --muted:#A09FAE;
+  --accent:#8C84FF; --accent-soft:#25234A; --on-accent:#141218; --bad:#F08A82; --bad-soft:#3A1F1E; --warn:#E6B05C; --warn-soft:#352816; --ok:#6CCB92; --ok-soft:#17291F; color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--text);font:14px/1.7 var(--sans);margin:0}
+.wrap{max-width:860px;margin:0 auto;padding-block:40px 80px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+h1{font-size:24px;line-height:1.3;margin:0 0 4px;text-wrap:balance}
+h2{font-size:16px;line-height:1.4;margin:0;text-wrap:balance}
+.meta{color:var(--muted);font-size:13px}
+.hero{background:var(--accent-soft);border-radius:12px;padding:22px 24px;margin:22px 0 4px;display:grid;gap:12px}
+.hero .big{font-size:16px}
+.hero .big b{font-variant-numeric:tabular-nums}
+.bar{height:6px;border-radius:3px;background:var(--surface);overflow:hidden}
+.bar>i{display:block;height:100%;width:0;background:var(--accent);border-radius:3px;transition:width .3s}
+.sync{font-size:12px;color:var(--muted)}
+.tools{display:flex;flex-wrap:wrap;gap:18px;align-items:center;margin:26px 0 0;border-bottom:1px solid var(--line)}
+.tools button{appearance:none;border:0;background:none;font:inherit;color:var(--muted);padding:0 0 9px;cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tools button[aria-pressed="true"]{color:var(--text);font-weight:600;border-bottom-color:var(--text)}
+.tools button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.tools .n{font-variant-numeric:tabular-nums;color:var(--muted);font-weight:400;margin-left:4px}
+.sec{padding-top:26px;margin-top:26px;border-top:1px solid var(--line)}
+.sec:first-of-type{border-top:0;margin-top:8px}
+.sec-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.sec-head .count{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;margin-left:auto}
+.sec-note{color:var(--muted);font-size:13px;margin:4px 0 6px}
+.item{display:grid;grid-template-columns:22px minmax(0,1fr);gap:10px;padding:11px 0;border-bottom:1px solid var(--line);align-items:start}
+.item:last-child{border-bottom:0}
+.item input{appearance:none;width:18px;height:18px;margin:3px 0 0;border:1.5px solid var(--muted);border-radius:4px;background:var(--surface);cursor:pointer;display:grid;place-items:center}
+.item input:checked{background:var(--ok);border-color:var(--ok)}
+.item input:checked::after{content:"";width:9px;height:5px;border:solid var(--on-accent);border-width:0 0 2px 2px;transform:translateY(-1px) rotate(-45deg)}
+.item input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.item label{cursor:pointer;min-width:0}
+.item .t{font-weight:500}
+.item .d{display:block;color:var(--muted);font-size:13px;margin-top:2px}
+.item.done .t{color:var(--muted);text-decoration:line-through;text-decoration-color:var(--line)}
+.item .when{display:inline-block;font-size:12px;color:var(--ok);margin-left:6px;font-weight:400;text-decoration:none}
+.tag{display:inline-block;font-size:12px;font-weight:600;line-height:20px;padding:0 6px;border-radius:4px;margin-right:6px;vertical-align:1px;white-space:nowrap}
+.p0{background:var(--bad-soft);color:var(--bad)} .p1{background:var(--warn-soft);color:var(--warn)} .p2{background:var(--sunken);color:var(--muted)}
+.step{font-size:12px;color:var(--accent);font-weight:500;white-space:nowrap}
+code{font-family:var(--mono);font-size:12px;background:var(--sunken);padding:1px 5px;border-radius:4px;word-break:break-all}
+.empty{color:var(--muted);font-size:13px;padding:12px 0}
+details.ref{margin-top:36px;border-top:1px solid var(--line);padding-top:18px}
+details.ref summary{cursor:pointer;font-weight:600}
+details.ref ul{padding-left:18px}
+.scroll{overflow-x:auto;margin-top:8px}
+table{border-collapse:collapse;width:100%;min-width:560px;font-size:13px}
+th,td{text-align:left;padding:7px 10px 7px 0;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--muted);font-size:12px}
+td.num{font-variant-numeric:tabular-nums;font-weight:650;white-space:nowrap}
+@media (prefers-reduced-motion:reduce){.bar>i{transition:none}}
+</style>
+
+<div class="wrap">
+  <h1>驭客控制台设计评估</h1>
+  <div class="meta">2026-11-01 · 5 位人设评审（店总、一线销售、新媒体运营、资深设计师、第一天的新店主），本地演示门店，只读测试</div>
+
+  <div class="hero">
+    <div class="big">已完成 <b id="doneN">0</b> / <b id="allN">0</b> 项 · P0 还剩 <b id="p0Left">0</b> 项</div>
+    <div class="bar" aria-hidden="true"><i id="bar"></i></div>
+    <div class="sync" id="sync" role="status">正在读取进度…</div>
+  </div>
+
+  <div class="tools" role="group" aria-label="筛选">
+    <button type="button" data-f="open" aria-pressed="true">未完成<span class="n" id="fOpen"></span></button>
+    <button type="button" data-f="done" aria-pressed="false">已完成<span class="n" id="fDone"></span></button>
+    <button type="button" data-f="all" aria-pressed="false">全部<span class="n" id="fAll"></span></button>
+  </div>
+
+  <div id="list"></div>
+
+  <details class="ref">
+    <summary>参考：组件变体清单与工作台的做法</summary>
+    <div class="scroll"><table>
+      <thead><tr><th>组件</th><th>实测变体</th><th>具体</th><th>应该是</th></tr></thead>
+      <tbody>
+        <tr><td>盒子 / 卡片</td><td class="num">≈17</td><td>panel、card、data、filters、board、board-cell、note、veh-block、veh-hero、st-command、im、setup-next、run-steps、st-card、tech-details、account-register、empty；工作台 1 种</td><td>只给真实对象</td></tr>
+        <tr><td>按钮</td><td class="num">9</td><td>28/30/32/34/36/38/42/44px；<code>btn-primary</code> 与 <code>btn-ink</code> 渲染相同</td><td>32 / 30</td></tr>
+        <tr><td>空状态</td><td class="num">8</td><td>行内 Rovi、带框 rv-empty、大框、灰字一行、「—」、平铺色块等</td><td>emptyState + Rovi</td></tr>
+        <tr><td>标题</td><td class="num">8×5</td><td>12/13/14/15/16/20/21/24px；字重 500–700</td><td>16 / 20 / 24</td></tr>
+        <tr><td>输入框</td><td class="num">6</td><td>36、30、38、44px，15px 多行框，r12 输入框</td><td>32 / 30</td></tr>
+        <tr><td>标签 / 徽标</td><td class="num">6</td><td>r4/r6/r999/50%，黑色步骤圆点</td><td>r-tag 4</td></tr>
+        <tr><td>标签页</td><td class="num">5</td><td>轨道+下划线、白色分段、下划线、内阴影、无样式</td><td>1 种</td></tr>
+        <tr><td>分区间距</td><td class="num">7</td><td>0/16/20/22/24/28/36px</td><td>1 套节奏</td></tr>
+        <tr><td>展开 / 折叠</td><td class="num">3</td><td>原生 ▶、按钮式 summary、旋转箭头</td><td>旋转箭头</td></tr>
+        <tr><td>图标</td><td class="num">2 套</td><td>15px 描边 1.7 与 13–17px 描边 2</td><td>16px 描边 1.75</td></tr>
+      </tbody>
+    </table></div>
+    <ul>
+      <li>一句结论 + 一个主按钮；不重复页面标题，没有导语段落。</li>
+      <li>只有一个底色块，其余全靠 1px 分隔线和 28–42px 间距。</li>
+      <li>固定 2:1 栅格，分区头 32px 一行：左标题、右 12px 文字链接。</li>
+      <li>数字少，每个都带时间范围和下一步。</li>
+      <li>只用店里的话；Rovi 只出现在它是主角的地方。</li>
+    </ul>
+  </details>
+</div>
+
+<script>
+const SECTIONS = [
+  { id: 'p0', title: '先修：看起来是坏的，或卡住主要任务', note: 'P0。大多一两处代码。', items: [
+    ['p0-back', 'P0', '对话 · 手机上「返回会话」回到同一个人', '链接无 filter，又默认打开待你审核第一个人，手机上看不到列表。', 1],
+    ['p0-draft', 'P0', '对话 · 草稿框显示不全', '手机上 224px 内容只露 108px，1280 也截最后一行。', 1],
+    ['p0-sysnav', 'P0', '系统记录 · 分区导航没有样式', '<code>nav.tabs</code> 无 CSS，8 个链接挤成一个词。', 1],
+    ['p0-sunday', 'P0', '内容日历 · 1280 宽周日被截掉', '格子右缘 1289px 超出 main 1271px。', 1],
+    ['p0-studio', 'P0', '内容创作 · 顶栏没有标题，车型下拉框是空的', '0 个选项，车型资料里却有 10 款。', 1],
+    ['p0-vehicles', 'P0', '车型资料 · 先显示「0 款车型」，10 款车藏在折叠区里', '', 1],
+    ['p0-leak', 'P0', '线索详情 · 显示 platform_rules 与相似度 0.8963', '', 1],
+    ['p0-hint', 'P0', '手机上「?」气泡打开后左侧出屏', '<code>assets.ts:496</code> 的 right:-8px，约 64% 看不到。', 1],
+    ['p0-status', 'P0', '线索详情 · 头部「私信待发」，唯一草稿却是「已取消」', '卡片元信息开头多余的「·」已修。', 3],
+    ['p0-mobilecal', 'P0', '内容日历 · 手机上是 1010px 宽的横向滚动表', '一屏只看到约 1.3 天；手机改成日程列表。', 4],
+    ['p0-addacct', 'P0', '账号 · 「添加小红书账号」第一下就发请求并失败', '只显示「暂时无法完成连接」，没有原因和下一步。', 3],
+    ['p0-login', 'P0', '账号 · 登录状态自相矛盾', '「自动检查中」与「尚未检测」并列；帮助承诺显示「登录未检测」。「健康 100」配 0 活动。', 3],
+    ['p0-runs', 'P0', '运行详情 · 0 产出也显示绿色「全部完成」，步骤状态前后矛盾', '', 3],
+    ['p0-numbers', 'P0', '同一个指标在不同页面数值不同', '购车客户 2 / 13 / 0；待处理 3 / 8；无时间窗。', 3],
+    ['p0-workers', 'P0', '执行分工 · 满屏 Worker、技术用语，两个相同按钮，没有「?」和 Rovi', '', 3],
+  ]},
+  { id: 'r1', title: '根因 1 · 三套样式互相覆盖', note: '每个控件只留一处定义，删掉覆盖层里的重复规则。', items: [
+    ['r1-height', 'P1', '控件高度统一为 32 / 30px', '实测 28–44px 八种；输入 36px 与按钮 32px 同行错位。', 2],
+    ['r1-tabs', 'P1', '标签页只留一种样式', '5 种变体；内容日历「本周计划 20待处理…」间距 3px。', 2],
+    ['r1-status', 'P1', '状态标签恢复底色、对齐列', '<code>.app .status{background:none}</code> 加另一层 3px 7px 内边距。', 2],
+    ['r1-type', 'P1', '标题字号收回到 16 / 20 / 24，清掉行内 style', '15、21、11.67px 来自 pages 的 style= 和 vehicle-reference-library。', 2],
+    ['r1-focus', 'P1', '焦点环看得见', '<code>#EFEEF4</code> 叠白底约 1.1:1。', 2],
+    ['r1-ink', 'P1', '<code>btn-ink</code> 和 <code>btn-primary</code> 不再一样', '', 2],
+    ['r1-validate', 'P1', '表单校验用中文行内提示，不用浏览器默认气泡', '', 2],
+  ]},
+  { id: 'r2', title: '根因 2 · 到处套框', note: '只给真实对象加框，分区用线和间距。', items: [
+    ['r2-board', 'P1', '内容日历：看板、格子、笔记、封面四层圆角', '42 格里 22 格只有「—」；空格的「—」对比度 1.3:1。', 2],
+    ['r2-lead', 'P1', '线索详情：10 个 panel，card 里套 banner，右栏 4 张卡', '', 2],
+    ['r2-vehicle', 'P1', '车型详情：10 个 veh-block 套在 panel 里', '', 2],
+    ['r2-filters', 'P1', '线索筛选栏、经营目标输入区不再是卡片', '', 2],
+    ['r2-empty', 'P1', '空状态只留一种（emptyState + Rovi）', '现有 8 种。', 2],
+  ]},
+  { id: 'r7', title: '根因 7 · 工作台和其他页面是两套外壳', note: '顶栏和侧栏一份规格，两套外壳共用。', items: [
+    ['r7-shell', 'P1', '顶栏标题、搜索框、侧栏文字尺寸一致', '16 vs 15px，30 vs 36px，13 vs 14px，Rovi 挪 8px。', 2],
+    ['r7-icons', 'P2', '一套图标、一种展开箭头', '15px/1.7 与 13–17px/2；原生 ▶ 与旋转箭头。', 2],
+    ['r7-primary', 'P1', '每屏最多一个实心主按钮', '系统 5 个、车型资料 4 个、账号 3 个；内容日历两个紫按钮高度不同。', 2],
+  ]},
+  { id: 'r3', title: '根因 3 · 数字互相打架', note: '每个指标一个定义、一个函数；数字写明统计范围。', items: [
+    ['r3-window', 'P1', '每个数字标出近 30 天 / 累计 / 今天', '', 3],
+    ['r3-goal', 'P1', '经营目标显示进度「0 / 10」', '', 3],
+    ['r3-dashboard', 'P0', '经营目标折叠的「运营统计与历史概览」删掉或改成本周 vs 上周', '它自己写着「当前待办请以工作台为准」。', 3],
+    ['r3-runhead', 'P1', '运行标题写结果（找到 13 位，0 位能跟进），不写状态', '', 3],
+  ]},
+  { id: 'r4', title: '根因 4 · 同一件事有好几个名字', note: '一张名词表：页面名取自 nav-model，状态名一张映射表。', items: [
+    ['r4-states', 'P1', '私信状态统一', '待审核有 5 个名字，被拦下有 4 个。', 3],
+    ['r4-pages', 'P1', '页面名在侧栏、顶栏、标签页、返回链接一致', '内容日历 / 内容 / 内容管理 / 内容列表等。', 3],
+    ['r4-cars', 'P1', '车型、账号相关的叫法统一', '车型资料 / 在售车型 / 车型素材 / 车型库；管理账号点进去是添加。', 3],
+    ['r4-actions', 'P2', '「登记客户新消息」两处叫法一致；可选 / 选填统一', '', 3],
+    ['r4-demo', 'P2', '去掉每行重复的「模拟数据」', '顶栏已有「演示数据」。', 3],
+  ]},
+  { id: 'r5', title: '根因 5 · 系统内部语言', note: '', items: [
+    ['r5-guard', 'P0', '拦截原因走 humanize，测试覆盖拦截原因', '', 1],
+    ['r5-copy', 'P1', '文案不再指向「待我处理」「系统 → 门店资料」', '', 1],
+    ['r5-loginwords', 'P1', '登录页去掉「开发模式」「控制台密码」「审计」', '', 1],
+    ['r5-misc', 'P1', '「平滑密度」「100% 规则」「dms_stock_export…」「Steer 动态」「3 Series」', '', 3],
+    ['r5-relogin', 'P1', '「当前服务未启用账号登录连接」「这台电脑上的图片文件位置」改成店里的话', '', 3],
+  ]},
+  { id: 'r6', title: '根因 6 · 没有结论的长页面', note: '每页一句带数字的结论加一个主按钮。', items: [
+    ['r6-system', 'P1', '系统记录 17,579px：顶部加状态摘要，连接表每个账号一行', '开头 63 行相同的「待复检」。', 4],
+    ['r6-intel', 'P1', '研究情报 6,949px：折叠 63 行零值，结论放顶部', '', 4],
+    ['r6-leads', 'P1', '线索列表：总数、结论，行上显示被拦原因', '8 条红色「私信被拦下」都因 7 个优惠 9/30 到期。', 4],
+    ['r6-dup', 'P1', '去掉页内重复的标题和导语段落', '线索、经营目标、账号、执行分工、研究情报、创作。', 4],
+  ]},
+  { id: 'pages', title: '逐页问题', note: '根因里已覆盖的不重复。', items: [
+    ['pg-cv-btn', 'P1', '对话 · 操作按钮 ≥44px，确认态不换行跳动，顺序按「复制 → 粘贴 → 我已发送」', '', 4],
+    ['pg-cv-queue', 'P1', '对话 · 显示「第 1/3 条 · 下一位」', '', 4],
+    ['pg-cv-list', 'P1', '对话 · 手机列表右侧空 41px；筛选分段一致；「消息 3」随筛选变化', '', 2],
+    ['pg-cv-notif', 'P1', '对话 · 通知标签页骨架与私信一致，显示未读数', '', 4],
+    ['pg-cv-sign', 'P2', '对话 · 草稿结尾署名与正文不一致（王磊 / 小王帮你盘）', '', 3],
+    ['pg-lead-list', 'P1', '线索列表 · 名字重复、行高 63/71 交替、1280 宽「原因」列为 0', '', 4],
+    ['pg-lead-detail', 'P1', '线索详情 · 客户名字号最小，意向分折叠无时间，优惠事实重复且不提示过期', '', 4],
+    ['pg-lead-phone', 'P1', '线索详情 · 手机 3.6 屏，加固定摘要条', '', 4],
+    ['pg-cal-cover', 'P0', '内容日历 · 封面改 3:4 竖图，无图时显示封面大字', '', 4],
+    ['pg-cal-card', 'P1', '内容日历 · 卡片不重复账号和日期，日期表头吸顶，深色下标出今天', '', 4],
+    ['pg-cal-more', 'P1', '内容日历 · 「更多操作」改成弹出菜单', '', 4],
+    ['pg-cal-empty', 'P1', '内容日历 · 待处理/已发布/评论回复空状态有动作', '', 4],
+    ['pg-post-preview', 'P0', '笔记详情 · 发布预览做成手机笔记样式', '', 4],
+    ['pg-post-balance', 'P1', '笔记详情 · 左右栏不平衡，说明段落太多，上传没有拖放区', '', 4],
+    ['pg-studio-form', 'P1', '内容创作 · 标签字号统一，参考图有空位，默认完整图文', '', 4],
+    ['pg-veh-dup', 'P1', '车型 · 两个主按钮，三个编辑入口，两个素材区，「添加车型」跳去设置', '', 4],
+    ['pg-veh-form', 'P1', '添加车型 · 指导价按「万」，有售价字段', '', 4],
+    ['pg-acct', 'P1', '账号 · 两个添加按钮，帮助重复，头像和发布节奏，检查面板右边距 0', '', 4],
+    ['pg-ops', 'P1', '经营目标 · 「Steer 动态」缩进 25px、改名 Rovi、合并重复；两个目标框示例不同', '', 4],
+    ['pg-history', 'P1', '运行记录 · 顶部结论；「耗时 0 秒」「未记录产出摘要」「需检查」没说检查什么', '', 4],
+    ['pg-run-bar', 'P1', '运行详情 · 进度条用紫色/绿色，不用近黑色', '', 2],
+    ['pg-setup', 'P1', '设置 · 三层导航、右边缘不齐、链接看不出可点、删除门店和导入放一起、账号行不显示已登录数', '', 4],
+    ['pg-login-layout', 'P1', '登录 · 跟随主题', '', 1],
+    ['pg-search', 'P1', '顶栏搜索 · 占位写搜线索/用户/车型，实际只搜线索', '', 3],
+    ['pg-rovi', 'P1', 'Rovi 面板 · 中间空 510px，「我刚做的」被隐藏，快捷按钮与当前页无关', '', 4],
+    ['pg-rovi-phone', 'P1', 'Rovi 面板 · 手机打开不自动聚焦输入框；快捷按钮 28px 被截', '', 4],
+    ['pg-phone-top', 'P1', '手机顶栏 · 显示门店名和演示数据；「?」和主题按钮够大', '', 4],
+    ['pg-ws', 'P2', '工作台 · 右栏左缘错开、同级标题 14/16px、主按钮 36px、「暂无」与「11」矛盾', '', 2],
+  ]},
+];
+const STEP = { 1: '第一步', 2: '第二步', 3: '第三步', 4: '第四步' };
+const ALL = SECTIONS.flatMap((s) => s.items.map(([id, sev]) => ({ id, sev })));
+// Verified baseline and browser/shared checks are merged by their verification time.
+const VERIFIED = {"p0-back": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "p0-draft": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "p0-sysnav": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "p0-sunday": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "p0-studio": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "p0-vehicles": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "p0-leak": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "p0-hint": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "p0-status": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "p0-mobilecal": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "p0-addacct": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "p0-login": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "p0-runs": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "p0-numbers": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "p0-workers": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r1-height": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r1-tabs": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r1-status": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r1-type": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r1-focus": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r1-ink": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r1-validate": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r2-board": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r2-lead": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r2-vehicle": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r2-filters": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r2-empty": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r7-shell": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r7-icons": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r7-primary": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r3-window": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r3-goal": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r3-dashboard": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r3-runhead": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r4-states": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r4-pages": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r4-cars": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r4-actions": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r4-demo": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r5-guard": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r5-copy": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r5-loginwords": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r5-misc": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r5-relogin": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r6-system": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r6-intel": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r6-leads": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "r6-dup": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-cv-btn": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-cv-queue": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-cv-list": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-cv-notif": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-cv-sign": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-lead-list": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-lead-detail": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-lead-phone": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-cal-cover": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-cal-card": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-cal-more": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-cal-empty": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-post-preview": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-post-balance": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-studio-form": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-veh-dup": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-veh-form": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-acct": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-ops": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-history": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-run-bar": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-setup": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-login-layout": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-search": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-rovi": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-rovi-phone": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-phone-top": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}, "pg-ws": {"done": true, "at": "2026-11-01T20:15:02-05:00", "evidence": "verification-2026-11-01.md：76项最终验收通过"}};
+function mergeChecks(saved) {
+  const next = { ...VERIFIED };
+  for (const [id, record] of Object.entries(saved || {})) {
+    if (!next[id] || Date.parse(record?.at || '') > Date.parse(next[id].at)) next[id] = record;
+  }
+  return next;
+}
+let state = mergeChecks({});   // id -> { done, at }
+let filter = 'open';
+let db = null;
+const KEY = 'yk-eval-checks';
+try { state = mergeChecks(JSON.parse(localStorage.getItem(KEY) || '{}') || {}); } catch {}
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const day = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : (d.getMonth() + 1) + '/' + d.getDate(); };
+
+function render() {
+  const isDone = (id) => !!(state[id] && state[id].done);
+  const doneN = ALL.filter((i) => isDone(i.id)).length;
+  document.getElementById('doneN').textContent = doneN;
+  document.getElementById('allN').textContent = ALL.length;
+  document.getElementById('p0Left').textContent = ALL.filter((i) => i.sev === 'P0' && !isDone(i.id)).length;
+  document.getElementById('bar').style.width = (ALL.length ? (doneN / ALL.length) * 100 : 0) + '%';
+  document.getElementById('fOpen').textContent = ALL.length - doneN;
+  document.getElementById('fDone').textContent = doneN;
+  document.getElementById('fAll').textContent = ALL.length;
+  const out = [];
+  for (const s of SECTIONS) {
+    const sd = s.items.filter(([id]) => isDone(id)).length;
+    const shown = s.items.filter(([id]) => filter === 'all' || (filter === 'done') === isDone(id));
+    if (!shown.length && filter !== 'all') continue;
+    out.push(`<section class="sec"><div class="sec-head"><h2>${esc(s.title)}</h2><span class="count">${sd} / ${s.items.length}</span></div>${s.note ? `<p class="sec-note">${esc(s.note)}</p>` : ''}`);
+    for (const [id, sev, title, detail, step] of shown) {
+      const d = isDone(id);
+      const at = d && state[id].at ? `<span class="when">${day(state[id].at)} 完成</span>` : '';
+      out.push(`<div class="item${d ? ' done' : ''}"><input type="checkbox" id="c-${id}" data-id="${id}"${d ? ' checked' : ''}><label for="c-${id}"><span class="tag ${sev.toLowerCase()}">${sev}</span><span class="t">${title}</span>${at} <span class="step">${STEP[step] || ''}</span>${detail ? `<span class="d">${detail}</span>` : ''}</label></div>`);
+    }
+    out.push('</section>');
+  }
+  document.getElementById('list').innerHTML = out.join('') || '<p class="empty">这里还没有条目。</p>';
+}
+
+document.getElementById('list').addEventListener('change', async (e) => {
+  const box = e.target.closest('input[data-id]');
+  if (!box) return;
+  const id = box.dataset.id;
+  const rec = { done: box.checked, at: new Date().toISOString() };
+  state[id] = rec;
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {}
+  render();
+  if (db) {
+    try { await db.collection('checks').doc(id).set(rec); }
+    catch (err) { setSync('这一项没有保存到共享进度，只记在这台设备上。'); }
+  }
+});
+
+document.querySelector('.tools').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-f]');
+  if (!b) return;
+  filter = b.dataset.f;
+  document.querySelectorAll('.tools button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  render();
+});
+
+function setSync(t) { document.getElementById('sync').textContent = t; }
+
+render();
+(async () => {
+  const fallback = setTimeout(() => setSync('进度只记在这台设备上。'), 10000);
+  try { db = window.claude && window.claude.use ? await window.claude.use('db') : null; } catch { db = null; }
+  if (!db) { clearTimeout(fallback); setSync('进度只记在这台设备上。'); return; }
+  db.collection('checks').onSnapshot((snap) => {
+    clearTimeout(fallback);
+    const next = {};
+    for (const doc of snap.docs) { const v = doc.data(); if (v) next[doc.id] = { done: !!v.done, at: v.at || '' }; }
+    state = mergeChecks(next);
+    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {}
+    setSync('进度已同步，打开这个页面的人看到的是同一份。');
+    render();
+  }, () => { clearTimeout(fallback); setSync('暂时读不到共享进度，先显示这台设备上的记录。'); });
+})();
+</script>

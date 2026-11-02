@@ -18,8 +18,12 @@ export const WORKSPACE_JS = String.raw`
   const connectionIndicator = document.querySelector('.connection-indicator');
   document.addEventListener('click', event => { if (connectionIndicator && !connectionIndicator.contains(event.target)) connectionIndicator.open = false; });
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && connectionIndicator?.open) { connectionIndicator.open = false; connectionIndicator.querySelector('summary').focus(); } });
+  // Broken remote avatars must reveal their existing neutral fallback, never a broken-image glyph.
+  const failedAvatar = img => { if(img.matches('.avatar img,.acct-avatar img')) { img.hidden=true; img.removeAttribute('src'); } };
+  document.addEventListener('error', event => { if(event.target instanceof HTMLImageElement)failedAvatar(event.target); }, true);
+  document.querySelectorAll('.avatar img,.acct-avatar img').forEach(img=>{if(img.complete&&!img.naturalWidth)failedAvatar(img);});
   document.querySelectorAll('[data-image-preview] img').forEach(img => {
-    const failed = () => { const wrap = img.closest('[data-image-preview]'); if (!wrap) return; img.remove(); wrap.classList.add('is-empty'); wrap.querySelector('[data-image-fallback]').hidden = false; };
+    const failed = () => { const wrap = img.closest('[data-image-preview]'); if (!wrap) return; img.remove(); wrap.classList.add('is-empty'); const fallback=wrap.querySelector('[data-image-fallback]');if(fallback)fallback.hidden = false; };
     img.addEventListener('error', failed);
     if (img.complete && !img.naturalWidth) failed();
   });

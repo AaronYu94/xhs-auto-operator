@@ -1,12 +1,12 @@
 /**
- * Images on the public site: real console screenshots from a customer store that agreed to be shown, with every
- * Xiaohongshu user's name, avatar and words blurred before the capture. Only the files listed here are served, read
- * once at start-up; the URL carries a content hash, so a new capture is never served stale.
+ * Public-site screenshots captured from an offline, anonymized production snapshot.
+ * Customer names, avatars, messages and account identity are removed before rendering.
+ * Only these files are served; content hashes invalidate old captures after replacement.
  */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
-const NAMES = ['workspace-current.webp', 'leads-current.webp', 'lead-detail-current.webp'] as const;
+const NAMES = ['workspace-current.webp', 'leads-current.webp', 'lead-detail-current.webp', 'content-current.webp', 'workspace-current-2x.webp', 'leads-current-2x.webp', 'content-current-2x.webp', 'g6-draft-scene.webp', 'g6-reference.webp', 'steer-display.woff2', 'hero-showcase.mp4', 'hero-video-poster.webp'] as const;
 export type SiteImage = (typeof NAMES)[number];
 
 const FILES = new Map<string, Buffer>(NAMES.map((n) => [n, readFileSync(new URL(`./site-images/${n}`, import.meta.url))]));

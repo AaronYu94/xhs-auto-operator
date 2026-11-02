@@ -138,3 +138,83 @@ describe('内容 page', () => {
     assert.match(render(ctx, dealerId, { view: 'replies' }), /没有待回复的评论/);
   });
 });
+
+it('renders a bounded desktop week and a mobile agenda with private photo covers and topic fallbacks', () => {
+  const ctx = createTestContext();
+  try {
+    const fixture = loadDealerFixture(ctx);
+    const dealer = dealerIdByKey(fixture, 'hz-bmw');
+    const account = accountIdByPlatformId(fixture, 'xhs-hz-official');
+    const photo = seedPost(ctx, dealer, account, 'IN_REVIEW', '真实封面');
+    ctx.db.table('posts').update(photo, {images: ['/private/store/car.jpg']});
+    seedPost(ctx, dealer, account, 'PLANNED', '周末出游');
+    const html = render(ctx, dealer, {view:'week'});
+    assert.match(html, /content-week-grid/);
+    assert.match(html, /content-agenda/);
+    assert.match(html, new RegExp('/api/posts/' + photo + '/cover'));
+    assert.doesNotMatch(html, /private\/store/);
+    assert.match(html, /note-cover-text[^>]*>周末出游/);
+  } finally { ctx.db.close(); }
+});
+
+it('gives empty review, publication and reply views a relevant next destination', () => {
+  const ctx=createTestContext();
+  try {
+    const fixture=loadDealerFixture(ctx),dealer=dealerIdByKey(fixture,'hz-bmw');
+    assert.match(render(ctx,dealer,{view:'todo'}),/创作一篇图文/);
+    assert.match(render(ctx,dealer,{view:'published'}),/查看待处理笔记/);
+    assert.match(render(ctx,dealer,{view:'replies'}),/查看已发布笔记/);
+  } finally {ctx.db.close();}
+});
+
+it('keeps archived-account posts visible in the counted weekly calendar', () => {
+  const ctx=createTestContext();
+  try {
+    const fixture=loadDealerFixture(ctx),dealer=dealerIdByKey(fixture,'hz-bmw');
+    const account=accountIdByPlatformId(fixture,'xhs-hz-official');
+    seedPost(ctx,dealer,account,'IN_REVIEW','归档前的真实内容');
+    ctx.db.table('xhs_accounts').update(account,{removed_at:ctx.clock.iso()});
+    const html=render(ctx,dealer,{view:'week'});
+    assert.match(html,/历史账号/);
+    assert.match(html,/归档前的真实内容/);
+    assert.match(html,/本周 1 篇/);
+  } finally {ctx.db.close();}
+});
+
+it('counts the whole review queue and paginates beyond sixty posts', () => {
+  const ctx=createTestContext();
+  try {
+    const fixture=loadDealerFixture(ctx),dealer=dealerIdByKey(fixture,'hz-bmw'),account=accountIdByPlatformId(fixture,'xhs-hz-official');
+    for(let i=0;i<65;i++)seedPost(ctx,dealer,account,'IN_REVIEW','待审'+String(i).padStart(3,'0'));
+    const first=render(ctx,dealer,{view:'todo'}),second=render(ctx,dealer,{view:'todo',todo_page:'2'});
+    assert.match(first,/待处理<span class="tab-n">65<\/span>/);
+    assert.match(first,/共 65 条，当前显示第 1–60 条/);
+    assert.match(first,/todo_page=2/);
+    assert.match(second,/共 65 条，当前显示第 61–65 条/);
+    assert.equal((first.match(/class="note"/g)||[]).length,60);
+    assert.equal((second.match(/class="note"/g)||[]).length,5);
+    assert.match(first,/已发布 · 近90天/);
+  } finally {ctx.db.close();}
+});
+
+it('counts and paginates all pending public replies beyond the fifty-row presentation limit', () => {
+  const ctx=createTestContext();
+  try {
+    const fixture=loadDealerFixture(ctx),dealer=dealerIdByKey(fixture,'hz-bmw'),account=accountIdByPlatformId(fixture,'xhs-hz-official');
+    const post=seedPost(ctx,dealer,account,'PUBLISHED','自家笔记');
+    const at=ctx.clock.iso();
+    ctx.db.run(`INSERT INTO public_posts(id,platform,platform_post_id,title,content,author_platform_user_id,author_nickname,own_post_id,fetched_at) VALUES(?,?,?,?,?,?,?,?,?)`,'ppost_reply_count','xiaohongshu','count-note','自家笔记','','own','本店',post,at);
+    for(let i=0;i<53;i++) {
+      const id='reply-count-'+i;
+      ctx.db.run(`INSERT INTO public_comments(id,platform,platform_comment_id,public_post_id,author_platform_user_id,author_nickname,content,prefilter_passed,fetched_at) VALUES(?,?,?,?,?,?,?,?,?)`,'pcmt_'+id,'xiaohongshu',id,'ppost_reply_count','customer-'+i,'客户','请问续航',1,at);
+      ctx.db.run(`INSERT INTO engagement_replies(id,dealer_id,account_id,post_id,public_comment_id,message,status,capability_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,'eng_'+id,dealer,account,post,'pcmt_'+id,'回复内容',i===52?'SENT':'READY_FOR_REVIEW','UNAVAILABLE',at,at);
+    }
+    const first=render(ctx,dealer,{view:'replies'}),second=render(ctx,dealer,{view:'replies',reply_page:'2'});
+    assert.match(first,/评论回复<span class="tab-n">52<\/span>/);
+    assert.match(first,/共 52 条，当前显示第 1–50 条/);
+    assert.match(first,/reply_page=2/);
+    assert.match(second,/共 52 条，当前显示第 51–52 条/);
+    assert.equal((first.match(/class="reply-card"/g)||[]).length,50);
+    assert.equal((second.match(/class="reply-card"/g)||[]).length,2);
+  } finally {ctx.db.close();}
+});

@@ -16,27 +16,34 @@ const NUL = String.fromCharCode(0);
 describe('public site', () => {
   it('explains every part of the product and has one way in for customers', () => {
     const html = landingPage();
-    for (const part of ['私信跟进', '内容运营', '车型库', '多账号管理', '客户案例', '安全可靠', '私有化部署', '常见问题', '预约演示']) {
+    for (const part of ['私信', '车型内容', '门店资料', '多个账号', '产品实拍', '操作有记录', '私有化部署', '常见问题', '预约演示']) {
       assert.ok(html.includes(part), `missing ${part}`);
     }
     assert.ok((html.match(/href="\/login"/g) ?? []).length >= 2, '客户登录 in the nav and next to the form');
     assert.ok(!/客户入口|已购用户|用户登录/.test(html), 'one label for the customer entrance: 客户登录');
   });
 
-  it('keeps its promises honest: real screens, a dated case, nothing claims what the product cannot do', () => {
+  it('keeps its promises honest: real screens, approved artwork, nothing claims what the product cannot do', () => {
     const html = landingPage();
     assert.ok(!/示例|sample/i.test(html), 'no drawn mock-ups standing in for the product');
-    assert.match(html, /统计时间 2026 年 9 月 19 日至 21 日/, 'the case figures say when they were read');
-    assert.match(html, /已打码/, 'the screenshots say that customers are masked');
+    assert.ok(!/统计时间|DAY 0|DAY 1/.test(html), 'no stale performance figures or fixed daily promises');
+    assert.match(html, /产品界面 · 客户信息已脱敏/, 'the source and privacy treatment are stated');
+    assert.match(html, /class="rv-mascot/, 'the approved native Rovi artwork is present');
+    assert.doesNotMatch(html, /rovi-states|data-rovi-state|形象状态展示/, 'public landing must not expose mascot demo controls');
+    assert.doesNotMatch(html, /hero-pet|rovi-intro|你好，我是 Rovi/, 'the public page leads with business outcomes, not a mascot introduction');
+    assert.match(html, /content-current\.webp/, 'show the actual illustrated content draft alongside customer leads');
+    assert.equal((html.match(/aria-label="查看大图：/g) ?? []).length, 6, 'every screenshot opens at its original size');
     const images = [...html.matchAll(/<img src="([^"]+)"/g)].map((m) => m[1]!);
-    assert.equal(images.length, 3);
+    assert.equal(images.length, 7);
     for (const src of images) {
       const name = src.replace(/^\/assets\/site\//, '').replace(/\?v=.*$/, '');
       assert.ok(siteImage(name)?.length, `${name} is served`);
     }
+    assert.equal((html.match(/3200w/g) ?? []).length, 5, 'every console capture has a high-density source');
     assert.equal(siteImage('../site-css.ts'), null, 'only listed images are served');
-    assert.match(html, /没有向门店开放读取私信的官方接口/, 'the DM-inbox limit is stated, not hidden');
-    assert.match(html, /无法保证一定不被限流/);
+    assert.match(html, /目前不能自动收取小红书私信/, 'the DM-inbox limit is stated, not hidden');
+    assert.match(html, /能保证账号不被限流吗？/);
+    assert.match(html, /不能保证。/);
     assert.ok(!DASHES.test(visible(html)), 'no em or en dashes');
     assert.ok(!/xiaohongshu-mcp|XHS_|REQUIRES_AUTH|UNAVAILABLE/i.test(html), 'no internals');
     const scripts = [...html.matchAll(/<script\b[^>]*>/g)].map((m) => m[0]);

@@ -34,6 +34,7 @@ export const CONTENT_MEDIA_JS = String.raw`
     const poll = setInterval(visualStatus, 2500);
     window.addEventListener('pagehide', () => clearInterval(poll), {once:true});
     const paths = () => values.value.split('\n').map(x => x.trim()).filter(Boolean);
+    const persistedPaths = paths();
     const preview = (path) => {
       const name = path.split('/').pop();
       if (path.includes('/post-media/') && /^[a-f0-9-]{36}\.(png|jpg|webp)$/.test(name)) {
@@ -41,6 +42,8 @@ export const CONTENT_MEDIA_JS = String.raw`
         img.addEventListener('error', () => { const p = document.createElement('p'); p.textContent = '图片暂时无法预览'; img.replaceWith(p); }); return img;
       }
       if (/^https:\/\//.test(path)) { const img=document.createElement('img'); img.src='/media/vehicle-image?src='+encodeURIComponent(path); img.alt='车型素材'; img.addEventListener('error',()=>{const p=document.createElement('p');p.textContent='素材链接暂时不可读';img.replaceWith(p);}); return img; }
+      const attachedIndex = persistedPaths.indexOf(path);
+      if (attachedIndex >= 0) { const img=document.createElement('img');img.src='/api/posts/'+encodeURIComponent(id)+'/cover?index='+attachedIndex;img.alt='笔记图片';img.addEventListener('error',()=>{const note=document.createElement('p');note.textContent='图片暂时无法预览';img.replaceWith(note);});return img; }
       const p = document.createElement('div'); p.className = 'post-media-placeholder'; p.textContent = path ? '已保存素材 · 当前无法预览' : '添加图片后预览封面'; return p;
     };
     function render() {
@@ -57,10 +60,11 @@ export const CONTENT_MEDIA_JS = String.raw`
       });
     }
     values.addEventListener('input', render); render();
-    upload?.addEventListener('change', async () => {
-      const files = Array.from(upload.files || []);
+    async function uploadFiles(files) {
+      if(busy)return;
+      files=Array.from(files || []);
       if (!files.length) return;
-      if (files.length + paths().length > 18 || files.some(f => f.size > 2*1024*1024)) { feedback.textContent='最多18张，每张不超过2 MB。请重新选择。'; upload.value=''; return; }
+      if (files.length + paths().length > 18 || files.some(f => f.size > 2*1024*1024 || !['image/png','image/jpeg','image/webp'].includes(f.type))) { feedback.textContent='请选择 PNG、JPEG 或 WebP；最多18张，每张不超过2 MB。'; upload.value=''; return; }
       busy=true;
       const controls = Array.from(root.querySelectorAll('input,textarea,button'));
       const prior = controls.map(el => el.disabled);
@@ -78,7 +82,12 @@ export const CONTENT_MEDIA_JS = String.raw`
         feedback.textContent='图片已上传并保存。';
       } catch { feedback.textContent='未能完成上传。已保存的图片保留，请检查登录和网络后重试。'; }
       finally { busy=false; controls.forEach((el,i) => el.disabled=prior[i]); upload.value=''; render(); }
-    });
+    }
+    upload?.addEventListener('change',()=>uploadFiles(upload.files));
+    const drop=root.querySelector('[data-image-drop]');
+    drop?.addEventListener('dragover',e=>{e.preventDefault();if(!busy)drop.classList.add('is-dragging');});
+    drop?.addEventListener('dragleave',()=>drop.classList.remove('is-dragging'));
+    drop?.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('is-dragging');uploadFiles(e.dataTransfer?.files);});
   });
 })();
 `;

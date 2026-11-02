@@ -106,7 +106,26 @@ export function buildRouter(runtime: ServerRuntime, options: ServerOptions): Rou
     (rc) => {
       const body = siteImage(rc.params.name!);
       if (!body) throw new NotFoundError('image', rc.params.name!);
-      return { body, contentType: 'image/webp', cacheSeconds: 86400 };
+      if (rc.params.name === 'hero-showcase.mp4') {
+        const headers: Record<string, string> = { 'accept-ranges': 'bytes' };
+        const range = rc.req.headers.range;
+        if (range) {
+          const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+          let start = 0;
+          let end = body.length - 1;
+          if (!match || (!match[1] && !match[2])) {
+            return { status: 416, headers: { ...headers, 'content-range': `bytes */${body.length}` }, body: Buffer.alloc(0) };
+          }
+          if (!match[1]) start = Math.max(0, body.length - Number(match[2]));
+          else { start = Number(match[1]); if (match[2]) end = Math.min(end, Number(match[2])); }
+          if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start > end || start >= body.length || (!match[1] && Number(match[2]) === 0)) {
+            return { status: 416, headers: { ...headers, 'content-range': `bytes */${body.length}` }, body: Buffer.alloc(0) };
+          }
+          return { status: 206, body: body.subarray(start, end + 1), contentType: 'video/mp4', headers: { ...headers, 'content-range': `bytes ${start}-${end}/${body.length}` }, cacheSeconds: 86400 };
+        }
+        return { body, contentType: 'video/mp4', headers, cacheSeconds: 86400 };
+      }
+      return { body, contentType: rc.params.name === 'steer-display.woff2' ? 'font/woff2' : 'image/webp', cacheSeconds: 86400 };
     },
     { public: true },
   );

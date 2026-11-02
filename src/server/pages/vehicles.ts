@@ -130,6 +130,10 @@ function importForm(dealer: Dealer): string {
 </details>`;
 }
 
+function addVehicleForm(dealer: Dealer): string {
+  return `<details class="vehicle-adder" id="vehicle-add"><summary class="btn btn-ghost btn-sm">添加车型</summary><form class="stack" data-api="/api/dealers/${esc(dealer.id)}/vehicles" data-success="车型已添加"><div class="fields"><label>品牌<select name="brand">${dealer.brands.map(b=>`<option>${esc(b)}</option>`).join('')}</select></label><label>车型<input name="model" required maxlength="40"></label><label>配置 / 版本<input name="trim" required maxlength="60"></label><label>年款<input name="model_year" type="number" required min="1990" max="2100"></label><label>指导价（万元）<input name="msrp" type="number" data-type="wan" required min="0.0001" step="0.0001"></label><label>当前售价（万元）<input name="current_price" type="number" data-type="wan" data-optional min="0.0001" step="0.0001" placeholder="选填"></label></div><button class="btn btn-primary" type="submit">保存车型</button></form></details>`;
+}
+
 export function vehiclesPage(env: PageEnv, rc: RequestContext): Reply {
   const { ctx } = env.runtime;
   const { dealer, dealers } = resolveDealer(ctx, rc);
@@ -156,16 +160,16 @@ export function vehiclesPage(env: PageEnv, rc: RequestContext): Reply {
   // The line-up is what this page is for, so it comes first; pictures for content generation follow it.
   const body = `<div class="toolbar">
   <div class="view-tabs">${tab('在售', !showArchived, {})}${tab(`已归档${archivedCount > 0 ? ` ${archivedCount}` : ''}`, showArchived, { archived: '1' })}</div>
-  <form class="row" method="get" action="/vehicles" style="gap:6px">
+  <form class="row vehicle-search" method="get" action="/vehicles">
     <input type="hidden" name="dealer" value="${esc(dealer.id)}">
     ${showArchived ? '<input type="hidden" name="archived" value="1">' : ''}
-    <input type="search" name="q" value="${esc(query)}" placeholder="搜车型、配置、卖点" style="width:200px" aria-label="搜车型">
+    <input type="search" name="q" value="${esc(query)}" placeholder="搜车型、配置、卖点" aria-label="搜车型">
     <button class="btn btn-ghost btn-sm" type="submit">搜索</button>
     ${query ? `<a class="btn btn-ghost btn-sm" href="${esc(href('/vehicles', { dealer: dealer.id, archived: showArchived ? '1' : undefined }))}">清除搜索</a>` : ''}
   </form>
   <span class="spacer"></span>
   <span class="veh-stat-row"><span class="veh-stat"><b>${esc(live.length)}</b> 款在售</span><span class="veh-stat"><b>${esc(withStock)}</b> 款已登记现车</span><span class="veh-stat"><b>${esc(withAi)}</b> 款有 Rovi 介绍</span></span>
-  <a class="btn btn-primary btn-sm" href="${esc(href('/setup', { dealer: dealer.id }))}#vehicle-add">添加车型</a>
+  ${addVehicleForm(dealer)}
 </div>
 ${query ? `<p role="status" class="small muted">匹配 ${cards.length} 款车型 · 门店总量不随搜索变化</p>` : ''}
 ${importForm(dealer)}
@@ -210,11 +214,11 @@ function editForm(card_: VehicleCard): string {
   <div class="fields">
     <label><span>配置/版本</span><input type="text" name="trim" value="${esc(veh.trim)}" maxlength="60"></label>
     <label><span>年款</span><input type="number" name="model_year" value="${esc(veh.model_year)}" min="1990" max="2100"></label>
-    <label><span>厂商指导价（元）</span><input type="number" name="msrp" value="${esc(veh.msrp)}" min="1"></label>
-    <label><span>当前售价（元）<span class="opt">选填</span></span><input type="number" name="current_price" value="${esc(veh.current_price ?? '')}" min="1" data-optional placeholder="不填＝按指导价"></label>
+    <label><span>厂商指导价（万元）</span><input type="number" name="msrp" data-type="wan" value="${esc(veh.msrp / 10000)}" min="0.0001" step="0.0001"></label>
+    <label><span>当前售价（万元）<span class="opt">选填</span></span><input type="number" name="current_price" data-type="wan" value="${esc(veh.current_price == null ? '' : veh.current_price / 10000)}" min="0.0001" step="0.0001" data-optional placeholder="不填＝按指导价"></label>
     ${SPEC_LABEL.map((s) => `<label><span>${esc(s.label)}（${esc(s.unit)}）<span class="opt">选填</span></span><input type="number" step="any" name="specs.${esc(s.key)}" value="${esc(specValue(s.key))}" data-optional></label>`).join('')}
     <label class="wide"><span>客户常用叫法<span class="opt">选填</span></span><textarea name="aliases" data-type="lines" rows="2" placeholder="每行一个">${esc(veh.aliases.join('\n'))}</textarea></label>
-    <label class="wide" id="vehicle-images"><span>图片${hint('每行放一张图：网页图片链接（https 开头），或这台电脑上的图片文件位置。第一张就是卡片封面。')}<span class="opt">选填</span></span><textarea name="images" data-type="lines" rows="3">${esc((veh.images ?? []).join('\n'))}</textarea></label>
+    <label class="wide" id="vehicle-images"><span>图片${hint('每行放一张可访问的网页图片链接（https 开头），第一张用于车型卡片。需要上传图片时，请使用本页「车型素材」。')}<span class="opt">选填</span></span><textarea name="images" data-type="lines" rows="3">${esc((veh.images ?? []).join('\n'))}</textarea></label>
     <label class="wide"><span>核心卖点<span class="opt">选填</span></span><textarea name="highlights" data-type="lines" rows="3" placeholder="每行一条">${esc(veh.highlights.join('\n'))}</textarea></label>
     <label class="wide"><span>适合人群<span class="opt">选填</span></span><textarea name="target_customers" data-type="lines" rows="2" placeholder="每行一条">${esc((veh.target_customers ?? []).join('\n'))}</textarea></label>
     <label class="wide"><span>小红书选题角度<span class="opt">选填</span></span><textarea name="content_angles" data-type="lines" rows="2" placeholder="每行一条">${esc((veh.content_angles ?? []).join('\n'))}</textarea></label>
@@ -249,7 +253,7 @@ export function vehicleDetailPage(env: PageEnv, rc: RequestContext): Reply {
         .join('')}</ul>`
     : '<p class="muted small">未登记现车库存。请先补充库存记录，内容生成不会据此声称有现车。</p>';
 
-  const body = `<nav class="toolbar" aria-label="车型导航"><a class="btn btn-ghost btn-sm" href="${esc(href('/vehicles', { dealer: dealer.id, q: queryString(rc.query, 'q') ?? undefined, archived: queryString(rc.query, 'archived') ?? undefined }))}">返回车型列表</a><a class="btn btn-ghost btn-sm" href="#vehicle-edit">编辑资料</a></nav><div class="veh-detail">
+  const body = `<nav class="toolbar" aria-label="车型导航"><a class="btn btn-ghost btn-sm" href="${esc(href('/vehicles', { dealer: dealer.id, q: queryString(rc.query, 'q') ?? undefined, archived: queryString(rc.query, 'archived') ?? undefined }))}">返回车型列表</a></nav><div class="veh-detail">
   <div class="veh-hero">
     ${cover(card_, 'veh-hero-cover')}
     <div class="veh-hero-body">
@@ -259,7 +263,6 @@ export function vehicleDetailPage(env: PageEnv, rc: RequestContext): Reply {
       <div class="veh-foot">${stockLine(card_)}</div>
       <div class="chips">${specChips(veh, 6)}</div>
       <div class="row">
-        <a class="btn btn-ghost btn-sm" href="#vehicle-edit">编辑资料与图片</a>
         <button class="btn btn-ink btn-sm" data-rovi="button" data-action="call" data-url="/api/vehicles/${esc(veh.id)}/generate" data-body='${esc(JSON.stringify({ dealer_id: dealer.id }))}' data-pending="正在写…" data-success-detail="1" data-success="介绍已写好">让 Rovi 写一份介绍</button>
         ${card_.archived
           ? `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/vehicles/${esc(veh.id)}/restore" data-success-detail="1" data-success="已恢复">恢复在售</button>`
@@ -272,8 +275,6 @@ export function vehicleDetailPage(env: PageEnv, rc: RequestContext): Reply {
   </div>
 
   ${referenceLibrary(ctx, dealer, veh.model, veh.model_year)}
-  <section class="veh-block"><h3>车型图片素材 · ${(veh.images ?? []).length} 张</h3><p class="small muted">保存同一车型的外观、内饰与细节图片，供内容制作时参考。第一张作为车型封面；这些素材不会在此直接发布。</p><a class="link" href="#vehicle-images">管理图片素材</a></section>
-  ${gallery.length > 1 ? `<div class="veh-gallery">${gallery.map((g) => `<img src="${esc(g)}" alt="${esc(card_.display_name)}" loading="lazy">`).join('')}</div>` : ''}
 
   <div class="veh-cols">
     <div class="stack">
@@ -296,7 +297,7 @@ export function vehicleDetailPage(env: PageEnv, rc: RequestContext): Reply {
             : '<p class="muted small">当前没有有效优惠。</p>'
         }</div>
       </div>
-      <details class="panel stack" id="vehicle-edit"><summary class="panel-title">编辑车型资料与文案</summary>${editForm(card_)}</details>
+      <details class="panel stack" id="vehicle-edit"><summary class="panel-title">编辑车型资料与文案</summary>${gallery.length > 1 ? `<div class="veh-gallery">${gallery.map(g => `<img src="${esc(g)}" alt="${esc(card_.display_name)}" loading="lazy">`).join('')}</div>` : ''}${editForm(card_)}</details>
     </div>
 
     <div class="stack">

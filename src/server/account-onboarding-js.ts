@@ -154,7 +154,7 @@ export const ACCOUNT_ONBOARDING_JS = String.raw`
       if(e.status===401||e.status===403){status.textContent='控制台登录已过期';hint.textContent='重新登录控制台后可以继续。已绑定账号不受影响。';return;}
       const accountId=e.details?.account_id, dealerId=e.details?.dealer_id;
       if(accountId&&dealerId){status.textContent='这个账号已经绑定';hint.textContent='无需重复添加，可以直接查看已有账号。';const link=el('a','查看已有账号','btn btn-primary');link.href='/accounts?dealer='+encodeURIComponent(dealerId)+'#account-'+encodeURIComponent(accountId);recovery.append(link);return;}
-      status.textContent='暂时无法完成连接';hint.textContent='系统已尝试恢复。你可以稍后继续，现有账号和数据不受影响。';
+      status.textContent=e.code==='login_unavailable'?'登录服务暂不可用':e.status===429?'平台请求较多，连接暂缓':'连接尚未恢复';hint.textContent=e.code==='login_unavailable'?'暂时无法准备二维码，请稍后重试。已有账号仍会保留。':e.retryable?'网络连接暂时不稳定，已保留本次进度。点击继续连接可重新准备二维码。':'本次登录未完成。点击继续连接可重新准备二维码，已有账号仍会保留。';
       const fresh=el('button','继续连接','btn btn-primary');fresh.onclick=()=>{renewals=0;startAttempt();};recovery.append(fresh);
     }
     async function startAttempt(message='正在准备新的二维码…'){

@@ -12,7 +12,7 @@ import type { PageEnv } from '../../../src/server/pages/shell.ts';
 import type { RequestContext } from '../../../src/server/http.ts';
 import { assignLead } from '../../../src/skills/acquisition/account-assignment/index.ts';
 import { createTestContext, type TestContext } from '../../helpers/context.ts';
-import { dealerIdByKey, loadDealerFixture, seedLead, seedOutreach } from '../../helpers/fixtures.ts';
+import { dealerIdByKey, loadDealerFixture, seedLead, seedOutreach, seedAppointment } from '../../helpers/fixtures.ts';
 
 function render(ctx: TestContext, dealerId: string, query: Record<string, string> = {}): string {
   const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
@@ -293,7 +293,7 @@ describe('inbound action consequences', () => {
     ctx.db.table('xhs_accounts').update(accountId, { outreach_approval_policy: 'AUTO' });
     let html = render(ctx, dealerId, { lead: leadId });
     assert.match(html, /只生成待审回复，不会自动发送/);
-    assert.match(html, /登记并处理消息/);
+    assert.match(html, /登记客户消息/);
     assert.doesNotMatch(html, />保存客户的话<|私信不会自动发出去/);
     ctx.db.table('xhs_accounts').update(accountId, { outreach_approval_policy: 'REVIEW_REQUIRED' });
     html = render(ctx, dealerId, { lead: leadId });
@@ -333,7 +333,7 @@ it('lead detail delegates draft handling to guarded conversation workbench', () 
   assert.doesNotMatch(String(leadDetailPage(env, rc).html), /data-api="\/api\/leads\/[^"]+\/inbound"/);
 });
 
-describe('对话 · 待你审核', () => {
+describe('对话 · 待审核', () => {
   it('opens on the DMs waiting for review, the first one open, with the next one ready', () => {
     const ctx = createTestContext();
     try {
@@ -347,18 +347,87 @@ describe('对话 · 待你审核', () => {
       ctx.clock.advance({ minutes: 5 });
       draft('u-review-second');
       const html = render(ctx, dealerId);
-      assert.match(html, /aria-current="page" href="[^"]*filter=review[^"]*">待你审核 <span>2<\/span>/, 'lands on 待你审核');
+      assert.match(html, /aria-current="page" href="[^"]*filter=review[^"]*">待审核 <span>2<\/span>/, 'lands on 待审核');
       assert.match(html, new RegExp(`data-outreach="${first.id}"`), 'the oldest waiting DM is open');
+      assert.match(html, /第 1\/2 条待审核/);
+      assert.match(html, /data-conversation-header-count>2<\/span>/);
       assert.match(html, /data-next="[^"]*lead=[^"]*filter=review/, 'finishing it opens the next person');
       assert.match(html, /通过并复制/);
       assert.match(html, /不发了/);
       const all = render(ctx, dealerId, { filter: 'all' });
-      assert.doesNotMatch(all, /data-outreach=/, 'nothing opens by itself outside 待你审核');
+      assert.doesNotMatch(all, /data-outreach=/, 'nothing opens by itself outside 待审核');
       // On a phone the list is hidden while a person is open: 返回会话 must land on the list, not reopen the same person.
       assert.match(html, /class="im-back" href="[^"]*filter=review[^"]*list=1"/);
       const list = render(ctx, dealerId, { filter: 'review', list: '1' });
       assert.doesNotMatch(list, /data-outreach=/, 'the list view opens nobody');
-      assert.match(list, /u-review-second|待你审核 <span>2<\/span>/);
+      assert.match(list, /u-review-second|待审核 <span>2<\/span>/);
     } finally { ctx.db.close(); }
   });
+});
+
+
+it('a cancelled outreach cannot leave the lead header promising a sendable draft', () => {
+  const ctx = createTestContext();
+  try {
+    const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+    const lead = seedLead(ctx, { dealer_id: dealerId, platform_user_id: 'u-cancelled-review', stage: 'OUTREACH_READY' });
+    const assignment = assignLead(ctx, lead.id, { actor: 'test' }).assignment!;
+    seedOutreach(ctx, { lead_id: lead.id, account_id: assignment.account_id, assignment_id: assignment.id, status: 'CANCELLED' });
+    const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
+    const rc = { query: new URLSearchParams({ dealer: dealerId }), params: { id: lead.id }, req: { headers: {} } } as unknown as RequestContext;
+    const html = String(leadDetailPage(env, rc).html);
+    assert.match(html, /私信已作废/);
+    assert.match(html, /未找到当前有效私信草稿/);
+    assert.doesNotMatch(html, /私信待发/);
+  } finally { ctx.db.close(); }
+});
+
+it('shows unique referenced offer facts with their real expired status', () => {
+  const ctx=createTestContext();
+  try {
+    const dealer=dealerIdByKey(loadDealerFixture(ctx),'hz-bmw');
+    const lead=seedLead(ctx,{dealer_id:dealer,platform_user_id:'expired-offer-detail',stage:'OUTREACH_READY'});
+    const a=assignLead(ctx,lead.id,{actor:'test'}).assignment!;
+    const outreach=seedOutreach(ctx,{lead_id:lead.id,account_id:a.account_id,assignment_id:a.id,status:'READY_FOR_REVIEW'});
+    const offer=ctx.db.table('offers').findMany({dealer_id:dealer})[0]!;
+    ctx.db.table('offers').update(offer.id,{valid_until:'2000-01-01'});
+    ctx.db.table('outreach').update(outreach.id,{fact_refs:[{kind:'offer',id:offer.id,claim:'同一项置换优惠'},{kind:'offer',id:offer.id,claim:'同一项置换优惠'}]});
+    const env={runtime:{ctx,config:{warnings:[]}},options:{auth_enabled:true}} as unknown as PageEnv;
+    const rc={query:new URLSearchParams({dealer}),params:{id:lead.id},req:{headers:{}},operator:'test'} as unknown as RequestContext;
+    const html=String(leadDetailPage(env,rc).html);
+    assert.match(html,/引用的门店事实（1）/);
+    assert.equal(html.split('同一项置换优惠').length-1,1);
+    assert.match(html,/优惠已过期 · 不可据此承诺/);
+  } finally {ctx.db.close();}
+});
+
+it('keeps manual reply steps in copy, platform paste, sent confirmation order', () => {
+  const ctx=createTestContext();
+  try {
+    const dealer=dealerIdByKey(loadDealerFixture(ctx),'hz-bmw');
+    const p=seedContacted(ctx,dealer,'manual-order','预算二十万');
+    seedDraft(ctx,p.conversationId,'manual-order-draft','您好，我是王磊');
+    const html=render(ctx,dealer,{lead:p.leadId});
+    const copy=html.indexOf('>复制文字</button>'),paste=html.indexOf('>去小红书粘贴</a>',copy),sent=html.indexOf('>我已在小红书发送</button>',paste);
+    assert.ok(copy>=0&&paste>copy&&sent>paste);
+    assert.match(html,/确认已发出原文/);
+  } finally {ctx.db.close();}
+});
+
+it('keeps one primary action across multiple outreach drafts and appointments', () => {
+  const ctx=createTestContext();
+  try {
+    const dealerId=dealerIdByKey(loadDealerFixture(ctx),'hz-bmw');
+    const lead=seedContacted(ctx,dealerId,'primary-review','我想试驾');
+    const assignment=ctx.db.table('lead_assignments').findOne({lead_id:lead.leadId,active:true})!;
+    for(let i=0;i<2;i++) {
+      seedOutreach(ctx,{lead_id:lead.leadId,account_id:lead.accountId,assignment_id:assignment.id,status:'READY_FOR_REVIEW',kind:'follow_up'});
+      seedAppointment(ctx,{lead_id:lead.leadId,dealer_id:dealerId,account_id:lead.accountId});
+    }
+    const env={runtime:{ctx,config:{warnings:[]}},options:{auth_enabled:true}} as unknown as PageEnv;
+    const rc={query:new URLSearchParams({dealer:dealerId}),params:{id:lead.leadId},req:{headers:{}},operator:'op'} as unknown as RequestContext;
+    const html=String(leadDetailPage(env,rc).html);
+    assert.equal((html.match(/class="btn btn-primary(?: |")/g)??[]).length,1);
+    assert.match(html,/确认预约/);assert.match(html,/我已在小红书发送/);
+  } finally {ctx.db.close();}
 });

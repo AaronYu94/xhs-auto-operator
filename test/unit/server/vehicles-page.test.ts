@@ -104,3 +104,32 @@ describe('在售车型 page', () => {
     assert.match(html, /未登记现车库存/);
   });
 });
+
+it('edits guide and sale prices in ten-thousands while preserving yuan-valued records', () => {
+  const {ctx,hz,i3}=setup();
+  try {
+    updateVehicle(ctx,i3,{current_price:333900},'test');
+    const html=String(vehicleDetailPage(env(ctx),rc({dealer:hz},{id:i3})).html);
+    assert.match(html,/厂商指导价（万元）/);
+    assert.match(html,/name="msrp" data-type="wan" value="35.39"/);
+    assert.match(html,/name="current_price" data-type="wan" value="33.39"/);
+    assert.equal(ctx.db.table('vehicles').require(i3).current_price,333900);
+    assert.doesNotMatch(html,/这台电脑上的图片文件位置/);
+  } finally {ctx.db.close();}
+});
+
+it('adds a priced trim in place and keeps one edit and one shared material section', () => {
+  const {ctx,hz,i3}=setup();
+  try {
+    const list=String(vehiclesPage(env(ctx),rc({dealer:hz})).html);
+    assert.match(list,/details class="vehicle-adder" id="vehicle-add"/);
+    assert.match(list,new RegExp('data-api="/api/dealers/'+hz+'/vehicles"'));
+    assert.match(list,/name="current_price"[^>]*data-type="wan"/);
+    assert.doesNotMatch(list,/href="[^\"]*setup[^\"]*#vehicle-add"/);
+    const detail=String(vehicleDetailPage(env(ctx),rc({dealer:hz},{id:i3})).html);
+    assert.equal((detail.match(/id="vehicle-edit"/g)||[]).length,1);
+    assert.equal((detail.match(/href="#vehicle-edit"/g)||[]).length,0);
+    assert.equal((detail.match(/id="reference-library"/g)||[]).length,1);
+    assert.doesNotMatch(detail,/车型图片素材 ·/);
+  } finally {ctx.db.close();}
+});

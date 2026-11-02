@@ -60,13 +60,22 @@ describe('run view: what an operator sees instead of the raw run record', () => 
     assert.deepEqual([v.done, v.skipped, v.percent], [1, 1, 100]);
   });
 
+  it('does not present inconsistent successful records as completed', () => {
+    const result = buildRunView({ status: 'SUCCEEDED', error: null, trigger: 'manual' }, [step('discover', 'FAILED', {}, 'timeout'), step('assign_leads', 'PENDING')], DEFS, false);
+    assert.equal(result.tone, 'warn');
+    assert.match(result.headline, /部分步骤结果待确认/);
+    assert.match(result.advice ?? '', /2 步/);
+  });
+
   it('running and fully successful runs', () => {
     const running = buildRunView({ status: 'RUNNING', error: null, trigger: 'schedule' }, [step('ensure_queries', 'SUCCEEDED'), step('discover', 'RUNNING')], DEFS, false);
-    assert.equal(running.headline, 'Steer 正在搜索公开笔记和评论');
+    assert.equal(running.headline, 'Rovi 正在搜索公开笔记和评论');
     assert.equal(running.running, true);
     assert.equal(running.trigger, '按排班自动运行');
     const ok = buildRunView({ status: 'SUCCEEDED', error: null, trigger: 'manual' }, [step('custom_step', 'SUCCEEDED', { anything: 1 })], DEFS, false);
-    assert.equal(ok.headline, '全部完成');
+    assert.equal(ok.headline, '执行已结束');
+    assert.equal(ok.tone, 'neutral');
+    assert.match(ok.advice ?? '', /没有记录新的业务产出/);
     assert.equal(ok.steps[0]?.title, '自定义步骤', 'unknown steps fall back to the definition text, never the raw key');
     assert.equal(ok.steps[0]?.summary, null, 'unknown outputs are not summarised (nothing invented)');
   });

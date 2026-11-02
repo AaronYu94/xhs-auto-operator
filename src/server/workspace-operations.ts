@@ -66,7 +66,7 @@ export function workspaceOperations(ctx: AppContext, dealerId: string, scheduler
       id: run.id, title: worker ? `${worker.name} · 任务执行` : goal?.text ?? WORKFLOW_LABEL[run.workflow] ?? '运营任务',
       status: run.status, at: run.finished_at ?? run.started_at,
       summary: summary ? scrubInternals(summary) : null,
-      business_link: (['lead_discovery','signal_processing'].includes(run.workflow) || steps.some(s=>['discover','research_leads','assign_leads','prepare_outreach'].includes(s.step_key))) || task && ['discovery','qualification'].includes(task.action) ? { label:'客户线索', href:href('/leads',{dealer:dealerId}) } : ['content_publishing','account_planning'].includes(run.workflow) || task?.action==='draft' ? { label:'内容管理', href:href('/content',{dealer:dealerId}) } : run.workflow==='reply_processing' ? { label:'客户对话', href:href('/conversations',{dealer:dealerId}) } : null,
+      business_link: (['lead_discovery','signal_processing'].includes(run.workflow) || steps.some(s=>['discover','research_leads','assign_leads','prepare_outreach'].includes(s.step_key))) || task && ['discovery','qualification'].includes(task.action) ? { label:'线索', href:href('/leads',{dealer:dealerId}) } : ['content_publishing','account_planning'].includes(run.workflow) || task?.action==='draft' ? { label:'内容日历', href:href('/content',{dealer:dealerId}) } : run.workflow==='reply_processing' ? { label:'对话', href:href('/conversations',{dealer:dealerId}) } : null,
       href: href(`/system/runs/${run.id}`, { dealer: dealerId }),
       duration_ms: duration !== null && Number.isFinite(duration) && duration >= 0 ? duration : null,
       // SUCCEEDED can contain skipped work; an idle skip is not an exception.
@@ -109,7 +109,7 @@ export function workspaceOperations(ctx: AppContext, dealerId: string, scheduler
       published: count("SELECT COUNT(*) AS n FROM posts WHERE dealer_id = ? AND status = 'PUBLISHED' AND published_at >= ? AND published_at <= ?"),
     },
     attention, attention_scope: '最近 20 次执行与当前账号登录状态',
-    activity: presented.slice(0, 12).map(({ problem, responsibility: _responsibility, ...item }) => ({ ...item, has_problem: Boolean(problem) })),
+    activity: presented.slice(0, 12).map(({ responsibility: _responsibility, ...item }) => ({ ...item, has_problem: Boolean(item.problem) })),
     upcoming: [...upcoming, ...scheduled],
   };
 }
