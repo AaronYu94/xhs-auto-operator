@@ -5,6 +5,7 @@ import type { EngagementReply, Post, PostStatus } from '../../core/types.ts';
 import { getContentAttribution } from '../../skills/operations/analytics/index.ts';
 import type { Reply, RequestContext } from '../http.ts';
 import { queryString } from '../http.ts';
+import { parseCookies } from '../auth.ts';
 import { hint } from '../hint.ts';
 import { scrubInternals } from '../humanize.ts';
 import { effectivePublishPolicy } from '../../skills/operations/account-brain/index.ts';
@@ -62,6 +63,12 @@ const TODO_STATUSES = ['IN_REVIEW', 'CHANGES_REQUIRED', 'READY_TO_PUBLISH', 'FAI
 const VIEWS = ['week', 'todo', 'published', 'replies'] as const;
 type View = (typeof VIEWS)[number];
 
+/** Unlike ordinary filters, an empty account_id is an explicit all-account choice. */
+function contentScopeHref(path: string, params: Record<string, string | undefined>): string {
+  const url = href(path, params);
+  return params.account_id === '' ? `${url}${url.includes('?') ? '&' : '?'}account_id=` : url;
+}
+
 /**
  * A note the way Xiaohongshu shows one: a cover tile carrying the cover line, then the title. Before the AI writes,
  * the cover shows the topic, so an empty plan still looks like the note it will become.
@@ -71,7 +78,7 @@ function noteCard(p: Post, accountName: string, dealerId: string, extra = '', co
   // a rendering bug, and a note with no cover line has none yet — say that instead of repeating the title.
   const cover = (p.cover_text || p.title || p.topic.split(':').at(-1) || '待创作').trim();
   const image = p.images?.length ? `<img src="/api/posts/${esc(p.id)}/cover" alt="${esc(p.title || '笔记封面')}" loading="lazy">` : '';
-  return `<a class="note" href="${esc(href(`/content/posts/${p.id}`, { dealer: dealerId, ...returnQuery }))}">
+  return `<a class="note" href="${esc(contentScopeHref(`/content/posts/${p.id}`, { dealer: dealerId, ...returnQuery }))}">
   <span class="note-cover${cover ? '' : ' is-blank'}">${image || `<span class="note-cover-text">${esc(cover.slice(0, 28))}</span>`}</span>
   <span class="note-body">
     <span class="note-title">${esc(p.title || p.topic.split(':').at(-1) || '待生成正文')}</span>
@@ -117,15 +124,20 @@ export function contentPage(env: PageEnv, rc: RequestContext): Reply {
   const { ctx } = env.runtime;
   const { dealer, dealers } = resolveDealer(ctx, rc);
   if (!dealer) return renderPage(env, rc, { title: '内容', active: 'content', dealer: null, dealers, h1: '内容', subtitle: '尚未配置门店', body: noDealerBody() });
-  const accountId = rc.query.has('account_id') ? (rc.query.get('account_id') || undefined) : undefined;
   const allAccounts = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealer.id }, { orderBy: 'created_at ASC' });
-  const selectedAccount = accountId === undefined ? undefined : allAccounts.find(a => a.id === accountId);
-  if (accountId !== undefined && !selectedAccount) throw new ValidationError('', '所选账号不属于当前门店，请重新选择账号');
+  const cookieName = `st_content_account_${encodeURIComponent(dealer.id)}`;
+  const remembered = parseCookies(rc.req.headers.cookie)[cookieName];
+  const activeAccounts = allAccounts.filter(a => !a.removed_at && a.status === 'active');
+  const accountId = rc.query.has('account_id')
+    ? rc.query.get('account_id')!
+    : remembered === 'all' ? '' : allAccounts.find(a => a.id === remembered && !a.removed_at)?.id ?? activeAccounts[0]?.id ?? '';
+  const selectedAccount = accountId ? allAccounts.find(a => a.id === accountId) : undefined;
+  if (accountId && !selectedAccount) throw new ValidationError('', '所选账号不属于当前门店，请重新选择账号');
   const scope = accountId ? { account_id: accountId } : {};
   const scopeSql = accountId ? ' AND account_id = ?' : '';
   const scopeParams = accountId ? [accountId] : [];
   const returnQuery = { account_id: accountId, view: queryString(rc.query, 'view'), week: queryString(rc.query, 'week', 10) };
-  const contentHref = (path: string, params: Record<string, string | undefined>) => href(path, { ...returnQuery, ...params });
+  const contentHref = (path: string, params: Record<string, string | undefined>) => contentScopeHref(path, { ...returnQuery, ...params });
   const tz = dealerTz(dealer);
   const today = localDateKey(ctx.clock.now(), tz);
   const weekParam = queryString(rc.query, 'week', 10);
@@ -270,7 +282,7 @@ ${cards.length ? `<div class="reply-list">${cards.join('')}</div>` : emptyState(
   const body = `${accountFilter}<div class="toolbar content-page-controls">${tabs}<span class="spacer"></span><a class="btn btn-ghost btn-sm" href="${esc(href('/content/create', {dealer:dealer.id}))}">创作图文 / 生图</a>${more}${primary}</div>
 ${banner}
 ${main}`;
-  return renderPage(env, rc, {
+  const reply = renderPage(env, rc, {
     title: '内容',
     active: 'content',
     dealer,
@@ -284,6 +296,8 @@ ${main}`;
     subtitle: dealer.name,
     body,
   });
+  if (accountId || rc.query.has('account_id') || remembered === 'all') reply.headers = { ...reply.headers, 'set-cookie': `${cookieName}=${encodeURIComponent(accountId || 'all')}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${env.options.cookie_secure ? '; Secure' : ''}` };
+  return reply;
 }
 
 export function postDetailPage(env: PageEnv, rc: RequestContext): Reply {
@@ -324,7 +338,7 @@ export function postDetailPage(env: PageEnv, rc: RequestContext): Reply {
   <li><span class="${review.compliance.passed ? 'g-ok' : 'g-block'}">${review.compliance.passed ? '✓' : '✕'}</span><span><b>合规</b> ${esc(review.compliance.issues.join('；') || '无问题')}</span></li>
 </ul><p class="tiny muted">核查于 ${esc(fmtTime(review.reviewed_at, tz))}</p>`
     : '<p class="muted small">尚未核查</p>';
-  const body = `<nav class="row"><a class="btn btn-ghost btn-sm" href="${esc(href('/content', { dealer: post.dealer_id, account_id: queryString(rc.query, 'account_id'), view: queryString(rc.query, 'view') ?? 'todo', week: queryString(rc.query, 'week', 10) }))}">返回内容日历</a></nav><div class="detail-grid content-review">
+  const body = `<nav class="row"><a class="btn btn-ghost btn-sm" href="${esc(contentScopeHref('/content', { dealer: post.dealer_id, account_id: rc.query.get('account_id') ?? undefined, view: queryString(rc.query, 'view') ?? 'todo', week: queryString(rc.query, 'week', 10) }))}">返回内容日历</a></nav><div class="detail-grid content-review">
   <div class="post-preview panel"><h2 class="panel-title">发布预览 <span class="tiny muted">以小红书最终展示为准</span></h2><div class="post-phone"><div class="post-phone-account">${esc(account?.nickname ?? '')}</div><div data-post-cover="${esc(post.id)}"></div><h2>${esc(post.title || '标题待生成')}</h2><div class="post-preview-body">${esc(post.body || '正文待生成')}</div><p class="small muted">${post.tags.map(t => '#' + esc(t)).join(' ')}</p></div></div>
   <div class="review-controls"><div class="panel stack">
     <h2 class="panel-title">审核与操作</h2><div class="row">${postStatusPill(post.status)} ${pill(PILLAR[post.pillar] ?? post.pillar, 'neutral')} ${post.model ? pill(post.model, 'violet') : ''}<span class="spacer"></span><span class="small muted">${esc(account?.nickname ?? '')} · ${esc(post.slot_date)}</span></div>

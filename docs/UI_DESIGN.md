@@ -70,6 +70,7 @@ never a raw id; a record with nothing readable shows its title alone. Plus the n
 - Banners use control corners and semantic tints; empty states use a quiet surface without a dashed frame.
 - **Honest capability UI**: when `send_messages` is not AVAILABLE, the outreach card shows 复制私信 and
   我已在小红书发送, never "发送成功". Metrics the platform never provides read 平台不提供.
+- 内容首次进入默认选中按创建顺序排列的第一个启用账号；浏览器按门店记住所选账号或「全部账号」。明确的账号链接优先，已归档账号仍可查历史；失效或已移除的记忆回到当前启用账号。全部账号在切换视图、周次及详情返回时保留，无账号时显示添加账号提示。筛选只改变展示范围，标为「全部账号」的业务操作仍按门店执行。
 - **内容页 = 一次只看一件事**: one muted line says the whole page (`AI 排选题 → 写正文 → 事实与合规核查 → 你点头 →
   发布 → 回看哪篇带来成交`), then exactly one primary action (never pointing at the tab already open) with the other
   workflow buttons inside 更多操作, then four counted tabs: 本周要发什么 / 等你处理 / 发出去之后 / 评论回复. The page

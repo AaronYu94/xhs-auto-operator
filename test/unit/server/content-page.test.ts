@@ -7,15 +7,19 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { contentPage, postDetailPage } from '../../../src/server/pages/content.ts';
 import type { PageEnv } from '../../../src/server/pages/shell.ts';
-import type { RequestContext } from '../../../src/server/http.ts';
+import type { Reply, RequestContext } from '../../../src/server/http.ts';
 import type { PostStatus } from '../../../src/core/types.ts';
 import { createTestContext, type TestContext } from '../../helpers/context.ts';
 import { accountIdByPlatformId, dealerIdByKey, loadDealerFixture } from '../../helpers/fixtures.ts';
 
-function render(ctx: TestContext, dealerId: string, query: Record<string, string> = {}): string {
-  const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
-  const rc = { query: new URLSearchParams({ dealer: dealerId, ...query }), params: {}, req: { headers: {} }, operator: 'op' } as unknown as RequestContext;
-  return String(contentPage(env, rc).html);
+function renderReply(ctx: TestContext, dealerId: string, query: Record<string, string> = {}, cookie = ''): Reply {
+  const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true, cookie_secure: true } } as unknown as PageEnv;
+  const rc = { query: new URLSearchParams({ dealer: dealerId, ...query }), params: {}, req: { headers: { cookie } }, operator: 'op' } as unknown as RequestContext;
+  return contentPage(env, rc);
+}
+
+function render(ctx: TestContext, dealerId: string, query: Record<string, string> = {}, cookie = ''): string {
+  return String(renderReply(ctx, dealerId, query, cookie).html);
 }
 
 function seedPost(ctx: TestContext, dealerId: string, accountId: string, status: PostStatus, title: string, cover = ''): string {
@@ -174,7 +178,7 @@ it('keeps archived-account posts visible in the counted weekly calendar', () => 
     const account=accountIdByPlatformId(fixture,'xhs-hz-official');
     seedPost(ctx,dealer,account,'IN_REVIEW','归档前的真实内容');
     ctx.db.table('xhs_accounts').update(account,{removed_at:ctx.clock.iso()});
-    const html=render(ctx,dealer,{view:'week'});
+    const html=render(ctx,dealer,{view:'week',account_id:''});
     assert.match(html,/历史账号/);
     assert.match(html,/归档前的真实内容/);
     assert.match(html,/本周 1 篇/);
@@ -298,4 +302,87 @@ it('returns to the resolved default calendar with account and week preserved', (
     assert.ok(returned.includes('默认日历选题'));
     assert.match(returned, /class="im-tab is-on"[^>]+>本周计划/);
   } finally { ctx.db.close(); }
+});
+
+
+describe('content account entry preference', () => {
+  it('defaults to the first active account and remembers choices separately for each dealer', () => {
+    const ctx = createTestContext();
+    try {
+      const dealer = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+      const [a, b] = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealer }, { orderBy: 'created_at ASC' });
+      seedPost(ctx, dealer, a.id, 'IN_REVIEW', '默认账号内容');
+      seedPost(ctx, dealer, b.id, 'IN_REVIEW', '记住账号内容');
+      const first = render(ctx, dealer);
+      assert.match(first, /note-title">默认账号内容/);
+      assert.doesNotMatch(first, /note-title">记住账号内容/);
+      const chosen = renderReply(ctx, dealer, { account_id: b.id });
+      const cookie = String(chosen.headers?.['set-cookie']);
+      assert.match(cookie, /Path=\/; HttpOnly; SameSite=Lax; Max-Age=31536000; Secure/);
+      const remembered = render(ctx, dealer, {}, cookie.split(';')[0]);
+      assert.match(remembered, /note-title">记住账号内容/);
+      assert.doesNotMatch(remembered, /note-title">默认账号内容/);
+      const other = ctx.db.table('xhs_accounts').query('dealer_id != ?', [dealer])[0];
+      const otherReply = renderReply(ctx, other.dealer_id, {}, cookie.split(';')[0]);
+      assert.ok(String(otherReply.headers?.['set-cookie']).includes(other.id));
+      assert.throws(() => render(ctx, other.dealer_id, { account_id: b.id }, cookie), /所选账号不属于当前门店/);
+      const forged = cookie.split('=')[0] + '=' + other.id;
+      assert.match(render(ctx, dealer, {}, forged), /note-title">默认账号内容/);
+      ctx.db.table('xhs_accounts').update(b.id, { removed_at: ctx.clock.iso() });
+      assert.match(render(ctx, dealer, {}, cookie), /note-title">默认账号内容/);
+      assert.match(render(ctx, dealer, { account_id: b.id }, cookie), /note-title">记住账号内容/);
+      assert.match(render(ctx, dealer, {}, cookie.split('=')[0] + '=missing'), /note-title">默认账号内容/);
+      ctx.db.table('xhs_accounts').update(a.id, { status: 'paused' });
+      const fallback = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealer }, { orderBy: 'created_at ASC' }).find(x => !x.removed_at && x.status === 'active');
+      assert.ok(fallback);
+      assert.ok(String(renderReply(ctx, dealer).headers?.['set-cookie']).includes(fallback.id));
+    } finally { ctx.db.close(); }
+  });
+
+  it('preserves explicit all through remembering, view/week navigation and post detail return', () => {
+    const ctx = createTestContext();
+    try {
+      const dealer = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+      const [a, b] = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealer });
+      const post = seedPost(ctx, dealer, a.id, 'IN_REVIEW', '全部甲');
+      seedPost(ctx, dealer, b.id, 'IN_REVIEW', '全部乙');
+      const singleCookie = String(renderReply(ctx, dealer, { account_id: a.id }).headers?.['set-cookie']).split(';')[0];
+      const all = renderReply(ctx, dealer, { account_id: '', view: 'week', week: '2026-09-12' }, singleCookie);
+      const html = String(all.html);
+      const allCookie = String(all.headers?.['set-cookie']).split(';')[0];
+      assert.ok(allCookie.endsWith('=all'));
+      assert.match(render(ctx, dealer, {}, allCookie), /note-title">全部乙/);
+      const links = [...html.matchAll(/href="([^"]+)"/g)].map(m => new URL(m[1].replaceAll('&amp;', '&'), 'http://localhost'));
+      const nextWeek = links.find(u => u.pathname === '/content' && u.searchParams.get('week') === '2026-09-19');
+      const todo = links.find(u => u.pathname === '/content' && u.searchParams.get('view') === 'todo');
+      const detail = links.find(u => decodeURIComponent(u.pathname) === '/content/posts/' + post);
+      for (const link of [nextWeek, todo, detail]) {
+        assert.ok(link);
+        assert.equal(link.searchParams.get('account_id'), '');
+      }
+      const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
+      const rc = { query: detail!.searchParams, params: { id: post }, req: { headers: { cookie: singleCookie } }, operator: 'op' } as unknown as RequestContext;
+      const detailHtml = String(postDetailPage(env, rc).html);
+      const back = detailHtml.match(/href="([^"]+)">返回内容日历/);
+      assert.ok(back);
+      const backUrl = new URL(back[1].replaceAll('&amp;', '&'), 'http://localhost');
+      assert.equal(backUrl.searchParams.get('account_id'), '');
+      assert.equal(backUrl.searchParams.get('view'), 'week');
+      assert.equal(backUrl.searchParams.get('week'), '2026-09-12');
+      const returned = render(ctx, dealer, Object.fromEntries(backUrl.searchParams), singleCookie);
+      assert.match(returned, /note-title">全部甲/);
+      assert.match(returned, /note-title">全部乙/);
+    } finally { ctx.db.close(); }
+  });
+
+  it('keeps empty fleets honest without remembering an implicit all-account choice', () => {
+    const ctx = createTestContext();
+    try {
+      const dealer = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+      ctx.db.run('DELETE FROM xhs_accounts WHERE dealer_id = ?', dealer);
+      const reply = renderReply(ctx, dealer);
+      assert.match(String(reply.html), /先添加并登录一个小红书账号/);
+      assert.equal(reply.headers?.['set-cookie'], undefined);
+    } finally { ctx.db.close(); }
+  });
 });
