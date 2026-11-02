@@ -3,6 +3,7 @@ import { GLOBAL_TASK_SCRIPT } from './global-task-progress.ts';
 import { ROVI_SCRIPT } from './rovi.ts';
 import { TOKENS_CSS } from './tokens.ts';
 import { SHELL_CSS } from './shell-css.ts';
+import { buildRunView } from './pages/run-view.ts';
 import { workspaceOperations } from './workspace-operations.ts';
 import { workQueue } from './work-queue.ts';
 import { workspaceFunnel, responseSpeed } from './workspace-insights.ts';
@@ -41,7 +42,10 @@ export function workspaceData(ctx: AppContext, dealerId: string, schedulerEnable
     post_counts: ctx.db.all('SELECT status, COUNT(*) AS count FROM posts WHERE dealer_id = ? GROUP BY status', dealerId),
     outreach_counts: ctx.db.all('SELECT o.status, COUNT(*) AS count FROM outreach o JOIN leads l ON l.id=o.lead_id WHERE l.dealer_id = ? GROUP BY o.status', dealerId),
     goals: ctx.db.all('SELECT id, text, status, created_at, updated_at FROM operator_goals WHERE dealer_id = ? ORDER BY created_at DESC LIMIT 50', dealerId),
-    runs: ctx.db.all('SELECT id, goal_id, workflow, status, started_at, finished_at FROM workflow_runs WHERE dealer_id = ? ORDER BY started_at DESC LIMIT 20', dealerId),
+    runs: ctx.db.table('workflow_runs').findMany({ dealer_id: dealerId }, { orderBy: 'started_at DESC', limit: 20 }).map(run => {
+      const view = buildRunView(run, ctx.db.table('workflow_steps').findMany({ run_id: run.id }), [], false);
+      return { id: run.id, goal_id: run.goal_id, workflow: run.workflow, status: run.status, started_at: run.started_at, finished_at: run.finished_at, outcome: view.outcome, outcome_label: view.outcome_label };
+    }),
     workers: ctx.db.all('SELECT id, name, status FROM workers WHERE dealer_id = ? AND status <> \'archived\' ORDER BY created_at DESC', dealerId),
   };
 }

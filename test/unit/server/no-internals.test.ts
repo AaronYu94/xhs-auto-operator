@@ -256,3 +256,12 @@ it('goal, run list, detail and frontend evidence agree on blocked search and scr
     assert.doesNotMatch(JSON.stringify(activity), /REQUIRES_AUTH|\/srv\/|workflows\.ts|not logged in/);
   } finally { s.ctx.db.close(); }
 });
+
+it('removes complete endpoint URLs before filesystem paths so queries cannot survive', async () => {
+  const { humanProblem, scrubInternals } = await import('../../../src/server/humanize.ts');
+  const raw = '读取失败 https://internal.example/api?token=secret&account=private，请重试';
+  for (const text of [scrubInternals(raw), humanProblem(raw)]) {
+    assert.doesNotMatch(text ?? '', /https?:|internal\.example|api|token|secret|account|private|\?/);
+    assert.match(text ?? '', /读取失败/);
+  }
+});

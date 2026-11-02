@@ -89,3 +89,23 @@ it('workspace publishes the shared outcome and does not fabricate historical res
   assert.equal(activity.summary, '结果未记录');
   ctx.db.close();
 });
+
+it('goal history retains outcomes beyond the twelve visible activity records', async () => {
+  const { workspaceData } = await import('../../../src/server/workspace-app.ts');
+  const ctx = createTestContext();
+  try {
+    const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+    ctx.db.table('operator_goals').insert({ id: 'goal_history_test', dealer_id: dealerId, text: '寻找购车客户', spec: { type: 'lead_generation', models: [] }, status: 'active', plan: [], created_at: ctx.clock.iso(), updated_at: ctx.clock.iso() });
+    for (let index = 0; index < 20; index++) {
+      ctx.db.run("INSERT INTO workflow_runs (id,workflow,dealer_id,goal_id,trigger,status,started_at) VALUES (?,'lead_discovery',?,?,'manual','SUCCEEDED',?)", `history-${index}`, dealerId, index === 0 ? 'goal_history_test' : null, `2026-09-12T01:00:${String(index).padStart(2, '0')}.000Z`);
+    }
+    ctx.db.run("INSERT INTO workflow_steps (id,run_id,step_key,seq,agent,skill,status,output) VALUES ('history-blocked','history-0','discover',0,'test','test','SKIPPED',?)", JSON.stringify({ reason: 'REQUIRES_AUTH: not logged in on research' }));
+    const data = workspaceData(ctx, dealerId);
+    assert.equal(data.runs.length, 20);
+    assert.equal(data.operations.activity.length, 12);
+    assert.equal(data.operations.activity.some(run => run.id === 'history-0'), false);
+    const goalRun = data.runs.find(run => run.goal_id === 'goal_history_test')!;
+    assert.equal(goalRun.outcome, 'blocked');
+    assert.equal(goalRun.outcome_label, '受阻');
+  } finally { ctx.db.close(); }
+});
