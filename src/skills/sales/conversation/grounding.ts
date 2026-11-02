@@ -1,5 +1,5 @@
 import type { AppContext } from '../../../app/context.ts';
-import type { ConversationMemory, ConversationMessage, ConversationQuestion, ConversationReplyGrounding, ConversationRetrievalEvidence, FactRef } from '../../../core/types.ts';
+import type { ConversationMemory, ConversationMessage, ConversationQuestion, ConversationReplyGrounding, ConversationRetrievalEvidence, ConversationSlots, FactRef } from '../../../core/types.ts';
 import { normalizeText } from '../../../core/text.ts';
 import { PolicyError } from '../../../core/errors.ts';
 import { answerFact, getDealer, retrieveKnowledge, type FactQuestionKind } from '../../operations/dealer-brain/index.ts';
@@ -9,6 +9,21 @@ import { knowledgeContext } from './questions.ts';
 
 const STRUCTURED = new Set(['price', 'inventory', 'finance', 'lease', 'trade_in', 'highlights']);
 export interface QuestionSegment { kind: string; text: string; facts: FactRef[]; question_id: string }
+
+/** Check every catalog-backed claim, including fallback alternatives, against the same customer scope. */
+function structuredFactsApply(ctx: AppContext, dealerId: string, current: ConversationSlots, facts: FactRef[]): boolean {
+  const brands = getDealer(ctx, dealerId).brands.map(normalizeText);
+  return facts.every(fact => {
+    const vehicle = fact.kind === 'vehicle' ? ctx.db.table('vehicles').get(fact.id)
+      : fact.kind === 'inventory' ? ctx.db.table('vehicles').get(ctx.db.table('inventory').get(fact.id)?.vehicle_id ?? '') : undefined;
+    if (!vehicle) return fact.kind !== 'vehicle' && fact.kind !== 'inventory';
+    return brands.includes(normalizeText(vehicle.brand)) &&
+      (!current.brand || normalizeText(vehicle.brand) === normalizeText(current.brand)) &&
+      (!current.model || normalizeText(vehicle.model) === normalizeText(current.model)) &&
+      (!current.trim || normalizeText(vehicle.trim) === normalizeText(current.trim)) &&
+      (current.model_year == null || vehicle.model_year === current.model_year);
+  });
+}
 
 export function answerQuestions(ctx: AppContext, dealerId: string, memory: ConversationMemory, colour: { exterior?: string; interior?: string }) {
   const segments: QuestionSegment[] = [];
@@ -21,16 +36,12 @@ export function answerQuestions(ctx: AppContext, dealerId: string, memory: Conve
         ...(q.kind === 'inventory' && colour.exterior ? { exterior_color: colour.exterior } : {}),
         ...(q.kind === 'inventory' && colour.interior ? { interior_color: colour.interior } : {}),
       });
-      const wrongYear = memory.current.model_year != null && answer.facts.some(f => {
-        const vehicle = f.kind === 'vehicle' ? ctx.db.table('vehicles').get(f.id)
-          : f.kind === 'inventory' ? ctx.db.table('vehicles').get(ctx.db.table('inventory').get(f.id)?.vehicle_id ?? '') : undefined;
-        return vehicle && vehicle.model_year !== memory.current.model_year;
-      });
-      q.status = wrongYear ? 'clarify' : answer.found ? 'ready' : 'missing';
-      push(q, wrongYear ? '您指定年款的门店数据需要顾问单独核实，确认后再答复。' : answer.text, wrongYear ? [] : answer.facts);
-      if (q.kind === 'inventory' && !wrongYear && !answer.found && (colour.exterior || colour.interior)) {
+      const wrongScope = !structuredFactsApply(ctx, dealerId, memory.current, answer.facts);
+      q.status = wrongScope ? 'clarify' : answer.found ? 'ready' : 'missing';
+      push(q, wrongScope ? '您指定车型、年款或配置的门店数据需要顾问单独核实，确认后再答复。' : answer.text, wrongScope ? [] : answer.facts);
+      if (q.kind === 'inventory' && !wrongScope && !answer.found && (colour.exterior || colour.interior)) {
         const alternatives = answerFact(ctx, dealerId, { kind: 'inventory', ...knowledgeContext(memory.current) });
-        if (alternatives.found) segments.push({ kind: q.kind, text: alternatives.text, facts: alternatives.facts, question_id: q.id });
+        if (alternatives.found && structuredFactsApply(ctx, dealerId, memory.current, alternatives.facts)) segments.push({ kind: q.kind, text: alternatives.text, facts: alternatives.facts, question_id: q.id });
       }
       continue;
     }

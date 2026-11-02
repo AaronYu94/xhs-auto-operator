@@ -280,3 +280,38 @@ it('handoff resolution/reopen cannot bypass an existing closed conversation', as
   assert.throws(() => reopenConversationHandoff(s.ctx, r.conversation.id, 'operator:test', '继续核实'), /已关闭/);
   assert.equal(s.ctx.db.table('conversations').require(r.conversation.id).status, 'closed');
 });
+
+it('does not turn a new parking question into the previous warranty topic', async () => {
+  const s = setup();
+  const warranty = publish(s, 'warranty', '保修按官方手册执行。');
+  await s.incoming('宝马i3质保？');
+  const r = await s.incoming('那停车方便吗？');
+  const question = getConversationMemory(s.ctx, r.conversation.id).questions.at(-1)!;
+  assert.equal(question.kind, 'unknown');
+  assert.equal(question.status, 'missing');
+  assert.ok(r.reply_draft);
+  assert.ok(!r.reply_draft.fact_refs.some(f => f.id === warranty.id));
+  assert.doesNotMatch(r.reply_draft.content, /保修按官方手册/);
+});
+
+it('never appends a different model year as a stock alternative to an unavailable colour', async () => {
+  const s = setup();
+  const r = await s.incoming('2025款宝马i3有红色现车吗？');
+  assert.ok(r.reply_draft);
+  const stock = r.reply_draft.fact_refs.filter(f => f.kind === 'inventory');
+  assert.equal(stock.length, 0, '2026 stock must not answer the explicit 2025 request');
+  assert.doesNotMatch(r.reply_draft.content, /现车[1-9]|在途[1-9]/);
+  await approveReply(s.ctx, r.reply_draft.id, 'operator:test');
+});
+
+it('uses a genuine elliptical referent only when the previous turn has one unambiguous topic', async () => {
+  const s = setup();
+  publish(s, 'warranty', '保修按官方手册执行。');
+  await s.incoming('宝马i3质保？');
+  const elliptical = await s.incoming('那它呢？');
+  assert.equal(getConversationMemory(s.ctx, elliptical.conversation.id).questions.at(-1)?.kind, 'warranty');
+  await s.incoming('质保怎么样？充电多久？');
+  const ambiguous = await s.incoming('那它呢？');
+  assert.equal(getConversationMemory(s.ctx, ambiguous.conversation.id).questions.at(-1)?.kind, 'unknown');
+  assert.equal(getConversationMemory(s.ctx, ambiguous.conversation.id).questions.at(-1)?.status, 'missing');
+});

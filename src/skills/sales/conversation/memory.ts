@@ -2,7 +2,7 @@ import type { AppContext } from '../../../app/context.ts';
 import type { Conversation, ConversationMemory, ConversationMessage, ConversationSlots } from '../../../core/types.ts';
 import { NotFoundError, PolicyError, ValidationError } from '../../../core/errors.ts';
 import { newId } from '../../../core/ids.ts';
-import { questionsIn } from './questions.ts';
+import { knowledgeContext, questionsIn } from './questions.ts';
 
 export type { ConversationMemory, ConversationQuestion, ConversationReplyGrounding, ConversationRetrievalEvidence } from '../../../core/types.ts';
 
@@ -38,6 +38,7 @@ export function rememberInbound(ctx: AppContext, conversation: Conversation, mes
     return { memory, stale: true };
   }
   const previous = memory.current;
+  const priorMessageId = memory.latest_message_id;
   if (JSON.stringify(previous) !== JSON.stringify(current)) memory.history.push({ message_id: message.id, at: message.created_at, before: previous, after: current });
   memory.current = current;
   memory.version++;
@@ -47,9 +48,13 @@ export function rememberInbound(ctx: AppContext, conversation: Conversation, mes
   // Historical ready answers from another model remain visible but cannot be mistaken for current answers.
   for (const question of memory.questions) if (question.status === 'ready') { question.status = 'deferred'; question.updated_at = ctx.clock.iso(); }
   for (const question of questionsIn(message.content)) {
-    if (question.kind === 'unknown' && /那|它|这个|多久|呢/.test(question.text)) {
-      const prior = [...memory.questions].reverse().find(q => q.kind !== 'unknown' && q.context.model === current.model);
-      if (prior) question.kind = prior.kind;
+    // Only a pure ellipsis can reuse the immediately preceding turn's single topic.
+    // Content words such as 停车 introduce new work even when prefixed with 那/它.
+    if (question.kind === 'unknown' && /^(?:那|那么)?(?:它|这个|这项)?(?:要|需要|大概|一般)?(?:多久|多长时间|怎么样|如何|呢)[呢呀啊吗么?？。！!\s]*$/.test(question.text)) {
+      const previousQuestions = memory.questions.filter(q => q.message_id === priorMessageId);
+      const prior = previousQuestions[0];
+      if (prior && prior.kind !== 'unknown' && previousQuestions.every(q => q.kind === prior.kind) &&
+          JSON.stringify(knowledgeContext(prior.context)) === JSON.stringify(knowledgeContext(current))) question.kind = prior.kind;
     }
     memory.questions.push({
       id: newId('q'), message_id: message.id, ...question, context: current,
