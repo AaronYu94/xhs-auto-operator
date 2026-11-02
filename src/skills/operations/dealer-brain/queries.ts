@@ -1,3 +1,4 @@
+import { libraryActive } from './library.ts';
 import type { AppContext } from '../../../app/context.ts';
 import { NotFoundError } from '../../../core/errors.ts';
 import type {
@@ -207,7 +208,7 @@ export function isOfferActive(offer: Offer, dealer: Dealer, now: Date): boolean 
 }
 
 export function isKnowledgeActive(row: DealerKnowledge, dealer: Dealer, now: Date): boolean {
-  return isValidAt(row.valid_from, row.valid_until, now, dealerTz(dealer));
+  return libraryActive(row, dealer) && isValidAt(row.valid_from, row.valid_until, now, dealerTz(dealer));
 }
 
 /** Does an offer apply to this vehicle? trim-level → same vehicle; model-level → same model; neither → all. */
@@ -261,7 +262,7 @@ export function getKnowledge(ctx: AppContext, dealerId: string, categories?: Kno
   return ctx.db
     .table('dealer_knowledge')
     .findMany(where, { orderBy: 'category ASC, key ASC' })
-    .filter((k) => (k.dealer_id === null || k.dealer_id === dealerId) && isKnowledgeActive(k, dealer, now));
+    .filter((k) => !Object.hasOwn(k.data, 'library') && (k.dealer_id === null || k.dealer_id === dealerId) && isKnowledgeActive(k, dealer, now));
 }
 
 export function getProhibitedClaims(ctx: AppContext, dealerId: string): ProhibitedClaim[] {

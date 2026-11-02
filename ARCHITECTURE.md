@@ -1235,3 +1235,22 @@ A reply capability refusal is audited as `reply.send_unavailable` (`submitted:fa
 ### Optional vehicle series (2026-11-02)
 
 `Vehicle.series?: string | null` is an independent, human-supplied grouping label, trimmed to at most 40 characters. Migration 22 adds a nullable column; existing rows remain unclassified. `addVehicle`, `updateVehicle`, CSV/JSON vehicle imports and dealer bundle import/export accept it; omitted imports preserve existing values, empty/null clears them. `listVehicleCards` and the vehicle-cards API accept a `series` filter within dealer group/brand scope. The console groups explicit series above model/year/trim; unclassified models keep their existing layout. Unique identity remains group/brand/model/trim/year. Reference assets never infer series, price or stock.
+
+### Versioned brand/store knowledge library (layered brain Task 1)
+
+Dealer Brain exports `saveKnowledgeDocument`, `publishKnowledgeDocument`, `archiveKnowledgeDocument`,
+`listKnowledgeDocuments`, `retrieveKnowledge`, and `KnowledgeDocument`, `KnowledgeDocumentInput`,
+`KnowledgeQuery`, `KnowledgeRetrieval`. Each immutable content revision is a unique dealer_knowledge row
+whose data.library carries logical document ID, version, applicability, publication state, source locator
+and reviewer/time. Transactional writes/audits enforce optimistic latest-version edits and latest-draft
+publication; publication archives prior active evidence. No migration or runtime dependency is introduced.
+Brand scope requires same group and carried brand; store scope requires exact dealer ownership.
+
+Only typed retrieval serves managed documents; legacy getKnowledge excludes them. Deterministic lexical
+ranking retains verbatim passages; omitted applicability yields clarification and different same-topic
+content yields conflict. Official product topic identifiers require brand scope, operational topic identifiers
+require store scope. Managed documents cannot establish structured price/stock/scheduling facts. Existing
+FactRefs use the revision row ID; verifier rechecks publication, scope, validity, verbatim content and conflicts.
+Because verifyClaims takes dealer/text only, conversation callers must additionally rerun scoped retrieval
+against current customer context before review/send; a prose-only reference cannot prove conversational
+model/year/trim/region applicability by itself.

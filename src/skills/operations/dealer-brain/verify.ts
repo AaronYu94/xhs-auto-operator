@@ -1,3 +1,4 @@
+import { libraryDocument, retrieveKnowledge } from './library.ts';
 import type { AppContext } from '../../../app/context.ts';
 import { formatCny, normalizeText } from '../../../core/text.ts';
 import type { Dealer, DealerKnowledge, FactRef, Inventory, Offer, Vehicle } from '../../../core/types.ts';
@@ -419,6 +420,12 @@ function resolveRef(ctx: AppContext, dealer: Dealer, ref: FactRef, now: Date): R
       if (row.group_id !== dealer.group_id || (row.dealer_id !== null && row.dealer_id !== dealer.id))
         return invalid('知识不属于该门店');
       if (!isKnowledgeActive(row, dealer, now)) return invalid(`「${row.title}」不在有效期内`);
+      const document = libraryDocument(row);
+      if (document) {
+        if (!document.content.includes(ref.claim) || !ref.claim.trim()) return invalid('知识引用与原文不符');
+        const result = retrieveKnowledge(ctx, dealer.id, { text: ref.claim, brand: document.brand, model: document.model ?? undefined, model_year: document.model_year ?? undefined, trim: document.trim ?? undefined, region: document.region ?? undefined, topic: document.topic });
+        if (result.status !== 'answered') return invalid('知识需要澄清或存在冲突');
+      }
       return { ref, valid: true, reason: '', knowledge: row, blob: [row.title, row.content, JSON.stringify(row.data)].join('\n') };
     }
     case 'dealer': {
@@ -439,6 +446,7 @@ function resolveRef(ctx: AppContext, dealer: Dealer, ref: FactRef, now: Date): R
 /** Which kinds of Dealer Brain rows can back a claim at all. */
 function kindCompatible(res: ResolvedRef, claim: ExtractedClaim): boolean {
   const kind = res.ref.kind;
+  if (res.knowledge && libraryDocument(res.knowledge)) return false;
   switch (claim.type) {
     case 'inventory':
       return kind === 'inventory';
@@ -464,6 +472,13 @@ function inScope(res: ResolvedRef, subjects: Set<string> | null, byId: Map<strin
   if (!subjects) return true;
   if (res.vehicle) return subjects.has(res.vehicle.id);
   if (res.inventory) return subjects.has(res.inventory.vehicle_id);
+  if (res.knowledge) {
+    const doc = libraryDocument(res.knowledge);
+    if (doc) return [...subjects].every(id => {
+      const vehicle = byId.get(id);
+      return !!vehicle && matchKey(vehicle.brand) === matchKey(doc.brand) && (!doc.model || [vehicle.model, vehicle.model_zh].some(m => matchKey(m) === matchKey(doc.model!))) && (!doc.trim || matchKey(vehicle.trim) === matchKey(doc.trim)) && (!doc.model_year || vehicle.model_year === doc.model_year);
+    });
+  }
   if (res.offer) {
     const offer = res.offer;
     if (offer.vehicle_id) return subjects.has(offer.vehicle_id);

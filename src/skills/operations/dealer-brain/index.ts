@@ -98,3 +98,5 @@ export const skill = defineSkill<{ dealer_id: string; question: FactQuestion }, 
     }
   },
 });
+
+export { saveKnowledgeDocument, publishKnowledgeDocument, archiveKnowledgeDocument, listKnowledgeDocuments, retrieveKnowledge, type KnowledgeDocument, type KnowledgeDocumentInput, type KnowledgeQuery, type KnowledgeRetrieval } from './library.ts';

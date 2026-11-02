@@ -148,3 +148,32 @@ idempotently (snapshot inventory, seed personas).
   Chinese-numeral money, contradicting refs.
 - `test/unit/brain/dealer-brain-roundtrip.test.ts` — every answerFact output (all kinds × models × trims ×
   colours × both dealers) verifies against its own facts; the same text fails once its offers expire.
+
+## Versioned document library
+`saveKnowledgeDocument(ctx,dealerId,input,actor)` creates a new immutable draft revision. Input requires
+`scope: brand|store`, `brand`, `topic`, `title`, `content`, `source`, `source_locator`; optional model,
+model_year, trim, region and validity narrow applicability. Edits require `document_id` and the latest
+`expected_version`. Scope and brand cannot change across revisions. `publishKnowledgeDocument` publishes
+only the latest draft, records reviewer/time and archives its previous published revision;
+`archiveKnowledgeDocument` withdraws a revision. These operations and audits use synchronous transactions.
+`listKnowledgeDocuments` returns accessible history, including drafts and archived versions.
+Brand documents are shared only within group and carried brand; store documents are private.
+
+`retrieveKnowledge(ctx,dealerId,{text,brand?,model?,model_year?,trim?,region?,topic?})` returns
+`{status,text,facts,documents,missing,conflicts}`. Status is answered/missing/clarify/conflict. Retrieval
+uses deterministic word/Chinese-bigram matching weighted by topic/title/body and retains verbatim source
+content. An unspecified applicability discriminator requires clarification, even with one candidate.
+Distinct same-topic content is conservatively conflicting; semantic equivalence is never inferred.
+Configuration/warranty/spec/配置/质保/保修 require brand authority; store/store_policy/business_hours/service/
+delivery/appointment_process/门店/营业时间/交付/预约流程/门店政策 require store authority.
+These operational/official topic identifiers are explicit; other topics retain conflict detection.
+Live price, inventory and appointment availability questions require structured facts.
+
+Managed library revisions live in `dealer_knowledge.data.library` with unique row IDs and kind:knowledge
+refs; no schema migration. Legacy `getKnowledge` excludes managed documents, so legacy answer paths
+cannot bypass retrieval's clarification/conflict rules. Legacy imported knowledge behavior is unchanged.
+Managed refs fail on unpublished/archived/expired/foreign/inconsistent evidence and conflicting sources;
+they never authorize extracted structured money/stock/rate/term/down-payment/date claims.
+`verifyClaims` has no conversation-context argument: callers must rerun retrieval against current model,
+year, trim and region and compare retrieved document IDs before approval/send. Non-numeric prose cannot
+establish current conversation scope through the legacy verifier alone.

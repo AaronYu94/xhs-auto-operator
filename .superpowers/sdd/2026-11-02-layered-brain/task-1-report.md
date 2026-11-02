@@ -1,0 +1,32 @@
+# Task 1 implementation report
+
+Implemented library.ts and index exports: saveKnowledgeDocument, publishKnowledgeDocument,
+archiveKnowledgeDocument, listKnowledgeDocuments, retrieveKnowledge and KnowledgeDocument,
+KnowledgeDocumentInput, KnowledgeQuery, KnowledgeRetrieval. No schema migration or dependencies.
+Managed revisions use immutable dealer_knowledge content rows/data.library metadata; only status/reviewer
+metadata change on publish/archive. Publication supersedes prior published evidence. Source names and
+locators are retained. Actor and optimistic expected_version are required for review/edit respectively.
+
+queries.ts excludes managed documents from legacy getKnowledge entirely, preventing legacy generic
+answerFact paths from bypassing clarification/conflicts; isKnowledgeActive additionally enforces managed
+publication, scope and authority. verify.ts rejects withdrawn/expired/foreign/forged/conflicting refs and
+prevents managed document text from backing extracted structured claims. Managed retrieval rejects live
+price/stock/appointment availability requests with missing structured_facts. Official product and store
+operational topic classifications are documented in dealer-brain/SKILL.md and ARCHITECTURE.md.
+
+Verification:
+- node --test test/unit/brain/knowledge-library.test.ts — 6 passed.
+- node --test test/unit/brain/*.test.ts — 84 passed, 0 failed.
+- npm run typecheck — passed.
+
+Tests cover brand inheritance, foreign group/store/brand denial, model/year/trim/region clarification,
+expiry, revisions/review/publish/archive, optimistic conflict, sources, contradictory same-topic sources,
+authority, stale/forged refs and unsupported financial evidence. Initial compilation exposed use of
+transaction rather than the repository's tx API; corrected before passing verification.
+
+Boundaries: deterministic lexical/Chinese-bigram retrieval, no semantic search. Different same-topic
+content conservatively conflicts even if semantically compatible. Topic authority classification uses
+explicit topic identifiers, not inference from arbitrary text. Legacy verifyClaims receives no customer
+context: Task 2 must rerun retrieveKnowledge against current memory and compare returned document IDs
+before review/send, especially for nonnumeric prose. Source authority is operator-reviewed brand/store
+classification; no external source authenticity verification is claimed. No UI, network or outbound actions.
