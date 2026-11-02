@@ -11,7 +11,7 @@ import { SimulationXhsProvider } from '../../src/providers/xhs/simulation.ts';
 import { createTestContext } from '../helpers/context.ts';
 import { loadDealerFixture, dealerIdByKey } from '../helpers/fixtures.ts';
 
-for (const text of ['广西鸿蒙智行，问届、智届客户', '浙江岚图客户', '浙江新能源客户', '浙江宝马X3与问界M7比较的客户']) {
+for (const text of ['广西鸿蒙智行，问届、智届客户', '浙江岚图客户', '浙江新能源客户', '浙江宝马新能源客户', '浙江宝马i3新能源客户', '浙江宝马纯电客户', '浙江宝马X3与问界M7比较的客户']) {
   it(`workflow searches only its generated scope: ${text}`, async () => {
     const ctx = createTestContext();
     try {
@@ -43,6 +43,11 @@ for (const text of ['广西鸿蒙智行，问届、智届客户', '浙江岚图�
       assert.ok(calls.every((query) => allowed.includes(query)));
       assert.ok(!calls.some((query) => /惠州|杭州/.test(query)));
       assert.deepEqual(planned.search_area, { city: null, province: goal.spec.province });
+      if (/宝马(?:i3)?(?:新能源|纯电)/.test(text)) {
+        assert.ok(calls.every((q) => q.includes(text.includes('纯电') ? '纯电车' : '新能源车')));
+        assert.ok(calls.some((q) => q.includes('i3')));
+        assert.ok(calls.every((q) => !/X3|3系|5系/.test(q)), calls.join('、'));
+      }
       if (text.includes('新能源')) {
         assert.equal(goal.spec.category, 'new_energy');
         assert.ok(calls.every((q) => q.includes('新能源车')));
@@ -103,5 +108,42 @@ it('a paused workflow keeps the confirmed area when goal/store data changes befo
     assert.ok(calls.every((q) => q.includes('岚图') && !q.includes('惠州')));
     const snapshot = ctx.db.table('audit_events').findMany({ action: 'discovery.scope_selected' }).at(-1)!;
     assert.deepEqual(snapshot.details.search_area, { city: null, province: '浙江' });
+  } finally { ctx.db.close(); }
+});
+
+for (const text of ['浙江宝马X3新能源客户', '浙江宝马X3纯电客户']) {
+  it(`incompatible model/category stops before any provider search: ${text}`, async () => {
+    const ctx = createTestContext();
+    try {
+      const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+      const dealer = ctx.db.table('dealers').require(dealerId);
+      const at = ctx.clock.iso();
+      const goal = ctx.db.table('operator_goals').insert({ id: newId('goal'), dealer_id: dealerId, text,
+        spec: parseGoal(text, dealer, ctx.clock.now()), status: 'active', plan: [], created_at: at, updated_at: at });
+      const provider = new SimulationXhsProvider(ctx.clock, { notes: [], profiles: [], inbox_scripts: [] });
+      const calls: string[] = [];
+      provider.searchNotes = async (query) => { calls.push(query); return { ok: true, data: [] }; };
+      ctx.xhs = provider;
+      const engine = new WorkflowEngine([{ name: 'incompatible', description: '', steps: [ensureQueriesStep('goal'), discoverStep()] }]);
+      const run = await engine.start(ctx, 'incompatible', {}, { trigger: 'goal', dealer_id: dealerId, goal_id: goal.id });
+      assert.equal(run.status, 'FAILED');
+      assert.match(run.error ?? '', /能源类型.*补充车型或调整搜索范围/);
+      assert.deepEqual(calls, []);
+      assert.equal(ctx.db.table('search_queries').count(), 0);
+    } finally { ctx.db.close(); }
+  });
+}
+
+it('natural unresolved brand requests require correction while plain geographic goals remain generic', () => {
+  const ctx = createTestContext();
+  try {
+    const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+    const dealer = ctx.db.table('dealers').require(dealerId);
+    assert.throws(() => parseGoal('浙江未收录品牌客户', dealer, ctx.clock.now()), /未识别品牌.*请补充/);
+    assert.equal(ctx.db.table('search_queries').count(), 0);
+    const goal = parseGoal('浙江客户', dealer, ctx.clock.now());
+    assert.equal(goal.province, '浙江');
+    assert.equal(goal.brand, undefined);
+    assert.ok(generateQueries(ctx, { dealer_id: dealerId, goal }).length > 0);
   } finally { ctx.db.close(); }
 });

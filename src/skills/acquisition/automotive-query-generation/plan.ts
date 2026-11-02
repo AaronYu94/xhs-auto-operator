@@ -153,6 +153,7 @@ export interface QueryPlanTargets {
   /** the goal is about competitor shoppers only (no store model named): store-model words would miss its people */
   competitor_focus: boolean;
   category?: GoalSpec['category'];
+  category_only?: boolean;
   city: string | null;
   province: string | null;
   location_source: 'goal' | 'dealer';
@@ -404,11 +405,23 @@ function buildModelTarget(
   };
 }
 
+function matchesCategory(powertrain: string | undefined, category: GoalSpec['category']): boolean {
+  if (!category) return true;
+  return category === 'electric' ? powertrain === 'EV' : powertrain === 'EV' || powertrain === 'PHEV' || powertrain === 'EREV';
+}
+
 /** Resolve brand, models, location and offers for a goal from Dealer Brain rows. */
 export function resolveQueryTargets(ctx: AppContext, dealer: Dealer, goal: GoalSpec): QueryPlanTargets {
   const vehicles = carriedVehicles(ctx, dealer);
   const goalBrand = goal.brand?.trim() ? resolveGoalBrand(goal.brand.trim(), dealer, vehicles) : null;
-  const scoped = goalBrand ? vehicles.filter((veh) => veh.brand === goalBrand) : vehicles;
+  const brandVehicles = goalBrand ? vehicles.filter((veh) => veh.brand === goalBrand) : vehicles;
+  const namedScope = Boolean(goalBrand || goal.models.length || goal.competitors?.length);
+  const scoped = goal.category && namedScope
+    ? brandVehicles.filter((veh) => matchesCategory(typeof veh.specs.powertrain === 'string' ? veh.specs.powertrain : getModelInfo(veh.model)?.powertrain, goal.category))
+    : brandVehicles;
+  if (goal.category && goalBrand && scoped.length === 0) {
+    throw new ValidationError('goal.category', '所选品牌没有可确认符合能源类型的车型，请补充车型或调整搜索范围');
+  }
   const carriedIds = new Set(scoped.map((veh) => veh.id));
   const stock = findInventory(ctx, dealer.id, { statuses: ['in_stock', 'in_transit'] }).filter((m) =>
     carriedIds.has(m.vehicle.id),
@@ -431,6 +444,7 @@ export function resolveQueryTargets(ctx: AppContext, dealer: Dealer, goal: GoalS
         if (canonical && canonical !== name) matches = carriedMatches(canonical);
       }
       if (matches.length === 0) {
+        if (goal.category) throw new ValidationError('goal.category', `车型「${name}」无法确认符合所选能源类型，请补充车型或调整搜索范围`);
         if (!skipped.includes(name)) skipped.push(name);
         continue;
       }
@@ -502,6 +516,8 @@ export function resolveQueryTargets(ctx: AppContext, dealer: Dealer, goal: GoalS
     brands,
     competitors,
     competitor_focus: competitors.length > 0 && goalModels.length === 0,
+    category: goal.category,
+    category_only: Boolean(goal.category && !namedScope),
     ...location,
     area: resolveArea(ctx, dealer, location.province),
     model_source: modelSource,
@@ -517,7 +533,12 @@ function resolveCompetitorTargets(goal: GoalSpec, own: ModelTarget[]): Competito
     const info = getBrandInfo(c.brand);
     if (!info || out.some((x) => x.brand === info.brand)) continue;
     const named = c.models.map((m) => getModelInfo(m)).filter((m): m is NonNullable<typeof m> => m !== undefined && m.brand === info.brand);
-    const list = named.length > 0 ? named : modelsOfBrand(info.brand).slice(0, MAX_COMPETITOR_GOAL_MODELS);
+    const candidates = named.length > 0 ? named : modelsOfBrand(info.brand);
+    const eligible = candidates.filter((m) => matchesCategory(m.powertrain, goal.category));
+    if (goal.category && (eligible.length === 0 || (c.models.length > 0 && eligible.length !== c.models.length))) {
+      throw new ValidationError('goal.category', `无法确认${info.brand_zh}目标车型符合所选能源类型，请补充车型或调整搜索范围`);
+    }
+    const list = named.length > 0 ? eligible : eligible.slice(0, MAX_COMPETITOR_GOAL_MODELS);
     out.push({
       brand: info.brand,
       brand_zh: info.brand_zh,
@@ -575,7 +596,7 @@ function cashNote(m: ModelTarget): string {
 /** Build every template query for the resolved targets (deduplicated by queryKey, spec §5 class order). */
 export function buildPlannedQueries(t: QueryPlanTargets): PlannedQuery[] {
   const b = new PlanBuilder();
-  if (t.category) {
+  if (t.category_only) {
     const label = t.category === 'electric' ? '纯电车' : '新能源车';
     const area = t.city ?? t.province;
     const why = `经营目标指定${label}买家，不限本店品牌；搜索地域与门店服务地域独立，明确异地买家仍按地域评分规则判断是否合格`;
@@ -618,7 +639,7 @@ export function buildPlannedQueries(t: QueryPlanTargets): PlannedQuery[] {
   // COMPETITOR
   for (const m of allModels) {
     const base = { query_class: 'competitor' as const, brand: m.brand, model: m.model, location: null, boost: m.priority };
-    for (const c of competitorsOf(m.brand, m.model).slice(0, MAX_COMPETITORS_PER_MODEL)) {
+    for (const c of competitorsOf(m.brand, m.model).filter((c) => matchesCategory(getModelInfo(c.model)?.powertrain, t.category)).slice(0, MAX_COMPETITORS_PER_MODEL)) {
       const compLabel = modelShortLabel(c.model);
       const compFull = modelDisplayName(c.brand, c.model, 'zh');
       const why = `${compFull}是${m.full_name}的主要竞品（汽车词库竞品关系），对比中的买家处于比较阶段${boostNote(m, src)}`;
@@ -827,7 +848,8 @@ function planEvidence(t: QueryPlanTargets): Evidence[] {
 /** Resolve targets and build the (unpersisted) query plan for a goal. */
 export function buildQueryPlan(ctx: AppContext, dealer: Dealer, goal: GoalSpec): QueryPlan {
   const targets = resolveQueryTargets(ctx, dealer, goal);
-  if (goal.category && !goal.brand && goal.models.length === 0 && !goal.competitors?.length) targets.category = goal.category;
-  const queries = buildPlannedQueries(targets);
+  const queries = buildPlannedQueries(targets).map((q) => goal.category && !targets.category_only
+    ? { ...q, text: `${q.text} ${goal.category === 'electric' ? '纯电车' : '新能源车'}`, generation_reason: `${q.generation_reason}；能源类型以目标范围为准` }
+    : q);
   return { targets, queries, evidence: planEvidence(targets) };
 }

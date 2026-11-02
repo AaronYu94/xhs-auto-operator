@@ -160,5 +160,9 @@ it('explicit categories, province scope and unknown explicit brands remain visib
   assert.ok(spec.notes?.some((n) => n.includes('插混和增程')));
   assert.equal(parseGoal('浙江纯电客户', dealer, NOW).category, 'electric');
   assert.throws(() => parseGoal('浙江品牌：未收录品牌客户', dealer, NOW), /未识别品牌.*请补充/);
+  assert.throws(() => parseGoal('浙江未收录品牌客户', dealer, NOW), /未识别品牌.*请补充/);
+  assert.equal(parseGoal('浙江客户', dealer, NOW).province, '浙江');
+  assert.equal(parseGoal('浙江本店品牌客户', dealer, NOW).province, '浙江');
+  assert.equal(parseGoal('浙江宝马新能源客户', dealer, NOW).category, 'new_energy');
   assert.deepEqual(parseGoal('广西关注问届和智届的客户', dealer, NOW).competitors?.map((c) => c.brand), ['AITO', 'Luxeed']);
 });

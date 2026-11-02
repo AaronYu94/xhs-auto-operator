@@ -1032,3 +1032,10 @@ slots with unrelated queries. Unknown/foreign goal IDs and foreign query IDs fai
 Before provider calls, `discovery.scope_selected` records the selected query IDs/texts and search area on the run-bound
 audit event. Workflow outputs and audit events are historical snapshots; goal/catalog edits do not rebuild them.
 A discovery batch executes its selected query text snapshots and fixed area even if rows change between calls.
+
+Named brand/model/category intersections are binding too: catalog powertrain (lexicon fallback) must satisfy the goal;
+new_energy accepts EV/PHEV/EREV and electric only EV. Incompatible or unconfirmed explicit models/competitors fail with
+visible scope correction rather than dropping the category or model. Brand/category scope with no eligible catalog
+models also requires correction. Named-category query texts include the energy category, and fuel competitors are
+excluded. Detectable unresolved explicit brand intent, including ordinary `浙江未收录品牌客户`, raises a Chinese scope
+clarification before fallback; plain geographic goals and references to 本店品牌 remain valid generic goals.

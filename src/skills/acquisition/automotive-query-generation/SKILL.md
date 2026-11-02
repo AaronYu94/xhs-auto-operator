@@ -208,3 +208,11 @@ Run: `node --test test/unit/query-generation/*.test.ts`
   A shared text retains its original goal_id but participates in the current goal through its generated ID membership.
 - Search area does not redefine the dealer service area or §5.2 qualification cap.
 - Regression: `test/integration/goal-query-scope.test.ts`, including prior 惠州 queries and shared query rows.
+
+### Named category intersections
+
+Category is preserved alongside explicit brands/models. Eligible catalog models and competitor expansions must have
+confirmed matching powertrain (catalog specs first, lexicon fallback); named incompatible/unconfirmed models and brands
+with no eligible catalog models fail `goal.category` with Chinese scope correction. Named-category query texts keep an
+explicit energy keyword so generic brand/location templates cannot silently widen to fuel buyers. EV-only goals exclude
+PHEV/EREV; new_energy includes them. Regression workflow cases cover 宝马新能源, 宝马i3新能源, 宝马纯电 and X3 conflicts.
