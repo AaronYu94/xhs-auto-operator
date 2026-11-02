@@ -428,7 +428,12 @@ export async function sendReply(ctx: AppContext, messageId: string, actor: strin
   requireReplyKnown(ctx, messageId);
   guardReply(ctx, { lead: current.lead, account: current.account, text: current.message.content, facts: current.message.fact_refs });
   requireAccountDuty(ctx, current.account.id, 'sales');
-  if (report.capabilities.send_messages.status !== 'AVAILABLE') return current.message;
+  if (report.capabilities.send_messages.status !== 'AVAILABLE') {
+    const capability = report.capabilities.send_messages;
+    ctx.audit.event({ actor: who, action: 'reply.send_unavailable', entity_type: 'conversation_message', entity_id: messageId,
+      details: { status: capability.status, reason: capability.reason, checked_at: report.checked_at, submitted: false } });
+    return current.message;
+  }
   ctx.db.tx(() => {
     requireReplyKnown(ctx, messageId);
     requireAccountSendIdle(ctx, current.account.id);

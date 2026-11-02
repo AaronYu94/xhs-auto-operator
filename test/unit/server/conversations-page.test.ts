@@ -548,3 +548,27 @@ it('account-filtered threads keep sent history, inbound account and outreach res
 
   } finally {ctx.db.close();}
 });
+
+for (const action of ['reply.send_started', 'reply.send_failed']) it(`hides copy/paste while ${action} needs reconciliation`, () => {
+  const ctx = createTestContext();
+  const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+  const { conversationId } = seedContacted(ctx, dealerId, 'locked-reply', '到店看看');
+  seedDraft(ctx, conversationId, 'msg_locked', '欢迎到店看看。');
+  ctx.audit.event({ actor: 'operator:test', action, entity_type: 'conversation_message', entity_id: 'msg_locked', details: { status: 'REQUIRES_REVIEW' } });
+  const html = renderThread(ctx, conversationId);
+  assert.doesNotMatch(html, /data-reply-copy|data-reply-paste|data-conversation-action="send"/);
+  if (action === 'reply.send_started') assert.match(html, /data-conversation-action="mark-sent"[^>]*disabled/);
+  else assert.match(html, /data-conversation-action="mark-sent"/);
+});
+
+for (const status of ['UNAVAILABLE', 'REQUIRES_AUTH', 'REQUIRES_REVIEW']) it(`shows non-submitted capability ${status} safely with a recheck action`, () => {
+  const ctx = createTestContext();
+  const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+  const { conversationId } = seedContacted(ctx, dealerId, 'cap-reply', '到店看看');
+  seedDraft(ctx, conversationId, 'msg_cap', '欢迎到店看看。');
+  ctx.audit.event({ actor: 'operator:test', action: 'reply.send_unavailable', entity_type: 'conversation_message', entity_id: 'msg_cap', details: { status, reason: 'XHS_DM_SENDER http://127.0.0.1:18060/mcp', submitted: false } });
+  const html = renderThread(ctx, conversationId);
+  assert.match(html, /未提交/); assert.match(html, /这次没有提交回复/); assert.match(html, /重新检测并尝试发送/);
+  assert.doesNotMatch(html, /发送结果待确认|XHS_DM_SENDER|127\.0\.0\.1:18060/);
+  assert.match(html, status === 'REQUIRES_AUTH' ? /重新扫码登录/ : status === 'REQUIRES_REVIEW' ? /人工确认/ : /当前无法通过系统发送/);
+});

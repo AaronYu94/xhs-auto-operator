@@ -1,5 +1,6 @@
+import type { CapabilityStatus } from '../../core/types.ts';
 import type { AppContext } from '../../app/context.ts';
-import { humanProblem } from '../humanize.ts';
+import { humanCapability, humanProblem } from '../humanize.ts';
 
 export interface ReplyState {
   kind: 'draft' | 'manual' | 'failed' | 'uncertain';
@@ -7,6 +8,7 @@ export interface ReplyState {
   description: string;
   canSend: boolean;
   submitting?: boolean;
+  sendLabel?: string;
 }
 
 const RETRY_FALLBACK = '这条回复未发出，可以重试发送。';
@@ -41,19 +43,26 @@ export function replyState(ctx: AppContext, messageId: string): ReplyState {
   const [event] = ctx.db.all<{ action: string; details: string }>(
     `SELECT action, details FROM audit_events
       WHERE entity_type = 'conversation_message' AND entity_id = ?
-        AND action IN ('reply.approved', 'reply.send_failed', 'reply.send_started')
+        AND action IN ('reply.approved', 'reply.send_failed', 'reply.send_started', 'reply.send_unavailable')
       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
     messageId,
   );
   if (!event) return { kind: 'draft', title: '待审核', description: '回复草稿尚未发送。', canSend: true };
 
   const details = parseDetails(event.details);
+  if (event.action === 'reply.send_unavailable') {
+    const status: CapabilityStatus = details.status === 'REQUIRES_AUTH' ? 'REQUIRES_AUTH' : details.status === 'REQUIRES_REVIEW' ? 'REQUIRES_REVIEW' : 'UNAVAILABLE';
+    return { kind: 'manual', title: status === 'REQUIRES_AUTH' ? '账号需登录 · 未提交' : status === 'REQUIRES_REVIEW' ? '发送能力需确认 · 未提交' : '暂不能发送 · 未提交',
+      description: `${humanCapability('send_messages', status, typeof details.reason === 'string' ? details.reason : null)}。这次没有提交回复；请到账号页处理后重新检测，也可用负责账号人工发送后登记。`,
+      canSend: true, sendLabel: '重新检测并尝试发送' };
+  }
   if (event.action === 'reply.send_started') return { kind: 'uncertain', title: '正在发送，等待结果', description: '这条回复正在提交，请等待结果，不要另发或登记。', canSend: false, submitting: true };
   if (event.action === 'reply.approved' && details.manual_send_required === true) {
     return {
       kind: 'manual',
       title: '已审核 · 待发送',
-      description: '可单独发送；也可复制到小红书，发出后再登记。',
+      description: '发送能力尚未检测。可检测后尝试发送；也可复制到小红书，发出后再登记。',
+      sendLabel: '检测并尝试发送',
       canSend: true,
     };
   }

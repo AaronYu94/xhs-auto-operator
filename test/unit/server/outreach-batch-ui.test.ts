@@ -49,3 +49,31 @@ for (const status of ['applied', 'blocked']) it(`batch ${status} results preserv
   assert.equal(feedback.hidden, false);
   assert.doesNotMatch(CONVERSATION_CSS, /\[data-completed\]\s+\[data-batch-description\]\s*\{[^}]*display\s*:\s*none/);
 });
+
+it('a reply fetch interruption freezes send, registration and copy/paste until refresh', async () => {
+  const handlers: ((event: unknown) => unknown)[] = [];
+  const control = (action = ''): any => ({ dataset: { conversationAction: action }, disabled: false, hidden: false, textContent: action,
+    setAttribute() {}, removeAttribute(name: string) { delete this[name]; }, closest(selector: string) { return selector === '[data-conversation-action]' && action ? this : selector === '[data-reply-draft]' ? draft : null; } });
+  const send = control('send'), approve = control('approve'), manual = control('mark-sent'), confirm = control('confirm-manual'), copy = control(), paste = control();
+  paste.href = 'https://www.xiaohongshu.com/explore'; send.dataset.url = '/api/messages/msg/send';
+  const controls = [send, approve, manual, confirm, copy];
+  const input = { value: '欢迎到店看看。', readOnly: false, setCustomValidity() {}, reportValidity: () => true };
+  const feedback = { hidden: true, textContent: '', replaceChildren() {}, append() {}, focus() {} };
+  const confirmation = { hidden: true };
+  const warning = { hidden: true };
+  const draft: any = { dataset: { replyState: 'manual' }, setAttribute() {}, removeAttribute() {},
+    querySelector: (selector: string) => ({ textarea: input, '.cv-reply-feedback': feedback, '.cv-manual-confirm': confirmation, '.cv-edit-warning': warning, '[data-conversation-action=mark-sent]': manual }[selector]),
+    querySelectorAll: (selector: string) => selector === 'button' ? controls : selector === '[data-conversation-action],[data-reply-copy]' ? controls : selector === '[data-reply-copy],[data-reply-paste]' ? [copy, paste] : [] };
+  const page = { dataset: {}, addEventListener: (kind: string, handler: (event: unknown) => unknown) => { if (kind === 'click') handlers.push(handler); },
+    querySelector: () => null, querySelectorAll: (selector: string) => selector === '[data-reply-draft]' ? [draft] : [] };
+  let requests = 0;
+  runInNewContext(CONVERSATION_JS, { document: { querySelector: () => page, addEventListener() {}, createElement: () => ({}) },
+    location: { href: '/conversations/conv' }, WeakMap, TypeError, fetch: async () => { requests++; throw new TypeError('network lost'); } });
+  for (let click = 0; click < 3; click++) for (const handler of handlers) await handler({ target: send });
+  assert.equal(requests, 1);
+  assert.equal(draft.dataset.replyUncertain, 'true');
+  assert.equal(input.readOnly, true);
+  for (const button of controls) assert.equal(button.disabled, true);
+  assert.equal(copy.hidden, true); assert.equal(paste.hidden, true); assert.equal(paste.href, undefined);
+  assert.equal(confirmation.hidden, true);
+});

@@ -452,3 +452,17 @@ it('does not submit stale approval or mutated draft after async capability check
   await approveReply(s.ctx, id, 'operator:other', '欢迎到店看看。');
   release(); await assert.rejects(pending, policyCode('reply_changed')); assert.equal(calls, 0);
 });
+
+it('capability refusal records a non-submitted check and can be explicitly rechecked later', async () => {
+  const s = setup(); contactedLead(s);
+  const r = await inbound(s, '35L现在什么价？'); const id = r.reply_draft!.id;
+  await approveReply(s.ctx, id, 'operator:test');
+  let calls = 0; s.ctx.xhs.sendMessage = async () => { calls++; throw new Error('must not submit'); };
+  assert.equal((await sendReply(s.ctx, id, 'operator:test')).status, 'draft');
+  const event = s.ctx.db.table('audit_events').findOne({ action: 'reply.send_unavailable', entity_id: id });
+  assert.equal(event?.details.submitted, false); assert.equal(event?.details.status, 'UNAVAILABLE');
+  assert.equal(calls, 0);
+  assert.equal(messageQueue(s.ctx, s.hz).find(item => item.id === id)?.bucket, 'ready');
+  s.ctx.xhs = SimulationXhsProvider.fromFile(s.ctx.clock, undefined, { send_messages: true, account_platform_ids: s.internalToPlatform });
+  assert.equal((await sendReply(s.ctx, id, 'operator:test')).status, 'sent');
+});

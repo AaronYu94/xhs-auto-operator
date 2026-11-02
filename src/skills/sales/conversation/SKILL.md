@@ -107,3 +107,5 @@ WeChat is unambiguous. This helper does not change accepted phone recognition.
 
 ## Explicit reply delivery safety
 `approveReply` is always review only, binding exact content and account in audit; `sendReply(ctx, messageId, actor)` (skill action `send_reply`, POST `/api/messages/:id/send`) alone submits. It revalidates current draft, approval, ownership and facts after capability checks. Both DM paths share durable account exclusion. Active submissions block review and manual registration; unknown/receipt-free/thrown submissions block further send/review until human reconciliation. No automatic send behavior is restored.
+
+If explicit send capability is unavailable, `reply.send_unavailable` records status, reason, check time and `submitted:false`; approval remains valid and a later explicit send rechecks capability. This event is never a delivery attempt or uncertain delivery. Console copy distinguishes unchecked, login required and temporarily unavailable capability. Unknown/submitting drafts hide copy/paste; a browser request with an unknown outcome freezes all draft delivery controls until refresh.
