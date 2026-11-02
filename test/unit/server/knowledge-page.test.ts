@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { knowledgePage, sourceLocator } from '../../../src/server/pages/knowledge.ts';
+import { knowledgePage, sourceLocator, knowledgeState, knowledgeTopicLabel } from '../../../src/server/pages/knowledge.ts';
 import { conversationContext } from '../../../src/server/pages/conversation-context.ts';
 import { KNOWLEDGE_JS } from '../../../src/server/knowledge-assets.ts';
 import type { PageEnv } from '../../../src/server/pages/shell.ts';
 import type { RequestContext } from '../../../src/server/http.ts';
-import { saveKnowledgeDocument } from '../../../src/skills/operations/dealer-brain/index.ts';
+import { saveKnowledgeDocument, publishKnowledgeDocument } from '../../../src/skills/operations/dealer-brain/index.ts';
 import { SimulationXhsProvider } from '../../../src/providers/xhs/simulation.ts';
 import { getConversationMemory, resolveConversationHandoff } from '../../../src/skills/sales/conversation/index.ts';
 import { createTestContext } from '../../helpers/context.ts';
@@ -72,4 +72,54 @@ it('imports UTF-8 text safely, keeps the original source text and rejects invali
 it('fixture refuses a non-simulation context before any persistent import', async () => {
   const ctx=createTestContext();
   try {await assert.rejects(seedKnowledgeDemo(ctx),/simulation provider/);assert.equal(ctx.db.table('dealer_groups').count(),0);} finally {ctx.db.close();}
+});
+
+
+it('labels same-day instant windows and local date boundaries consistently with retrieval', () => {
+  const ctx = createTestContext();
+  const fixture = loadDealerFixture(ctx), dealer = dealerIdByKey(fixture, 'hz-bmw');
+  const d = saveKnowledgeDocument(ctx, dealer, { scope: 'brand', brand: 'BMW', topic: 'warranty', title: '已过期时间戳资料', content: '按对应手册核实。', source: '手册', source_locator: 'manual.md', valid_from: '2026-09-12T08:00:00+08:00', valid_until: '2026-09-12T09:00:00+08:00' }, 'test');
+  const published = publishKnowledgeDocument(ctx, dealer, d.id, 'reviewer');
+  const now = ctx.clock.now();
+  assert.equal(knowledgeState(published, now, 'Asia/Shanghai'), '已过期');
+  assert.equal(knowledgeState({ ...published, valid_from: '2026-09-12T11:00:00+08:00', valid_until: null }, now, 'Asia/Shanghai'), '未生效');
+  assert.equal(knowledgeState({ ...published, valid_from: '2026-09-12', valid_until: '2026-09-12' }, now, 'Asia/Shanghai'), '已发布');
+  assert.equal(knowledgeState({ ...published, valid_from: null, valid_until: '2026-09-11' }, now, 'Asia/Shanghai'), '已过期');
+  assert.equal(knowledgeState({ ...published, valid_from: '2026-09-13', valid_until: null }, now, 'Asia/Shanghai'), '未生效');
+  const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
+  const html = String(knowledgePage(env, { query: new URLSearchParams({ dealer, status: 'expired' }), params: {}, req: { headers: {} } } as unknown as RequestContext).html);
+  assert.match(html, /已过期时间戳资料/);
+  for (const [topic, label] of [['storepolicy', '门店政策'], ['businesshours', '营业时间'], ['appointmentprocess', '预约流程']]) assert.equal(knowledgeTopicLabel(topic), label);
+  ctx.db.close();
+});
+
+it('requires explicit in-page acknowledgement, supports cancel/Escape, and only submits the chosen transition', async () => {
+  const handlers: Record<string, (event: any) => Promise<void>> = {};
+  const element = () => ({ textContent: '', hidden: false, checked: false, disabled: false, focused: false, attrs: {} as Record<string, string>, focus() { this.focused = true; }, setAttribute(k: string, v: string) { this.attrs[k] = v; }, removeAttribute(k: string) { delete this.attrs[k]; } });
+  const controls = Object.fromEntries(['title','description','ack-label','ack','submit','cancel'].map(k => [`[data-confirm-${k}]`, element()]));
+  controls['[data-knowledge-feedback]'] = element();
+  const panel = { hidden: true, querySelector: (key: string) => controls[key] };
+  const publish = { ...element(), dataset: { knowledgeTransition: 'publish', url: '/publish' } };
+  const archive = { ...element(), dataset: { knowledgeTransition: 'archive', url: '/archive' } };
+  const requests: string[] = []; let reloads = 0;
+  runInNewContext(KNOWLEDGE_JS, { document: { addEventListener: (name: string, fn: any) => { handlers[name] = fn; }, querySelector: () => panel }, fetch: async (url: string) => { requests.push(url); return { ok: true, json: async () => ({}) }; }, location: { reload: () => { reloads++; } } });
+  const click = (selector: string, target: any) => handlers.click({ target: { closest: (key: string) => key === selector ? target : null } });
+  await click('[data-knowledge-transition]', publish);
+  assert.equal(panel.hidden, false); assert.equal(controls['[data-confirm-submit]'].disabled, true); assert.equal(controls['[data-confirm-ack]'].focused, true);
+  await click('[data-confirm-submit]', controls['[data-confirm-submit]']); assert.equal(requests.length, 0);
+  await click('[data-confirm-cancel]', controls['[data-confirm-cancel]']); assert.equal(panel.hidden, true); assert.equal(publish.focused, true); assert.equal(requests.length, 0);
+  await click('[data-knowledge-transition]', archive);
+  await handlers.keydown({ key: 'Escape', preventDefault() {} }); assert.equal(panel.hidden, true); assert.equal(requests.length, 0);
+  await click('[data-knowledge-transition]', publish);
+  controls['[data-confirm-ack]'].checked = true;
+  await handlers.change({ target: { matches: () => true, checked: true, closest: () => panel } });
+  await click('[data-confirm-submit]', controls['[data-confirm-submit]']);
+  assert.deepEqual(requests, ['/publish']); assert.equal(reloads, 1);
+  // Reload replaces the page; reset the stub to exercise the independent archive path.
+  publish.disabled = false; controls['[data-confirm-cancel]'].disabled = false;
+  await click('[data-knowledge-transition]', archive);
+  assert.equal(controls['[data-confirm-ack-label]'].hidden, true);
+  await click('[data-confirm-submit]', controls['[data-confirm-submit]']);
+  assert.deepEqual(requests, ['/publish', '/archive']); assert.equal(reloads, 2);
+  assert.doesNotMatch(KNOWLEDGE_JS, /\bconfirm\(/);
 });

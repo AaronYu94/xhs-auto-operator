@@ -56,10 +56,10 @@ it('distinguishes appointment procedures from live appointment availability', ()
   const { ctx, hz } = setup();
   const d = save(ctx, hz, { ...input, scope: 'store', topic: 'appointment_process', title: '预约流程 / appointment booking process', content: 'To book an appointment, contact the service desk. 预约流程：联系服务台提交意向，等待确认。' }, 'a');
   publish(ctx, hz, d.id, 'a');
-  for (const text of ['How do I book an appointment?', 'What is the booking process?', 'How do I schedule a visit?', '预约流程是什么？', '怎么预约？']) {
+  for (const text of ['How do I book an appointment?', 'What is the booking process?', 'How do I schedule a visit?', 'How do I schedule this visit?', '预约流程是什么？', '怎么预约？']) {
     assert.equal(retrieve(ctx, hz, { text, topic: 'appointment_process' }).status, 'answered', text);
   }
-  for (const text of ['Are appointment slots available?', 'Can I book an appointment tomorrow?', 'Is there an appointment at 3pm?', '明天能预约吗？', '现在还有预约名额吗？', '周五可以预约吗？']) {
+  for (const text of ['Are appointment slots available?', 'Can I book an appointment tomorrow?', 'Is there an appointment at 3pm?', 'Can I schedule this Friday?', 'Can I schedule next week?', 'Can I book a visit on 2026-09-13?', 'Can I schedule November 3?', '明天能预约吗？', '现在还有预约名额吗？', '周五可以预约吗？']) {
     const result = retrieve(ctx, hz, { text, topic: 'appointment_process' });
     assert.equal(result.status, 'missing', text);
     assert.deepEqual(result.missing, ['structured_facts'], text);
@@ -72,3 +72,21 @@ it('validates exported retrieval query text and topic at runtime', () => {
     assert.throws(() => retrieve(ctx, hz, query as never), (error: unknown) => error instanceof Error && error.name === 'ValidationError');
   }
 });
+
+for (const topic of ['store', 'store_policy', 'business_hours', 'service', 'delivery', 'appointment_process', '门店', '营业时间', '交付', '预约流程', '门店政策']) {
+  it(`enforces store authority for ${topic}, including persisted normalized wrong-scope rows`, () => {
+    const { ctx, hz, sh } = setup();
+    const wrong = save(ctx, hz, { ...input, topic }, 'a');
+    assert.throws(() => publish(ctx, hz, wrong.id, 'a'), /权威来源/);
+    // Simulate a revision published before the topic normalization fix.
+    ctx.db.table('dealer_knowledge').update(wrong.id, { data: { library: { ...wrong, topic: topic.replaceAll('_', ''), status: 'published', reviewed_by: 'a', reviewed_at: ctx.clock.iso() } } });
+    for (const dealer of [hz, sh]) {
+      assert.equal(retrieve(ctx, dealer, { text: input.content, topic }).status, 'missing');
+      assert.equal(verifyClaims(ctx, dealer, wrong.content, [{ kind: 'knowledge', id: wrong.id, claim: wrong.content }]).passed, false);
+    }
+    const local = save(ctx, hz, { ...input, topic, scope: 'store' }, 'a');
+    publish(ctx, hz, local.id, 'a');
+    assert.equal(retrieve(ctx, hz, { text: input.content, topic }).status, 'answered');
+    assert.equal(retrieve(ctx, sh, { text: input.content, topic }).status, 'missing');
+  });
+}

@@ -163,3 +163,18 @@ attempts remain protected and reconcilable; freshness never removes an attempt o
 Tests: `test/unit/conversation/memory.test.ts`, existing conversation/recovery suites and
 `test/integration/conversation-memory.test.ts` cover correction, multiple questions, contact follow-up,
 scoped evidence, stale drafts, restart persistence and historical unknown-result reconciliation.
+
+
+### Final boundary contracts
+Initial memory may use the same dealer/lead's retained public post/comment signals, extracted from original
+customer text in chronological order before the new inbound creates a signal. Optional `initial_signals`
+records signal ID, timestamp, original text and extracted slots; these are never fabricated inbound history.
+Only carried vehicle/brand context is seeded; a later unsupported signal clears it. Merged lead intent and
+another account's reply signals are not seeds. Existing memory is never re-seeded after corrections.
+Explicit rejected model/year/trim/use/competitor values are removed; ambiguous replacements leave a cleared
+value and durable `clarification_fields` until supplied. Vehicle questions requiring those fields cannot
+retrieve an arbitrary replacement. Charging polarity resolves current clauses before historical conditions.
+Handoff `reasons` preserves non-question triggers. Its summary includes all unresolved work with original
+context and next actions, including unsent prepared answers. Resolve/reopen refreshes the worklist without
+marking questions answered. Evidence consumers locate grounding by question ID, separately from delivery
+`question_ids`/`draft_id`; unresolved evidence must never be added to answer eligibility just for display.

@@ -4,7 +4,7 @@ import { normalizeText } from '../../../core/text.ts';
 import { PolicyError } from '../../../core/errors.ts';
 import { answerFact, getDealer, retrieveKnowledge, type FactQuestionKind } from '../../operations/dealer-brain/index.ts';
 import { matchVehicle, vehicleFaqAnswer } from '../../operations/vehicle-brain/index.ts';
-import { getConversationMemory } from './memory.ts';
+import { getConversationMemory, summarizeHandoff } from './memory.ts';
 import { knowledgeContext } from './questions.ts';
 
 const STRUCTURED = new Set(['price', 'inventory', 'finance', 'lease', 'trade_in', 'highlights']);
@@ -31,6 +31,12 @@ export function answerQuestions(ctx: AppContext, dealerId: string, memory: Conve
   const questions = memory.questions.filter(q => q.message_id === memory.latest_message_id);
   const push = (q: ConversationQuestion, text: string, facts: FactRef[]) => { segments.push({ kind: q.kind, text, facts, question_id: q.id }); q.response = text; q.facts = facts; q.updated_at = ctx.clock.iso(); };
   for (const q of questions) {
+    const fields = memory.clarification_fields?.filter(f => f !== 'usage') ?? [];
+    if (fields.length && (STRUCTURED.has(q.kind) || ['warranty', 'charging', 'configuration'].includes(q.kind))) {
+      q.status = 'clarify';
+      push(q, '您已调整车辆需求，确认当前车型、年款或配置后再核实对应资料。', []);
+      continue;
+    }
     if (STRUCTURED.has(q.kind)) {
       const answer = answerFact(ctx, dealerId, { kind: q.kind as FactQuestionKind, ...knowledgeContext(memory.current),
         ...(q.kind === 'inventory' && colour.exterior ? { exterior_color: colour.exterior } : {}),
@@ -69,11 +75,8 @@ export function answerQuestions(ctx: AppContext, dealerId: string, memory: Conve
       : `关于${topicLabel(q.kind)}，目前缺少可确认的资料，需要顾问核实后答复。`;
     push(q, reply, []);
   }
-  const unresolved = questions.filter(q => q.status !== 'ready');
-  const context = [memory.current.model, memory.current.trim, memory.current.model_year ? `${memory.current.model_year}款` : null,
-    memory.current.location, memory.current.budget_max ? `预算上限${memory.current.budget_max}元` : null,
-    memory.current.home_charging === false ? '无家充条件' : memory.current.home_charging === true ? '有家充条件' : null, memory.current.usage].filter(Boolean).join('、');
-  const handoff = unresolved.length ? `请核实客户问题：${unresolved.map(q => `“${q.text}”（${q.status === 'conflict' ? '资料冲突' : q.status === 'clarify' ? '需补充车型/年款/配置/地区' : '缺少有效资料'}）`).join('；')}。客户当前情况：${context || '车型及约束待确认'}。核实适用资料后人工答复。` : null;
+  const unresolved = memory.questions.filter(q => q.status !== 'ready' && q.status !== 'answered');
+  const handoff = unresolved.length ? summarizeHandoff(memory) : null;
   return { segments, retrievals, handoff };
 }
 

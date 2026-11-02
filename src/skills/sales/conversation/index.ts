@@ -1,4 +1,4 @@
-import { rememberInbound, saveMemory, handoffMemory, markQuestionsAnswered } from './memory.ts';
+import { rememberInbound, saveMemory, handoffMemory, markQuestionsAnswered, summarizeHandoff, getConversationMemory } from './memory.ts';
 import { answerQuestions, replyGrounding, requireFreshReply } from './grounding.ts';
 export { getConversationMemory, resolveConversationHandoff, reopenConversationHandoff } from './memory.ts';
 export type { ConversationMemory, ConversationQuestion, ConversationReplyGrounding, ConversationRetrievalEvidence } from './memory.ts';
@@ -332,6 +332,10 @@ export function composeReply(ctx: AppContext, p: ComposeInput): ReplyPlan | null
         : '到店时间我们再和您确认一下，提前为您安排接待～',
     );
   }
+  if (p.memory?.clarification_fields?.length) {
+    const labels = { model: '当前想了解的车型', model_year: '年款', trim: '配置版本', usage: '主要用车场景' };
+    closings.push(`请确认${p.memory.clarification_fields.map(f => labels[f]).join('、')}，我再按您的新需求核实～`);
+  }
   if (p.contact_acquired) closings.push('收到您的联系方式，销售顾问会尽快与您联系～');
 
   if (segments.length === 0 && closings.length === 0) {
@@ -370,7 +374,7 @@ export function composeReply(ctx: AppContext, p: ComposeInput): ReplyPlan | null
     } else if (question.status === 'ready') question.status = 'deferred';
   }
   return { text, facts: [...facts.values()], answered: [...new Set(included.map((s) => s.kind))], skipped: [...new Set(skipped)],
-    ...(p.memory && grounded ? { grounding: replyGrounding(p.memory, grounded.retrievals, includedIds), handoff: grounded.handoff ?? (skipped.length ? '回复长度有限，仍需人工核实并逐项答复未包含的问题。' : null) } : {}) };
+    ...(p.memory && grounded ? { grounding: replyGrounding(p.memory, grounded.retrievals, includedIds), handoff: grounded.handoff || skipped.length || p.memory.handoff.status === 'open' ? summarizeHandoff(p.memory) : null } : {}) };
 }
 
 export interface ReplyCheck {
@@ -551,6 +555,10 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
     }
   }
 
+  // Snapshot retained evidence before this inbound adds its own signal. Never seed from merged lead intent.
+  const retainedSignals = existingLead?.dealer_id === dealer.id
+    ? ctx.db.table('lead_signals').findMany({ lead_id: existingLead.id }, { orderBy: 'signal_at ASC' }).filter(s => Date.parse(s.signal_at) <= Date.parse(receivedAt) && ['post', 'comment'].includes(s.source_type)) : [];
+
   // 1. lead identity + reply signal (merges intent, re-scores; creates a lead for a new user who wrote to us)
   const profile = getDealerProfile(ctx, dealer.id);
   const detection = detectIntentRules(content, { source_type: 'reply', author_nickname: input.username ?? null }, profile);
@@ -573,7 +581,20 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
   const existingConv = conversations.findOne({ lead_id: lead.id, account_id: account.id });
   const firstInbound = !existingConv || messages.count({ conversation_id: existingConv.id, direction: 'inbound' }) === 0;
   const nluOpts = { now: new Date(receivedAt), tz, carried_models: profile.models, carried_trims: profile.trims };
-  const analysis = analyzeConversationMessage(content, { ...nluOpts, previous: existingConv?.slots ?? {} });
+  const initialSignals: NonNullable<ConversationMemory['initial_signals']> = [];
+  let initialSlots: ConversationSlots = {};
+  if (firstInbound && !existingConv?.memory && !Object.keys(existingConv?.slots ?? {}).length) {
+    for (const signal of retainedSignals) {
+      const candidate = extractSlots(signal.content, { ...nluOpts, now: new Date(signal.signal_at), previous: initialSlots });
+      // Initial vehicle context must belong to this store's carried line-up; later inbound corrections own memory.
+      if (candidate.model && (!profile.models.includes(candidate.model) || !dealer.brands.some(b => normalizeText(b) === normalizeText(candidate.brand ?? '')))) {
+        delete candidate.model; delete candidate.brand; delete candidate.trim; delete candidate.model_year;
+      }
+      initialSlots = candidate;
+      initialSignals.push({ signal_id: signal.id, at: signal.signal_at, content: signal.content, slots: candidate });
+    }
+  }
+  const analysis = analyzeConversationMessage(content, { ...nluOpts, previous: existingConv?.memory?.current ?? (Object.keys(existingConv?.slots ?? {}).length ? existingConv!.slots : initialSlots) });
   const extracted = extractSlots(content, nluOpts);
   const intents = analysis.intents;
   const now = ctx.clock.iso();
@@ -638,11 +659,18 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
   }
   const { message } = persisted;
   let conversation = persisted.conversation;
+  if (initialSignals.length) {
+    const memory = getConversationMemory(ctx, conversation.id);
+    memory.current = initialSlots;
+    memory.initial_signals = initialSignals;
+    saveMemory(ctx, conversation.id, memory);
+  }
   const remembered = rememberInbound(ctx, conversation, message, analysis.slots);
   conversation = conversations.require(conversation.id);
-  const setHandoff = (reason: string) => {
-    handoffMemory(ctx, conversation.id, reason);
-    conversation = conversations.update(conversation.id, { needs_human: true, handoff_reason: reason, status: 'handed_off' });
+  const setHandoff = (reason: string, questionsOnly = false) => {
+    handoffMemory(ctx, conversation.id, reason, questionsOnly);
+    const handoff = getConversationMemory(ctx, conversation.id).handoff;
+    conversation = conversations.update(conversation.id, { needs_human: true, handoff_reason: handoff.reasons?.join('；') || handoff.summary, status: 'handed_off' });
     actions.push(`handoff:${reason}`);
   };
   const recordDecision = (output: Record<string, unknown>, confidence: number) =>
@@ -815,7 +843,7 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
     for (const question of remembered.memory.questions) if (plan.grounding.question_ids.includes(question.id)) question.draft_id = draft.id;
     saveMemory(ctx, conversation.id, remembered.memory);
   }
-  if (plan.handoff) setHandoff(plan.handoff);
+  if (plan.handoff) setHandoff(plan.handoff, true);
   // An open human handoff remains open until an explicit operator resolution.
   actions.push('reply_drafted');
 

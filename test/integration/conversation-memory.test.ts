@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createAppContext } from '../../src/app/context.ts';
 import { createTestContext } from '../helpers/context.ts';
 import { accountIdByPlatformId, dealerIdByKey, loadDealerFixture } from '../helpers/fixtures.ts';
+import { conversationContext } from '../../src/server/pages/conversation-context.ts';
 import { SimulationXhsProvider } from '../../src/providers/xhs/simulation.ts';
 import { archiveKnowledgeDocument, publishKnowledgeDocument, saveKnowledgeDocument } from '../../src/skills/operations/dealer-brain/index.ts';
 import { approveReply, getConversationMemory, markReplySentManually, processInboundMessage, reopenConversationHandoff, resolveConversationHandoff, sendReply } from '../../src/skills/sales/conversation/index.ts';
@@ -81,4 +82,36 @@ it('does not submit when knowledge changes during capability await, and keeps hi
   assert.equal(markReplySentManually(s.ctx, pendingId, 'operator:alice').status, 'sent_manually');
   assert.equal(getConversationMemory(s.ctx, price.conversation.id).current.model, 'iX3');
   assert.equal(calls, 1);
+});
+
+
+it('renders conflict and clarification evidence after draft supersession and SQLite reload without making it deliverable', async () => {
+  const s = setup();
+  const conflict = saveKnowledgeDocument(s.ctx, s.dealer, { scope: 'brand', brand: 'BMW', topic: 'warranty', title: '争议质保来源', content: '该条件不适用质保。', source: '争议手册', source_locator: 'https://example.com/disputed', model: 'i3' }, 'operator:editor');
+  publishKnowledgeDocument(s.ctx, s.dealer, conflict.id, 'operator:reviewer');
+  const configuration = saveKnowledgeDocument(s.ctx, s.dealer, { scope: 'brand', brand: 'BMW', topic: 'configuration', title: '年款配置来源', content: '配置按对应年款目录执行。', source: '配置目录', source_locator: 'https://example.com/configuration', model: 'i3', model_year: 2026 }, 'operator:editor');
+  publishKnowledgeDocument(s.ctx, s.dealer, configuration.id, 'operator:reviewer');
+  const first = await s.inbound('i3质保怎么样？配置怎么样？');
+  assert.ok(first.reply_draft);
+  const memory = getConversationMemory(s.ctx, first.conversation.id);
+  assert.deepEqual(memory.questions.map(q => q.status), ['conflict', 'clarify']);
+  assert.deepEqual(first.reply_draft.grounding!.question_ids, []);
+  assert.ok(memory.questions.every(q => q.draft_id === null));
+  await s.inbound('另外充电多久？');
+  const check = (ctx: typeof s.ctx) => {
+    const html = conversationContext(ctx, first.conversation.id, s.dealer, 'Asia/Shanghai');
+    for (const doc of [s.doc, conflict, configuration]) {
+      assert.ok(html.includes(`${doc.title} · v1`)); assert.ok(html.includes(doc.source));
+      assert.ok(html.includes(`document=${doc.id}`)); assert.ok(html.includes(doc.source_locator));
+    }
+    assert.match(html, /需确认适用信息：年款/);
+    assert.match(html, /来源冲突，需要人工核对/);
+    assert.equal(getConversationMemory(ctx, first.conversation.id).questions.filter(q => q.status === 'answered').length, 0);
+  };
+  check(s.ctx);
+  const dir = mkdtempSync(join(tmpdir(), 'conversation-evidence-'));
+  const file = join(dir, 'restart.db');
+  s.ctx.db.raw.exec(`VACUUM INTO '${file}'`);
+  const fresh = createAppContext({ dbPath: file, clock: s.ctx.clock });
+  try { check(fresh as typeof s.ctx); } finally { fresh.db.close(); s.ctx.db.close(); rmSync(dir, { recursive: true, force: true }); }
 });

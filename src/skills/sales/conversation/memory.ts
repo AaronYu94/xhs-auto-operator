@@ -9,7 +9,13 @@ export type { ConversationMemory, ConversationQuestion, ConversationReplyGroundi
 export function getConversationMemory(ctx: AppContext, conversationId: string): ConversationMemory {
   const conversation = ctx.db.table('conversations').get(conversationId);
   if (!conversation) throw new NotFoundError('conversation', conversationId);
-  if (conversation.memory) return conversation.memory;
+  if (conversation.memory) {
+    const memory = conversation.memory;
+    // Preserve legacy non-question handoffs before the first summary refresh. Old generated worklists
+    // are rebuilt from questions, so resolved questions cannot persist forever as an opaque reason.
+    memory.handoff.reasons ??= memory.handoff.summary && !/^(?:请核实客户问题：|回复长度有限|待跟进问题：|客户当前情况：)/.test(memory.handoff.summary) ? [memory.handoff.summary] : [];
+    return memory;
+  }
   return {
     version: 0, current: conversation.slots, latest_message_id: null, latest_message_at: null,
     history: [], questions: [],
@@ -40,6 +46,13 @@ export function rememberInbound(ctx: AppContext, conversation: Conversation, mes
   const previous = memory.current;
   const priorMessageId = memory.latest_message_id;
   if (JSON.stringify(previous) !== JSON.stringify(current)) memory.history.push({ message_id: message.id, at: message.created_at, before: previous, after: current });
+  const clarification = new Set(memory.clarification_fields ?? []);
+  for (const field of ['model', 'model_year', 'trim', 'usage'] as const) {
+    if (current[field] != null) clarification.delete(field);
+    else if (previous[field] != null && (field === 'model' || field === 'usage' || previous.model === current.model)) clarification.add(field);
+  }
+  if (!current.model) { clarification.delete('trim'); clarification.delete('model_year'); }
+  memory.clarification_fields = [...clarification];
   memory.current = current;
   memory.version++;
   memory.latest_message_id = message.id;
@@ -61,13 +74,28 @@ export function rememberInbound(ctx: AppContext, conversation: Conversation, mes
       status: 'open', response: null, facts: [], draft_id: null, created_at: message.created_at, updated_at: ctx.clock.iso(),
     });
   }
+  if (memory.handoff.status === 'open') memory.handoff.summary = summarizeHandoff(memory);
   saveMemory(ctx, conversation.id, memory);
   return { memory, stale: false };
 }
 
-export function handoffMemory(ctx: AppContext, conversationId: string, summary: string): void {
+/** An operator's worklist includes every unresolved question in its original vehicle context. */
+export function summarizeHandoff(memory: ConversationMemory): string {
+  const context = (slots: ConversationSlots) => [slots.model, slots.trim, slots.model_year ? `${slots.model_year}款` : null,
+    slots.location, slots.budget_max ? `预算上限${slots.budget_max}元` : null,
+    slots.home_charging === false ? '无家充条件' : slots.home_charging === true ? '有家充条件' : null, slots.usage].filter(Boolean).join('、') || '车型及约束待确认';
+  const actions = { open: '待核实并答复', ready: '已备答未发送，请审核后明确发送', deferred: '备答未发送或已过时，请重新核实并答复',
+    missing: '缺少有效资料，请补充来源并核实', clarify: '需确认适用车型/年款/配置/地区', conflict: '资料冲突，请核对来源后答复' };
+  const work = memory.questions.filter(q => q.status !== 'answered').map(q => `“${q.text}”（提问时：${context(q.context)}；${actions[q.status as keyof typeof actions]}）`);
+  return [...(memory.handoff.reasons ?? []), work.length ? `待跟进问题：${work.join('；')}。` : '', `客户当前情况：${context(memory.current)}。`].filter(Boolean).join(' ');
+}
+
+export function handoffMemory(ctx: AppContext, conversationId: string, reason: string, questionsOnly = false): void {
   const memory = getConversationMemory(ctx, conversationId);
-  memory.handoff = { status: 'open', summary, updated_at: ctx.clock.iso(), actor: null, note: null };
+  const reasons = memory.handoff.status === 'open' ? memory.handoff.reasons ?? (memory.handoff.summary ? [memory.handoff.summary] : []) : [];
+  if (!questionsOnly && !reasons.includes(reason)) reasons.push(reason);
+  memory.handoff = { status: 'open', reasons, summary: '', updated_at: ctx.clock.iso(), actor: null, note: null };
+  memory.handoff.summary = summarizeHandoff(memory);
   memory.updated_at = ctx.clock.iso();
   saveMemory(ctx, conversationId, memory);
 }
@@ -79,6 +107,7 @@ function changeHandoff(ctx: AppContext, conversationId: string, actor: string, n
     if (ctx.db.table('conversations').require(conversationId).status === 'closed') throw new PolicyError('conversation_closed', '对话已关闭，不能通过转人工操作重新开启');
     const at = ctx.clock.iso();
     memory.handoff = { ...memory.handoff, status, actor: actor.trim(), note: note.trim(), updated_at: at };
+    memory.handoff.summary = summarizeHandoff(memory);
     memory.updated_at = at;
     // Human resolution records ownership of follow-up, never marks evidence/questions as answered.
     saveMemory(ctx, conversationId, memory);
@@ -100,5 +129,6 @@ export function markQuestionsAnswered(ctx: AppContext, message: ConversationMess
   for (const question of memory.questions) if (message.grounding.question_ids.includes(question.id) && question.draft_id === message.id) {
     question.status = question.response && message.content.includes(question.response) ? 'answered' : 'deferred'; question.updated_at = ctx.clock.iso();
   }
+  if (memory.handoff.status === 'open') memory.handoff.summary = summarizeHandoff(memory);
   saveMemory(ctx, message.conversation_id, memory);
 }

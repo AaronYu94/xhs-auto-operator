@@ -12,7 +12,7 @@ import { transitionLead } from '../../../src/skills/operations/crm/index.ts';
 import { getDealerProfile, verifyClaims } from '../../../src/skills/operations/dealer-brain/index.ts';
 import { archiveVehicle, updateVehicle } from '../../../src/skills/operations/vehicle-brain/index.ts';
 import { composeOutreachMessage } from '../../../src/skills/sales/outreach/composer.ts';
-import { processInboundMessage } from '../../../src/skills/sales/conversation/index.ts';
+import { processInboundMessage, getConversationMemory } from '../../../src/skills/sales/conversation/index.ts';
 import { createTestContext, type TestContext } from '../../helpers/context.ts';
 import { accountIdByPlatformId, dealerIdByKey, loadDealerFixture, seedAssignment, seedLead, seedOutreach, vehicleIdByKey } from '../../helpers/fixtures.ts';
 
@@ -58,6 +58,36 @@ describe('conversation agent ← 车型库', () => {
     assert.match(r.reply_draft.content, /支持快充/);
     assert.ok(r.reply_draft.fact_refs.some((f) => f.kind === 'vehicle'));
     assert.equal(verifyClaims(s.ctx, s.hz, r.reply_draft.content, r.reply_draft.fact_refs).passed, true);
+  });
+
+  it('seeds first memory from retained customer signals once, then respects later model corrections', async () => {
+    const s = setup();
+    updateVehicle(s.ctx, s.i3, { faqs: [{ question: '充电方便吗？', answer: '支持快充，安装家充前会先上门勘察。' }] }, 'operator:li');
+    const lead = contactedLead(s, '宝马i3 35L现在什么价');
+    const original = s.ctx.db.table('lead_signals').findOne({ lead_id: lead.id })!;
+    const incoming = (content: string) => processInboundMessage(s.ctx, { account_id: s.wang, platform_user_id: lead.platform_user_id, content, source: 'manual' });
+    const first = await incoming('这车充电方便吗？');
+    assert.match(first.reply_draft!.content, /支持快充/);
+    const memory = getConversationMemory(s.ctx, first.conversation.id);
+    assert.equal(memory.current.model, 'i3'); assert.equal(memory.current.trim, 'eDrive35L');
+    assert.equal(memory.initial_signals?.[0].signal_id, original.id);
+    assert.equal(memory.initial_signals?.[0].content, original.content);
+    assert.ok(!memory.history.some(h => h.message_id === original.id));
+    await incoming('不看i3了，想了解iX3');
+    const changed = await incoming('那它充电方便吗？');
+    const current = getConversationMemory(s.ctx, changed.conversation.id);
+    assert.equal(current.current.model, 'iX3'); assert.equal(current.current.trim, undefined);
+    assert.doesNotMatch(changed.reply_draft?.content ?? '', /支持快充/);
+    assert.deepEqual(current.initial_signals, memory.initial_signals);
+  });
+
+  it('does not seed initial memory from unsourced merged lead intent', async () => {
+    const s = setup();
+    const lead = seedLead(s.ctx, { dealer_id: s.hz, stage: 'CONTACTED', platform_user_id: 'unsourced-customer' });
+    s.ctx.db.table('leads').update(lead.id, { intent: { ...lead.intent, brand: 'BMW', model: 'i3', trim: 'eDrive35L' } });
+    const first = await processInboundMessage(s.ctx, { account_id: s.wang, platform_user_id: lead.platform_user_id, content: '这车充电方便吗？', source: 'manual' });
+    assert.equal(getConversationMemory(s.ctx, first.conversation.id).current.model, undefined);
+    assert.equal(getConversationMemory(s.ctx, first.conversation.id).initial_signals, undefined);
   });
 
   it('a question with no matching FAQ still falls back to asking, never to invented text', async () => {

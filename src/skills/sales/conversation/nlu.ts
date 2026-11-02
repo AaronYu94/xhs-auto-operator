@@ -533,34 +533,56 @@ export function extractSlots(text: string, opts: ExtractSlotsOptions): Conversat
   const intents = new Set(analysis.intents);
   const carried = new Set((opts.carried_models ?? []).map((m) => m.toLowerCase()));
 
-  // vehicle
+  // Resolve explicit rejection/replacement per clause before promoting mentions to current facts.
+  const rejected = (start: number): boolean => {
+    const clause = mt.norm.slice(0, start).split(/[，,。！？!?；;\n]/).at(-1) ?? '';
+    const negative = [...clause.matchAll(/不再|不想|不考虑|不看|不要|不选|不是|不用|不用于|放弃|排除/g)].at(-1);
+    const replacement = [...clause.matchAll(/改看|改选|改成|改为|换成|换看|换选|现在|想了解|而是|(?:了|款)是/g)].at(-1);
+    return /不\s*$/.test(clause) || !!negative && (!replacement || negative.index! > replacement.index!);
+  };
+  const replacementAt = [...mt.norm.matchAll(/改看|改选|改成|改为|换成|换看|换选|现在|想了解|而是/g)].at(-1)?.index;
   const competing = new Set(slots.competing_models ?? []);
-  if (models.length > 0) {
-    let primary: ModelSpan | undefined;
-    const correction = [...mt.norm.matchAll(/改看|改选|改成|换成|换看|换选|现在看/g)].at(-1);
-    const correctedModel = correction ? models.find(m => m.start >= correction.index! + correction[0].length) : undefined;
-    if (correctedModel) primary = correctedModel;
-    else if (intents.has('model_comparison')) {
-      if (models.length >= 2) {
-        primary = models.find((m) => carried.has(m.model.toLowerCase())) ?? models.find((m) => m.model === prev.model) ?? models[0];
-        for (const m of models) if (m.model !== primary.model) competing.add(m.model);
-      } else if (models[0].model !== prev.model) {
-        competing.add(models[0].model);
-      }
-    } else {
-      primary = models.find((m) => carried.has(m.model.toLowerCase())) ?? models[0];
+  for (const m of models.filter(m => rejected(m.start))) {
+    competing.delete(m.model);
+    if (slots.model === m.model) {
+      delete slots.model;
+      delete slots.brand;
+      delete slots.trim;
+      delete slots.model_year;
     }
+  }
+  const positiveModels = models.filter(m => !rejected(m.start));
+  const comparisonMention = (m: ModelSpan) => /(?:对比|比较|和|跟|竞品|竞争车型)\s*$/.test(mt.norm.slice(0, m.start));
+  if (positiveModels.length > 0) {
+    let primary: ModelSpan | undefined;
+    const replacements = replacementAt == null ? [] : positiveModels.filter(m => m.start >= replacementAt && !comparisonMention(m));
+    const ambiguousChoice = positiveModels.length > 1 && /还是|或者|或|哪个好|哪个更|怎么选|选哪/.test(mt.norm);
+    if (replacementAt != null && /改看|改选|改成|改为|换成|换看|换选/.test(mt.norm) && (replacements.length > 1 || ambiguousChoice)) {
+      delete slots.model; delete slots.brand; delete slots.trim; delete slots.model_year;
+    }
+    if (replacements.length === 1 && !ambiguousChoice) primary = replacements[0];
+    else if (intents.has('model_comparison') || positiveModels.length > 1 || positiveModels.some(comparisonMention)) {
+      // A comparison does not establish a new preference over an existing one.
+      primary = positiveModels.find(m => m.model === slots.model);
+      if (!primary && !prev.model && (replacementAt == null || !ambiguousChoice)) primary = positiveModels.find(m => carried.has(m.model.toLowerCase()));
+      for (const m of positiveModels) if (m.model !== primary?.model) competing.add(m.model);
+    } else primary = positiveModels[0];
+    for (const m of positiveModels.filter(comparisonMention)) if (m.model !== primary?.model) competing.add(m.model);
     if (primary) {
-      if (primary.model !== prev.model) {
-        delete slots.trim;
-        delete slots.model_year;
-      }
+      if (primary.model !== prev.model) { delete slots.trim; delete slots.model_year; }
       slots.model = primary.model;
       slots.brand = primary.brand;
     }
   }
-  const trims = findTrims(text, slots.model, opts.carried_trims);
-  const trim = trims[0] ?? (slots.model ? undefined : findTrims(text, undefined, opts.carried_trims)[0]);
+  // Trims are resolved within each clause so a rejected first occurrence cannot hide a replacement.
+  const trimCandidates = [...text.matchAll(/[^，,。！？!?；;\n]+/g)].flatMap(clause =>
+    findTrims(clause[0], slots.model, opts.carried_trims).map(t => ({ ...t,
+      start: mapText(text.slice(0, clause.index! + clause[0].indexOf(t.quote))).norm.length })));
+  for (const t of trimCandidates) if (rejected(t.start) && slots.trim === t.trim) delete slots.trim;
+  const positiveTrims = trimCandidates.filter(t => !rejected(t.start));
+  const trimReplacements = replacementAt == null ? [] : positiveTrims.filter(t => t.start >= replacementAt);
+  if (trimReplacements.length > 1) delete slots.trim;
+  const trim = trimReplacements.length === 1 ? trimReplacements[0] : positiveTrims.length === 1 ? positiveTrims[0] : undefined;
   if (trim) {
     slots.trim = trim.trim;
     if (!slots.model) slots.model = trim.model;
@@ -568,14 +590,31 @@ export function extractSlots(text: string, opts: ExtractSlotsOptions): Conversat
   }
   if (slots.model) competing.delete(slots.model);
   if (competing.size > 0) slots.competing_models = [...competing];
+  else delete slots.competing_models;
 
-  const year = /(?:^|[^0-9])(20[0-9]{2})\s*(?:款|年款)/.exec(text);
-  if (year) slots.model_year = Number(year[1]);
-  if (/(?:现在|其实|改为|改成|后来).{0,5}(?:能|可以).{0,4}(?:装|安).{0,4}(?:充电桩|家充)/.test(text)) slots.home_charging = true;
-  else if (/(?:不能|没法|无法|不方便|没有条件|不可以|不具备).{0,6}(?:装|安|充电)|(?:没有|没|无).{0,3}(?:家充|充电桩)/.test(text)) slots.home_charging = false;
-  else if (/(?:家里|家中|小区).{0,8}(?:能|可以|可|有).{0,4}(?:装|充电桩)|有家充/.test(text)) slots.home_charging = true;
-  const usage = /(?:主要|平时|用途|用车).{0,4}(通勤|家用|跑长途|接送孩子|市区代步)/.exec(text);
-  if (usage) slots.usage = usage[1];
+  const years = [...mt.norm.matchAll(/20[0-9]{2}\s*(?:款|年款)/g)];
+  for (const year of years) if (rejected(year.index!) && slots.model_year === Number(year[0].slice(0, 4))) delete slots.model_year;
+  const positiveYears = years.filter(year => !rejected(year.index!));
+  const yearReplacements = replacementAt == null ? [] : positiveYears.filter(year => year.index! >= replacementAt);
+  if (yearReplacements.length > 1) delete slots.model_year;
+  const year = yearReplacements.length === 1 ? yearReplacements[0] : positiveYears.length === 1 ? positiveYears[0] : undefined;
+  if (year) slots.model_year = Number(year[0].slice(0, 4));
+
+  // Match capability with its negation in the same clause; later explicit corrections win.
+  const charging = text.split(/[，,。！？!?；;\n]|(?=现在|其实|后来|改为|改成)/).flatMap(clause => {
+    const negative = /(?:不能|没法|无法|不方便|没有条件|不可以|不具备).{0,6}(?:装|安|充电)|(?:没有|没|无).{0,3}(?:家充|充电桩)/.test(clause);
+    const positive = /(?:能|可以|可|有).{0,4}(?:装|安|充电桩)|有家充/.test(clause) && /家|小区|充电桩/.test(clause);
+    return negative || positive ? [{ value: !negative, historical: /以前|之前|原来|过去/.test(clause) }] : [];
+  });
+  const charge = charging.filter(c => !c.historical).at(-1) ?? charging.at(-1);
+  if (charge) slots.home_charging = charge.value;
+  const usages = [...mt.norm.matchAll(/通勤|家用|跑长途|接送孩子|市区代步/g)];
+  for (const use of usages) if (rejected(use.index!) && slots.usage === use[0]) delete slots.usage;
+  const positiveUses = usages.filter(use => !rejected(use.index!));
+  const useReplacements = replacementAt == null ? [] : positiveUses.filter(use => use.index! >= replacementAt);
+  if (useReplacements.length > 1) delete slots.usage;
+  const usage = useReplacements.length === 1 ? useReplacements[0] : positiveUses.length === 1 ? positiveUses[0] : undefined;
+  if (usage) slots.usage = usage[0];
 
   // budget, location, timeframe
   const correction = /(?:预算|总价)[^。！？\n]{0,35}?(?:改成|改为|调整为|变成|而是|不是[^，,。！？]{0,12}[，,]是|不是[^，,。！？]{0,12}是)\s*([^。！？\n]+)/.exec(text);

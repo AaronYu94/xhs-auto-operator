@@ -1,15 +1,15 @@
 /** Reviewed brand/store reference documents, with immutable revision history. */
-import { localDateKey } from '../../core/time.ts';
 import type { Dealer } from '../../core/types.ts';
 import { listKnowledgeDocuments, type KnowledgeDocument } from '../../skills/operations/dealer-brain/index.ts';
-import { isValidAt } from '../../skills/operations/dealer-brain/shared.ts';
+import { isValidAt, validityStartMs, validityEndMs } from '../../skills/operations/dealer-brain/shared.ts';
+import { knowledgeTopicKey } from '../../skills/operations/dealer-brain/library.ts';
 import type { Reply, RequestContext } from '../http.ts';
 import { humanActor } from '../humanize.ts';
 import { esc, href } from '../render.ts';
 import { dealerTz, noDealerBody, renderPage, resolveDealer, type PageEnv } from './shell.ts';
 
 export const KNOWLEDGE_TOPICS = [['warranty', '官方质保'], ['configuration', '官方配置'], ['store_policy', '门店政策'], ['business_hours', '营业时间'], ['service', '门店服务'], ['delivery', '交付流程'], ['appointment_process', '预约流程'], ['charging', '充电说明'], ['other', '其他资料']] as const;
-export const knowledgeTopicLabel = (topic: string): string => KNOWLEDGE_TOPICS.find(t => t[0] === topic)?.[1] ?? topic;
+export const knowledgeTopicLabel = (topic: string): string => KNOWLEDGE_TOPICS.find(t => t[0] === knowledgeTopicKey(topic))?.[1] ?? topic;
 export const knowledgeLink = (dealerId: string, id: string): string => href('/knowledge', { dealer: dealerId, document: id });
 export function sourceLocator(value: string): string {
   try {
@@ -21,7 +21,9 @@ export function sourceLocator(value: string): string {
 export function knowledgeState(d: KnowledgeDocument, now: Date, tz: string): string {
   if (d.status === 'draft') return '草稿 · 未参与回复';
   if (d.status === 'archived') return '已归档 · 未参与回复';
-  if (!isValidAt(d.valid_from, d.valid_until, now, tz)) return d.valid_from && d.valid_from > localDateKey(now, tz) ? '未生效' : '已过期';
+  if (d.valid_until && validityEndMs(d.valid_until, tz) < now.getTime()) return '已过期';
+  if (d.valid_from && validityStartMs(d.valid_from, tz) > now.getTime()) return '未生效';
+  if (!isValidAt(d.valid_from, d.valid_until, now, tz)) return '已过期';
   return d.reviewed_by ? '已发布' : '未审核';
 }
 function input(label: string, name: string, value: string | number | null | undefined, extra = ''): string {
@@ -54,7 +56,12 @@ function detail(dealer: Dealer, d: KnowledgeDocument, history: KnowledgeDocument
   return `<section class="kb-detail" aria-label="资料详情"><header><h2>${esc(d.title)}</h2><p>${esc(knowledgeState(d, now, tz))} · v${d.version} · ${esc(knowledgeTopicLabel(d.topic))}</p></header>
     <dl class="kb-meta"><div><dt>来源</dt><dd>${esc(d.source)} · ${sourceLocator(d.source_locator)}</dd></div><div><dt>适用范围</dt><dd>${esc([d.brand, d.model, d.model_year, d.trim, d.region].filter(x => x != null).join(' · '))} · ${d.scope === 'brand' ? '同集团品牌共享' : '仅当前门店'}</dd></div><div><dt>有效期</dt><dd>${esc(d.valid_from ?? '不限开始')} 至 ${esc(d.valid_until ?? '不限截止')}（${esc(tz)}）</dd></div><div><dt>审核</dt><dd>${d.reviewed_by ? `${esc(humanActor(d.reviewed_by))} · ${esc(d.reviewed_at ?? '')}` : '尚未审核发布'}</dd></div></dl>
     ${d.status === 'draft' && published ? `<p class="small">当前草稿尚未参与回复。<a href="${esc(knowledgeLink(dealer.id, published.id))}">查看已发布版本 v${published.version}</a></p>` : ''}<pre class="kb-prose">${esc(d.content)}</pre>
-    <div class="row kb-actions">${d.status === 'draft' && d.id === latest.id ? `<button type="button" class="btn btn-primary" data-knowledge-transition="publish" data-url="/api/dealers/${esc(dealer.id)}/knowledge-library/${esc(d.id)}/publish">审核并发布此版本</button>` : ''}${d.status !== 'archived' ? `<button type="button" class="btn btn-ghost" data-knowledge-transition="archive" data-url="/api/dealers/${esc(dealer.id)}/knowledge-library/${esc(d.id)}/archive">归档此版本</button>` : ''}<span role="alert" data-knowledge-feedback></span></div>
+    <div class="row kb-actions">${d.status === 'draft' && d.id === latest.id ? `<button type="button" class="btn btn-primary" aria-controls="knowledge-confirm-panel" aria-expanded="false" data-knowledge-transition="publish" data-url="/api/dealers/${esc(dealer.id)}/knowledge-library/${esc(d.id)}/publish">审核并发布此版本</button>` : ''}${d.status !== 'archived' ? `<button type="button" class="btn btn-ghost" aria-controls="knowledge-confirm-panel" aria-expanded="false" data-knowledge-transition="archive" data-url="/api/dealers/${esc(dealer.id)}/knowledge-library/${esc(d.id)}/archive">归档此版本</button>` : ''}<span role="alert" data-knowledge-feedback></span></div>
+    <section id="knowledge-confirm-panel" class="kb-section" data-knowledge-confirm hidden aria-labelledby="knowledge-confirm-title" aria-describedby="knowledge-confirm-description">
+      <h3 id="knowledge-confirm-title" data-confirm-title>确认资料操作</h3><p id="knowledge-confirm-description" data-confirm-description></p>
+      <label data-confirm-ack-label><input type="checkbox" data-confirm-ack> 我已核对来源、正文与适用范围</label>
+      <div class="row kb-actions"><button type="button" class="btn btn-primary" data-confirm-submit>确认</button><button type="button" class="btn btn-ghost" data-confirm-cancel>取消</button><span role="alert" data-knowledge-feedback></span></div>
+    </section>
     ${d.id === latest.id ? `<details class="kb-section"><summary>编辑为新版本</summary>${editor(dealer, d.scope, d)}</details>` : `<p class="small">这是历史版本。<a href="${esc(knowledgeLink(dealer.id, latest.id))}">打开最新版本 v${latest.version}</a></p>`}
     <details class="kb-section"><summary>版本历史 · ${history.length} 个版本</summary><ol class="kb-history">${history.map(v => `<li><a href="${esc(knowledgeLink(dealer.id, v.id))}">v${v.version} · ${esc(v.title)}</a> <span>${esc(knowledgeState(v, now, tz))} · ${esc(v.reviewed_by ? humanActor(v.reviewed_by) : '未审核')}</span></li>`).join('')}</ol></details>
   </section>`;

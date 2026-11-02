@@ -1249,7 +1249,9 @@ Brand scope requires same group and carried brand; store scope requires exact de
 Only typed retrieval serves managed documents; legacy getKnowledge excludes them. Deterministic lexical
 ranking retains verbatim passages; omitted applicability yields clarification and different same-topic
 content yields conflict. Official product topic identifiers require brand scope, operational topic identifiers
-require store scope. Managed documents cannot establish structured price/stock/scheduling facts. Existing
+require store scope. Canonical topic identifiers preserve known underscores (`store_policy`, `business_hours`,
+`appointment_process`); read-time canonicalization also covers earlier normalized rows in authority checks
+and UI labels. Managed documents cannot establish structured price/stock/scheduling facts. Existing
 FactRefs use the revision row ID; verifier rechecks publication, scope, validity, verbatim content and conflicts.
 Because verifyClaims takes dealer/text only, conversation callers must additionally rerun scoped retrieval
 against current customer context before review/send; a prose-only reference cannot prove conversational
@@ -1268,7 +1270,15 @@ before using a conversation ID. All writes and audit events are synchronous and 
 Memory contains `version`, `current: ConversationSlots`, latest inbound message ID/time,
 `history: {message_id, at, before, after}[]`, `questions`, `handoff` and `updated_at`.
 Current slots add brand/year/home-charging/use to existing model/trim/budget/location/competitors.
-Model changes clear old trim/year; explicit correction phrases select the replacement model/budget.
+Model changes clear old trim/year; explicit corrections exclude rejected model/year/trim/use/competitor
+mentions. Rejected current values without an unambiguous replacement are cleared; optional
+`clarification_fields` persists required follow-up until supplied, preventing arbitrary vehicle retrieval.
+First memory may seed from chronological retained post/comment customer signals for the same lead and
+owning dealer, before this inbound is inserted. Only carried model/brand context is eligible; unsupported
+later vehicle signals clear seed vehicle context. `initial_signals[]` retains signal ID/time/original text
+and extracted slots separately from inbound-message history. Merged lead intent is never a seed, and
+existing conversation memory is never re-seeded after corrections. Home-charging polarity is clause-based,
+with explicit current corrections overriding historical conditions.
 Each question keeps original message ID/text/context, response, FactRefs, draft ID and timestamps.
 Statuses are `open` (not yet planned), `ready` (answer in an unsent draft), `answered` (confirmed delivery
 retaining that exact answer), `missing`, `clarify`, `conflict`, or `deferred` (not included, superseded
@@ -1279,7 +1289,9 @@ Equal timestamps use ingestion order; duplicate provider IDs are ignored before 
 
 Draft grounding stores `memory_version`, `source_message_id`, `context`, included answer `question_ids`
 and `retrievals`. Each retrieval retains question text/topic, result status, exact FactRefs, document
-revision IDs/version/source/locator, missing fields and conflicts. Structured price/stock/finance still
+revision IDs/version/source/locator, missing fields and conflicts. UI evidence lookup uses question IDs
+across retained grounding, independently of `draft_id`/included-answer eligibility; conflict, clarification,
+missing and deferred work therefore retains evidence without becoming deliverable. Structured price/stock/finance still
 come from `answerFact`; managed prose cannot back those facts. Explicit year mismatches in structured
 answers are deferred for human verification. Legacy vehicle FAQ fallback requires exact current
 brand/model/trim/year and cannot bypass managed conflict or clarification.
@@ -1292,7 +1304,11 @@ Historical unknown-send reconciliation retains its prior durable attempt handlin
 new freshness guard; ownership/suppression/account/fact/compliance guards remain. No attempts or old
 drafts are deleted to implement freshness. Inbound processing and polling never send.
 
-Handoff has explicit `none|open|resolved` status, summary, timestamp, actor and note. Missing/conflicting
+Handoff has explicit `none|open|resolved` status, summary, timestamp, actor and note, with optional durable
+`reasons` for complaint/bargaining/contact-review and other handoff triggers. Summaries include every
+outstanding question's original context and next action, distinguishing unsent prepared/deferred answers
+from missing/conflicting evidence. New inbound, delivery and explicit resolve/reopen refresh the worklist;
+legacy stored summaries are not silently rewritten merely by viewing them. Missing/conflicting
 or ambiguous evidence produces a customer follow-up draft and a human summary of questions, applicable
 context and needed verification. New drafts never implicitly clear an open handoff. Resolve/reopen
 requires a nonempty actor/note and writes `conversation.handoff_resolved`/`conversation.handoff_reopened`.
@@ -1308,6 +1324,9 @@ list accessible revision history / save an immutable draft; `POST /:knowledgeId/
 applicability, authority or storage rules. Bodies are bounded and validated; review identity comes from
 `rc.actor`, never client input. The existing authenticated session / same-origin CSRF pipeline applies.
 UTF-8 text/Markdown import runs locally, retains literal text, then uses the same draft-save route.
+Publish/archive open an accessible inline confirmation region with distinct confirm/cancel actions and
+Escape/focus restoration. Publishing requires explicit source/body/applicability acknowledgement. No
+transition is submitted on open, cancellation or saving a draft; native browser confirm is not used.
 
 `POST /api/conversations/:id/handoff/resolve?dealer=...` and `/reopen?dealer=...` require a nonblank
 `note` and both lead/account dealer ownership before calling the audited memory exports. The existing

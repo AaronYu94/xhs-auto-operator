@@ -229,3 +229,44 @@ describe('conversation NLU: slots', () => {
     );
   });
 });
+
+
+describe('explicit current preference corrections', () => {
+  const opts = { now: new Date('2026-09-12T02:00:00Z'), tz: 'Asia/Shanghai' };
+  it('resolves charging polarity without matching positive tokens inside negation', () => {
+    for (const text of ['家里现在不能装充电桩', '家里现在不可以装充电桩', '以前可以装充电桩，现在不能装充电桩']) {
+      assert.equal(extractSlots(text, { ...opts, previous: { home_charging: true } }).home_charging, false, text);
+    }
+    for (const text of ['家里现在可以装充电桩', '以前不能装充电桩，现在可以装充电桩', '现在可以装充电桩，以前不能装充电桩', '以前不能装充电桩现在可以装充电桩']) {
+      assert.equal(extractSlots(text, { ...opts, previous: { home_charging: false } }).home_charging, true, text);
+    }
+  });
+  it('replaces rejected model/year/trim/use values and clears them without replacements', () => {
+    assert.equal(extractSlots('不看2025款了，改看2026款i3，质保怎么样？', { ...opts, previous: { model: 'i3', model_year: 2025 } }).model_year, 2026);
+    const switched = extractSlots('不看G6了，想了解G9质保', { ...opts, previous: { model: 'G6', model_year: 2025, trim: '长续航Max' } });
+    assert.equal(switched.model, 'G9'); assert.equal(switched.model_year, undefined); assert.equal(switched.trim, undefined);
+    const rejected = extractSlots('不看G6了', { ...opts, previous: { model: 'G6', model_year: 2025, trim: '长续航Max' } });
+    assert.equal(rejected.model, undefined); assert.equal(rejected.model_year, undefined); assert.equal(rejected.trim, undefined);
+    assert.equal(extractSlots('不看2025款了', { ...opts, previous: { model: 'i3', model_year: 2025 } }).model_year, undefined);
+    assert.equal(extractSlots('不要35L，改成40L', { ...opts, previous: { model: 'i3', trim: 'eDrive35L' } }).trim, 'eDrive40L');
+    assert.equal(extractSlots('不要35L了', { ...opts, previous: { model: 'i3', trim: 'eDrive35L' } }).trim, undefined);
+    assert.equal(extractSlots('主要不再通勤了，现在家用', { ...opts, previous: { usage: '通勤' } }).usage, '家用');
+    assert.equal(extractSlots('主要不再通勤了', { ...opts, previous: { usage: '通勤' } }).usage, undefined);
+  });
+  it('removes rejected competitors and does not promote ambiguous replacements', () => {
+    const rejected = extractSlots('不考虑Model Y了', { ...opts, previous: { model: 'G6', competing_models: ['Model Y'] } });
+    assert.equal(rejected.model, 'G6'); assert.equal(rejected.competing_models, undefined);
+    assert.equal(extractSlots('不考虑Model Y了', opts).model, undefined);
+    const replaced = extractSlots('不考虑Model Y了，改为对比Model 3', { ...opts, previous: { model: 'G6', competing_models: ['Model Y'] } });
+    assert.equal(replaced.model, 'G6'); assert.deepEqual(replaced.competing_models, ['Model 3']);
+    const ambiguous = extractSlots('不看G6了，G9和Model Y哪个好？', { ...opts, carried_models: ['G6','G9'], previous: { model: 'G6', model_year: 2025 } });
+    assert.equal(ambiguous.model, undefined); assert.equal(ambiguous.model_year, undefined);
+    assert.deepEqual(ambiguous.competing_models, ['G9', 'Model Y']);
+    const compare = extractSlots('2025款和2026款哪个好？', { ...opts, previous: { model_year: 2025 } });
+    assert.equal(compare.model_year, 2025);
+    const change = extractSlots('改看G9还是Model Y，哪个好？', { ...opts, previous: { model: 'G6', model_year: 2025 } });
+    assert.equal(change.model, undefined); assert.equal(change.model_year, undefined);
+    assert.equal(extractSlots('改看2026款还是2027款', { ...opts, previous: { model: 'G6', model_year: 2025 } }).model_year, undefined);
+    assert.equal(extractSlots('现在家用还是通勤待定', { ...opts, previous: { usage: '跑长途' } }).usage, undefined);
+  });
+});

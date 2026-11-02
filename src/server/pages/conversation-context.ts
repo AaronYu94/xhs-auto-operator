@@ -34,8 +34,8 @@ export function conversationContext(ctx: AppContext, conversationId: string, dea
     return `<blockquote>${esc(f.claim)}</blockquote>${d ? `<a href="${esc(knowledgeLink(dealerId, d.id))}">${esc(d.title)} · v${d.version}</a><p class="small">${esc(d.source)} · ${sourceLocator(d.source_locator)}</p>` : `<p class="small">${f.kind === 'knowledge' ? '历史引用资料，当前门店已无法查看' : `<a href="${esc(href('/vehicles', { dealer: dealerId }))}">核对门店车型与业务资料</a>`}</p>`}`;
   };
   const question = (q: ConversationQuestion) => {
-    const draft = q.draft_id ? messages.find(m => m.id === q.draft_id) : undefined;
-    const retrievals = draft?.grounding?.retrievals.filter(r => r.question_id === q.id) ?? [];
+    // Evidence exists for missing/conflicting/deferred work too; draft_id is delivery eligibility only.
+    const retrievals = messages.flatMap(m => m.grounding?.retrievals.filter(r => r.question_id === q.id) ?? []);
     return `<article class="cv-question"><div class="cv-question-head"><strong>${esc(q.text)}</strong><span class="cv-question-status">${QUESTION_LABEL[q.status]}</span></div><p class="small"><a href="#message-${esc(q.message_id)}">查看客户原话</a> · ${esc(fmtTime(q.created_at, tz))}</p>
       <details><summary>提问时需求与回复依据</summary>${memorySlots(q.context)}${q.response ? `<p>${q.status === 'answered' ? '已发送答复' : '保留的备答原文（不代表已发送）'}</p><blockquote>${esc(q.response)}</blockquote>` : ''}${q.facts.map(fact).join('')}${retrievals.map(r => `<p>${r.status === 'missing' ? '尚无可用资料，请补充来源。' : r.status === 'clarify' ? '需确认适用信息：' + r.missing.map(x => ({brand:'品牌',model:'车型',model_year:'年款',trim:'配置',region:'地区'}[x] ?? x)).join('、') : r.status === 'conflict' ? '来源冲突，需要人工核对。' : '以下是当时起草使用的引用记录，发送前会重新核对。'}</p>${r.documents.map(d => `<p><a href="${esc(knowledgeLink(dealerId, d.id))}">${esc(d.title)} · v${d.version}</a> · ${esc(d.source)} · ${sourceLocator(d.source_locator)}</p>`).join('')}`).join('')}${!q.facts.length && !retrievals.length ? '<p class="muted">尚无可引用的回复依据，请核对客户问题与门店资料。</p>' : ''}</details></article>`;
   };
@@ -43,6 +43,7 @@ export function conversationContext(ctx: AppContext, conversationId: string, dea
   const canHandoff = conversation.status !== 'closed';
   return `<details class="cv-memory"><summary>当前需求与跟进<span>${esc(memory.current.model ?? '车型待确认')} · ${outstanding.length} 个待答问题${h.status === 'open' ? ' · 需要人工' : h.status === 'resolved' ? ' · 人工已处理' : ''}</span></summary><div class="cv-memory-body">
     <h3>当前客户需求</h3>${memorySlots(memory.current)}${memory.latest_message_id ? `<p class="small">最近原话：<a href="#message-${esc(memory.latest_message_id)}">${esc(fmtTime(memory.latest_message_at ?? memory.updated_at, tz))}</a></p>` : ''}
+    ${memory.initial_signals?.length ? `<details><summary>首次需求来源 · 客户历史原话</summary>${memory.initial_signals.map(s => `<article><p class="small">${esc(fmtTime(s.at, tz))} · 已保留的客户线索</p><blockquote>${esc(s.content)}</blockquote>${memorySlots(s.slots)}</article>`).join('')}</details>` : ''}
     <details><summary>需求变更记录 · ${memory.history.length} 次</summary>${memory.history.length ? memory.history.map(x => `<div class="cv-history-entry"><a href="#message-${esc(x.message_id)}">${esc(fmtTime(x.at, tz))} · 查看原话</a><details><summary>变更前</summary>${memorySlots(x.before)}</details><strong>变更后</strong>${memorySlots(x.after)}</div>`).join('') : '<p class="muted">暂无需求变更记录。</p>'}</details>
     <h3>待答问题 · ${outstanding.length}</h3><p class="small muted">备答和待继续跟进的问题仍需处理；仅确认发送后的答复计为已答复。</p>${outstanding.map(question).join('') || '<p>暂无待答问题。</p>'}
     ${answered.length ? `<details><summary>已答复问题 · ${answered.length}</summary>${answered.map(question).join('')}</details>` : ''}

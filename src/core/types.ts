@@ -1192,8 +1192,11 @@ export interface ConversationMemory {
   latest_message_id: string | null;
   latest_message_at: string | null;
   history: { message_id: string; at: string; before: ConversationSlots; after: ConversationSlots }[];
+  /** Retained customer signals used once to seed a new conversation; never synthetic messages. */
+  initial_signals?: { signal_id: string; at: string; content: string; slots: ConversationSlots }[];
+  clarification_fields?: ('model' | 'model_year' | 'trim' | 'usage')[];
   questions: ConversationQuestion[];
-  handoff: { status: 'none' | 'open' | 'resolved'; summary: string; updated_at: string; actor: string | null; note: string | null };
+  handoff: { status: 'none' | 'open' | 'resolved'; reasons?: string[]; summary: string; updated_at: string; actor: string | null; note: string | null };
   updated_at: string;
 }
 

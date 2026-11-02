@@ -15,9 +15,10 @@ export const KNOWLEDGE_JS = String.raw`
   };
   const node = (tag, text) => {const e=document.createElement(tag);if(text!=null)e.textContent=text;return e;};
   const labels = {answered:'找到可引用资料',missing:'缺少可用资料',conflict:'资料存在冲突',clarify:'需补充适用信息'};
-  const topics = {warranty:'官方质保',configuration:'官方配置',store_policy:'门店政策',business_hours:'营业时间',service:'门店服务',delivery:'交付流程',appointment_process:'预约流程',charging:'充电说明'};
+  const topics = {warranty:'官方质保',configuration:'官方配置',store_policy:'门店政策',storepolicy:'门店政策',business_hours:'营业时间',businesshours:'营业时间',service:'门店服务',delivery:'交付流程',appointment_process:'预约流程',appointmentprocess:'预约流程',charging:'充电说明'};
   const fields = {knowledge:'请补充对应问题的来源资料，并审核发布。',structured_facts:'价格、库存和可预约时间需要核对门店实时业务记录。',brand:'品牌',model:'车型',model_year:'年款',trim:'配置版本',region:'地区'};
   document.addEventListener('change', async e => {
+    if(e.target.matches?.('[data-confirm-ack]')){e.target.closest('[data-knowledge-confirm]').querySelector('[data-confirm-submit]').disabled=!e.target.checked;return;}
     const fileInput=e.target.closest('[data-knowledge-file]');if(!fileInput)return;
     const form=fileInput.form, feedback=form.querySelector('[data-import-feedback]'), file=fileInput.files[0];if(!file)return;
     try {
@@ -50,12 +51,38 @@ export const KNOWLEDGE_JS = String.raw`
       feedback.textContent='试查完成';
     }catch(error){feedback.textContent=error.message;}finally{button.disabled=false;button.removeAttribute('aria-busy');}
   });
+  let transitionButton=null;
+  const closeConfirmation=()=>{
+    const panel=document.querySelector('[data-knowledge-confirm]');if(!panel)return;
+    panel.hidden=true;
+    if(transitionButton){transitionButton.setAttribute('aria-expanded','false');transitionButton.focus();}
+    transitionButton=null;
+  };
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&transitionButton&&!transitionButton.disabled){e.preventDefault();closeConfirmation();}});
   document.addEventListener('click',async e=>{
-    const button=e.target.closest('[data-knowledge-transition]');if(!button)return;
-    const publish=button.dataset.knowledgeTransition==='publish';
-    if(!confirm(publish?'确认已核对来源、正文与适用范围，审核并发布此版本？':'确认归档此版本？归档后将不再用于回复。'))return;
-    const feedback=button.parentElement.querySelector('[data-knowledge-feedback]');button.disabled=true;button.setAttribute('aria-busy','true');
-    try{await request(button.dataset.url,{});location.reload();}catch(error){feedback.textContent=error.message;button.disabled=false;button.removeAttribute('aria-busy');}
+    if(e.target.closest('[data-confirm-cancel]')){closeConfirmation();return;}
+    const button=e.target.closest('[data-knowledge-transition]');
+    const panel=document.querySelector('[data-knowledge-confirm]');if(!panel)return;
+    const confirm=panel.querySelector('[data-confirm-submit]');
+    if(button){
+      if(transitionButton?.disabled)return;
+      if(transitionButton)transitionButton.setAttribute('aria-expanded','false');
+      transitionButton=button;const publish=button.dataset.knowledgeTransition==='publish';
+      panel.querySelector('[data-confirm-title]').textContent=publish?'审核并发布此版本':'归档此版本';
+      panel.querySelector('[data-confirm-description]').textContent=publish?'发布后，此版本将用于回复，并替代先前已发布版本。':'归档后，此版本将不再用于回复。历史引用记录会保留。';
+      panel.querySelector('[data-confirm-ack-label]').hidden=!publish;
+      panel.querySelector('[data-confirm-ack]').checked=false;
+      confirm.textContent=publish?'确认审核并发布':'确认归档';confirm.disabled=publish;
+      panel.querySelector('[data-knowledge-feedback]').textContent='';
+      panel.hidden=false;button.setAttribute('aria-expanded','true');
+      panel.querySelector(publish?'[data-confirm-ack]':'[data-confirm-cancel]').focus();return;
+    }
+    if(!e.target.closest('[data-confirm-submit]')||!transitionButton||confirm.disabled)return;
+    if(transitionButton.dataset.knowledgeTransition==='publish'&&!panel.querySelector('[data-confirm-ack]').checked)return;
+    const cancel=panel.querySelector('[data-confirm-cancel]'),feedback=panel.querySelector('[data-knowledge-feedback]');
+    confirm.disabled=true;cancel.disabled=true;transitionButton.disabled=true;confirm.setAttribute('aria-busy','true');feedback.textContent='正在处理…';
+    try{await request(transitionButton.dataset.url,{});location.reload();}
+    catch(error){feedback.textContent=error.message;confirm.disabled=false;cancel.disabled=false;transitionButton.disabled=false;confirm.removeAttribute('aria-busy');}
   });
 })();
 `;

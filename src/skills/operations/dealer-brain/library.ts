@@ -52,6 +52,13 @@ export interface KnowledgeRetrieval {
   conflicts: string[];
 }
 
+const TOPIC_KEYS = ['store_policy', 'business_hours', 'appointment_process'];
+/** Canonical identifiers also repair the normalized identifiers written by older revisions. */
+export function knowledgeTopicKey(topic: string): string {
+  const key = matchKey(topic);
+  return TOPIC_KEYS.find(topic => matchKey(topic) === key) ?? key;
+}
+
 const official = /^(configuration|warranty|spec|配置|质保|保修)$/i;
 const operational = /^(store|store_policy|business_hours|service|delivery|appointment_process|门店|营业时间|交付|预约流程|门店政策)$/i;
 export function libraryDocument(row: DealerKnowledge): KnowledgeDocument | null {
@@ -60,7 +67,7 @@ export function libraryDocument(row: DealerKnowledge): KnowledgeDocument | null 
   if (!meta || typeof meta !== 'object' || !['brand', 'store'].includes(meta.scope) || !['draft', 'published', 'archived'].includes(meta.status)) return null;
   return {
     ...meta,
-    topic: matchKey(meta.topic),
+    topic: knowledgeTopicKey(meta.topic),
     id: row.id,
     title: row.title,
     content: row.content,
@@ -112,7 +119,7 @@ export function saveKnowledgeDocument(ctx: AppContext, dealerId: string, input: 
       model_year: input.model_year ?? null,
       trim: input.trim ?? null,
       region: input.region ?? null,
-      topic: matchKey(input.topic),
+      topic: knowledgeTopicKey(input.topic),
       title: input.title,
       content: input.content,
       source: input.source,
@@ -172,7 +179,7 @@ export function retrieveKnowledge(ctx: AppContext, dealerId: string, query: Know
   const out: KnowledgeRetrieval = { status: 'missing', text: '', facts: [], documents: [], missing: [], conflicts: [] };
   const terms = tokens(query.text);
   const appointmentIntent = /\b(?:appointment|booking|book|schedule|visit|slot)\b/i.test(query.text);
-  const appointmentTime = /\b(?:today|tomorrow|tonight|now|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next|this|at\s+\d|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/i.test(query.text);
+  const appointmentTime = /\b(?:today|tomorrow|tonight|now|monday|tuesday|wednesday|thursday|friday|saturday|sunday|(?:next|this)\s+(?:week|month|weekend)|\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2}|at\s+\d|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/i.test(query.text);
   const liveAvailability = /\b(?:availability|available)\b/i.test(query.text) &&
     /\b(?:cars?|vehicles?|stock|inventory|appointments?|slots?|bookings?)\b/i.test(query.text);
   const chineseLiveAppointment = /(?:(?:今天|明天|后天|现在|周[一二三四五六日天]|\d{1,2}[点时]).{0,12}预约|预约.{0,12}(?:今天|明天|后天|现在|周[一二三四五六日天]|\d{1,2}[点时]|名额|空位|可用时间))/.test(query.text);

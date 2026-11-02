@@ -315,3 +315,80 @@ it('uses a genuine elliptical referent only when the previous turn has one unamb
   assert.equal(getConversationMemory(s.ctx, ambiguous.conversation.id).questions.at(-1)?.kind, 'unknown');
   assert.equal(getConversationMemory(s.ctx, ambiguous.conversation.id).questions.at(-1)?.status, 'missing');
 });
+
+
+it('persists corrected year and negative charging through the actual inbound API', async () => {
+  const s = setup();
+  await s.incoming('我看2025款i3，家里能装充电桩');
+  const corrected = await s.incoming('不看2025款了，改看2026款i3，家里现在不能装充电桩，充电方便吗？');
+  const memory = getConversationMemory(s.ctx, corrected.conversation.id);
+  assert.equal(memory.current.model_year, 2026);
+  assert.equal(memory.current.home_charging, false);
+  assert.match(memory.handoff.summary, /无家充条件/);
+  const positive = await s.incoming('之前不能装充电桩，现在可以装充电桩');
+  assert.equal(getConversationMemory(s.ctx, positive.conversation.id).current.home_charging, true);
+});
+
+it('clears rejected context and requests clarification until a replacement is actually supplied', async () => {
+  const s = setup();
+  await s.incoming('我看2025款i3 35L');
+  const rejected = await s.incoming('不看i3了');
+  assert.equal(rejected.slots.model, undefined);
+  assert.match(rejected.reply_draft!.content, /确认当前想了解的车型/);
+  const followup = await s.incoming('价格呢？');
+  assert.equal(getConversationMemory(s.ctx, followup.conversation.id).questions.at(-1)?.status, 'clarify');
+  assert.equal(followup.reply_draft!.fact_refs.length, 0);
+  await s.incoming('改看iX3');
+  assert.deepEqual(getConversationMemory(s.ctx, followup.conversation.id).clarification_fields, []);
+});
+
+it('keeps every unresolved question with original context across model changes and later successful answers', async () => {
+  const s = setup();
+  publish(s, 'warranty', '质保按对应官方手册执行。', { model: 'iX3' });
+  const first = await s.incoming('i3充电方便吗？');
+  await s.incoming('不看i3了，改看iX3，附近停车方便吗？');
+  const third = await s.incoming('那它质保怎么样？');
+  const memory = getConversationMemory(s.ctx, third.conversation.id);
+  assert.match(memory.handoff.summary, /i3充电方便吗/);
+  assert.match(memory.handoff.summary, /提问时：i3/);
+  assert.match(memory.handoff.summary, /附近停车方便吗/);
+  assert.match(memory.handoff.summary, /质保怎么样/);
+  assert.match(memory.handoff.summary, /已备答未发送/);
+  assert.equal(memory.questions.find(q => q.message_id === first.message.id)?.status, 'missing');
+  assert.equal(memory.questions.at(-1)?.status, 'ready');
+  assert.ok(memory.questions.every(q => q.status !== 'answered'));
+  await s.incoming('另外维修怎么安排？');
+  const later = getConversationMemory(s.ctx, first.conversation.id);
+  assert.match(later.handoff.summary, /备答未发送或已过时/);
+  assert.match(later.handoff.summary, /i3充电方便吗/);
+});
+
+for (const reason of ['我要投诉你们', '还能再便宜点吗', '电话不是13800001234，改成13900001234']) {
+  it(`preserves human followup reason after a later knowledge gap: ${reason}`, async () => {
+    const s = setup();
+    const first = await s.incoming(reason);
+    const initial = getConversationMemory(s.ctx, first.conversation.id).handoff.reasons;
+    assert.ok(initial?.length);
+    await s.incoming('i3充电方便吗？');
+    const later = getConversationMemory(s.ctx, first.conversation.id);
+    assert.deepEqual(later.handoff.reasons, initial);
+    assert.ok(initial.every(reason => later.handoff.summary.includes(reason)));
+    assert.match(later.handoff.summary, /i3充电方便吗/);
+  });
+}
+
+
+it('preserves legacy complaint summaries when optional durable reasons have not yet been written', async () => {
+  const s = setup();
+  const first = await s.incoming('我要投诉你们');
+  const legacy = s.ctx.db.table('conversations').require(first.conversation.id).memory!;
+  const reason = legacy.handoff.reasons![0];
+  delete legacy.handoff.reasons;
+  legacy.handoff.summary = reason;
+  s.ctx.db.table('conversations').update(first.conversation.id, { memory: legacy });
+  await s.incoming('i3充电多久？');
+  const memory = getConversationMemory(s.ctx, first.conversation.id);
+  assert.deepEqual(memory.handoff.reasons, [reason]);
+  assert.ok(memory.handoff.summary.includes(reason));
+  assert.match(memory.handoff.summary, /i3充电多久/);
+});
