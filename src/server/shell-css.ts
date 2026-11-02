@@ -13,7 +13,7 @@ export const SHELL_CSS = `
 .app .topbar .mode-pill,.workspace-topbar .mode-pill{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:var(--st-r-tag);font-size:var(--st-fs-micro);font-weight:600;white-space:nowrap}
 .mode-simulation{background:var(--st-warn-soft);color:var(--st-warn)}
 .mode-none{background:var(--st-bad-soft);color:var(--st-bad)}
-.topbar .search,.workspace-topbar .search{display:flex;align-items:center;gap:6px;width:200px;height:var(--st-ctl);padding:0 10px;border:1px solid var(--st-line);border-radius:var(--st-r-control);background:var(--st-surface);color:var(--st-muted)}
+.topbar .search,.workspace-topbar .search{display:flex;align-items:center;gap:6px;width:200px;height:30px;padding:0 10px;border:1px solid var(--st-line);border-radius:var(--st-r-control);background:var(--st-surface);color:var(--st-muted)}
 .topbar .search input,.workspace-topbar .search input{flex:1;min-width:0;height:100%;border:0;outline:0;background:transparent;font-size:var(--st-fs-meta);color:var(--st-text);padding:0;box-shadow:none}
 .topbar .search svg,.workspace-topbar .search svg{width:14px;height:14px;flex:none}
 .topbar .store-pill,.workspace-topbar .store-pill{display:inline-flex;align-items:center;height:var(--st-ctl);padding:0 2px 0 10px;border:1px solid var(--st-line);border-radius:var(--st-r-control);background:var(--st-surface)}

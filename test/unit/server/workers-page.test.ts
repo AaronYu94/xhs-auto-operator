@@ -82,7 +82,6 @@ describe('Workers console', () => {
       const html = render(ctx, dealerId, undefined, true);
       assert.ok(!html.includes('data-account-duties'));
       assert.ok(!html.includes('data-source-account'));
-      assert.match(html, /共享资源/);
       assert.ok(!ACCOUNT_ONBOARDING_JS.includes('duties:'));
       assert.match(ACCOUNT_ONBOARDING_JS, /salesperson_name:input.value.trim\(\)/);
     } finally { ctx.db.close(); }

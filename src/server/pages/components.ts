@@ -22,7 +22,7 @@ export function threadHtml(messages: ConversationMessage[], tz: string): string 
         m.status === 'draft'
           ? `<div class="stack" style="margin-top:8px" id="reply-${esc(m.id)}"><textarea name="text" id="reply-text-${esc(m.id)}">${esc(m.content)}</textarea>
   <div class="row"><button class="btn btn-ghost btn-sm" data-action="copy" data-target="#reply-text-${esc(m.id)}">复制</button>
-  <button class="btn btn-ink btn-sm" data-action="call" data-url="/api/messages/${esc(m.id)}/approve" data-form="#reply-${esc(m.id)}" data-success="回复已审核">审核回复</button>
+  <button class="btn btn-primary btn-sm" data-action="call" data-url="/api/messages/${esc(m.id)}/approve" data-form="#reply-${esc(m.id)}" data-success="回复已审核">审核回复</button>
   <button class="btn btn-primary btn-sm" data-action="call" data-url="/api/messages/${esc(m.id)}/mark-sent" data-confirm="确认已在小红书发出？再点一次" data-success="已登记人工发送">我已在小红书发送</button></div></div>`
           : '';
       const facts = m.fact_refs?.length ? `<div class="tiny muted">引用事实：${m.fact_refs.map((f) => esc(f.claim)).join('、')}</div>` : '';

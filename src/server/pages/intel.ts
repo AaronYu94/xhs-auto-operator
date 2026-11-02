@@ -44,7 +44,7 @@ function briefHtml(b: ResearchBrief, tz: string): string {
   const competitors = f.competitors?.length ? `<div class="small"><b>被拿来比的车：</b>${f.competitors.slice(0, 5).map((c) => `${esc(c.model)} vs ${esc(c.comparison_with)}（${esc(c.mentions)}）`).join('、')}</div>` : '';
   const trends = f.trends?.length ? `<div class="small"><b>热度变化：</b>${f.trends.slice(0, 6).map((t) => `${esc(t.term)} ${t.change >= 0 ? '↑' : '↓'}${esc(Math.round(Math.abs(t.change) * 100))}%`).join('、')}</div>` : '';
   return `<article class="card stack"><div class="row">${pill(KIND[b.kind], 'violet')}<span class="small muted">${esc(fmtTime(b.created_at, tz))} · 看了 ${esc(b.source_counts.posts)} 篇笔记、${esc(b.source_counts.comments)} 条评论</span></div>
-  <div class="primary" style="font-size:16px">${esc(scrubInternals(f.headline))}</div>${insights ? `<ul class="timeline">${insights}</ul>` : ''}${questions}${competitors}${trends}</article>`;
+  <div class="primary">${esc(scrubInternals(f.headline))}</div>${insights ? `<ul class="timeline">${insights}</ul>` : ''}${questions}${competitors}${trends}</article>`;
 }
 
 export function intelPage(env: PageEnv, rc: RequestContext): Reply {
@@ -92,7 +92,7 @@ export function intelPage(env: PageEnv, rc: RequestContext): Reply {
   const report = getLatestReport(ctx, dealer.id);
   const summary = report && Array.isArray((report.report as { summary?: unknown }).summary) ? ((report.report as { summary: string[] }).summary) : [];
   const latestRun = runs[0];
-  const body = `<section class="block"><h2>最近采集状态</h2><p>${latestRun ? `${esc(ago(latestRun.started_at, nowMs))} · ${esc(RUN_STATUS[latestRun.status][0])}${runReason(latestRun)}` : '尚无采集记录'}</p><a class="btn btn-ghost btn-sm" href="${esc(href('/accounts', { dealer: dealer.id }))}">检查账号连接</a><p class="small muted">下方效果汇总为全部已保存记录；最近搜索最多显示25次，均非实时同步。</p></section>${sectionHead('哪些搜索词带来客户', {
+  const body = `<section class="block"><div class="section-head"><h2 class="section-title">最近采集状态</h2></div><p>${latestRun ? `${esc(ago(latestRun.started_at, nowMs))} · ${esc(RUN_STATUS[latestRun.status][0])}${runReason(latestRun)}` : '尚无采集记录'}</p><a class="btn btn-ghost btn-sm" href="${esc(href('/accounts', { dealer: dealer.id }))}">检查账号连接</a><p class="small muted">下方效果汇总为全部已保存记录；最近搜索最多显示25次，均非实时同步。</p></section>${sectionHead('哪些搜索词带来客户', {
     help: [
       '按真实成交倒推，效果差的词会被自动换掉。',
       '系统靠这些词在小红书上找正在看车的人。每一行是一个词，右边是它到底捞上来多少合格客户、约到几个人、成交几单。',

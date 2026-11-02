@@ -48,7 +48,7 @@ const WEEKDAY = ['周日', '周一', '周二', '周三', '周四', '周五', '�
 
 /** Workflow runs are AI work: they are handed to Rovi (`data-rovi`), which keeps the primary one on the page with its face. */
 function runButton(workflow: string, dealerId: string, label: string, primary = false): string {
-  return `<button class="btn ${primary ? 'btn-ink' : 'btn-ghost'} btn-sm" data-rovi="${primary ? 'button' : 'menu'}" data-action="call" data-url="/api/workflows/${esc(workflow)}/run" data-body="${dataBody({ dealer_id: dealerId })}" data-success="任务已启动，可在系统页查看进度">${esc(label)}</button>`;
+  return `<button class="btn ${primary ? 'btn-primary' : 'btn-ghost'} btn-sm" data-rovi="${primary ? 'button' : 'menu'}" data-action="call" data-url="/api/workflows/${esc(workflow)}/run" data-body="${dataBody({ dealer_id: dealerId })}" data-success="任务已启动，可在系统页查看进度">${esc(label)}</button>`;
 }
 
 function apiButton(url: string, dealerId: string, label: string, success: string, primary = false): string {
@@ -142,9 +142,9 @@ export function contentPage(env: PageEnv, rc: RequestContext): Reply {
   // One action, and never the tab the operator is already looking at.
   const primary =
     accounts.length === 0
-      ? `<a class="btn btn-ink btn-sm" href="${esc(href('/accounts', { dealer: dealer.id }))}">去账号页</a>`
+      ? `<a class="btn btn-primary btn-sm" href="${esc(href('/accounts', { dealer: dealer.id }))}">去账号页</a>`
       : counts.todo > 0 && view !== 'todo'
-        ? `<a class="btn btn-ink btn-sm" href="${esc(href('/content', { dealer: dealer.id, view: 'todo' }))}">处理 ${counts.todo} 篇待处理笔记</a>`
+        ? `<a class="btn btn-primary btn-sm" href="${esc(href('/content', { dealer: dealer.id, view: 'todo' }))}">处理 ${counts.todo} 篇待处理笔记</a>`
         : planned > 0
           ? runButton('content_publishing', dealer.id, `撰写并核查 ${planned} 篇选题`, true)
           : runButton('account_planning', dealer.id, '让 Rovi 排下周选题', true);
@@ -225,7 +225,7 @@ ${
     editable
       ? `<div class="row">
     <button class="btn btn-ghost btn-sm" data-action="copy" data-target="#er-text-${esc(r.id)}">复制</button>
-    ${r.status === 'READY_FOR_REVIEW' ? `<button class="btn btn-ink btn-sm" data-action="call" data-url="/api/engagement-replies/${esc(r.id)}/approve" data-form="#er-${esc(r.id)}" data-success="审核已处理，请查看最新状态">通过并安排发布</button>` : ''}
+    ${r.status === 'READY_FOR_REVIEW' ? `<button class="btn btn-primary btn-sm" data-action="call" data-url="/api/engagement-replies/${esc(r.id)}/approve" data-form="#er-${esc(r.id)}" data-success="审核已处理，请查看最新状态">通过并安排发布</button>` : ''}
     ${r.status === 'APPROVED' && replyCap?.status === 'AVAILABLE' ? `<button class="btn btn-primary btn-sm" data-action="call" data-url="/api/engagement-replies/${esc(r.id)}/send" data-success="已提交，以平台确认为准">通过平台回复</button>` : ''}
     <button class="btn btn-primary btn-sm" data-action="call" data-url="/api/engagement-replies/${esc(r.id)}/mark-sent" data-confirm="确认已在小红书回复？再点一次" data-success="已登记">我已在小红书回复</button>
     <span class="spacer"></span>
@@ -244,7 +244,7 @@ ${cards.length ? `<div class="reply-list">${cards.join('')}</div>` : emptyState(
   }
 
   // One toolbar: what you are looking at on the left, what you can do on the right.
-  const body = `<div class="toolbar">${tabs}<span class="spacer"></span><a class="btn btn-ink" href="${esc(href('/content/create', {dealer:dealer.id}))}">创作图文 / 生图</a>${more}${primary}</div>
+  const body = `<div class="toolbar">${tabs}<span class="spacer"></span><a class="btn btn-ghost btn-sm" href="${esc(href('/content/create', {dealer:dealer.id}))}">创作图文 / 生图</a>${more}${primary}</div>
 ${banner}
 ${main}`;
   return renderPage(env, rc, {

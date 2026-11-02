@@ -52,7 +52,7 @@ function actions(n: XhsNotification, dealerId: string): string {
   <div class="ntf-reply-body" id="ntf-reply-${id}">
     <textarea name="text" maxlength="500" placeholder="公开回复这条评论（所有人都能看到）"></textarea>
     <div class="row">
-      <button class="btn btn-ink btn-sm" data-action="call" data-url="/api/notifications/${id}/reply" data-form="#ntf-reply-${id}" data-success-detail data-success="已回复" data-pending="发送中…">发出回复</button>
+      <button class="btn btn-primary btn-sm" data-action="call" data-url="/api/notifications/${id}/reply" data-form="#ntf-reply-${id}" data-success-detail data-success="已回复" data-pending="发送中…">发出回复</button>
     </div>
   </div>
 </details>`);

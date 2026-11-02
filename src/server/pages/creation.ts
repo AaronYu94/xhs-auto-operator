@@ -55,7 +55,7 @@ export function creationPage(env: PageEnv, rc: RequestContext): Reply {
  <fieldset class="studio-refs"><legend>参考图 <span class="tiny muted">选择 1–3 张</span></legend><div data-studio-refs></div></fieldset>
  <a class="small link" href="${esc(href('/vehicles', { dealer: dealer.id }))}#reference-library">管理车型素材</a>
  <p class="tiny muted">默认竖版 2:3。每次生成都会调用生图服务；旧版本会保留。</p>
- <button class="btn btn-ink" type="submit" data-studio-start>${rovi('idle', { tiny: true, cls: 'rv-btn-pet' })}让 Rovi 生成</button></form>
+ <button class="btn btn-primary" type="submit" data-studio-start>${rovi('idle', { tiny: true, cls: 'rv-btn-pet' })}让 Rovi 生成</button></form>
  <details class="studio-history"><summary>最近创作</summary><div data-studio-history></div></details>
  </aside><section class="studio-output" aria-label="创作结果">
  <div class="studio-progress" data-studio-progress hidden>${rovi('working', { cls: 'rv-studio-pet', still: false })}<progress max="100" aria-label="创作进度"></progress><p data-studio-phase role="status" aria-live="polite"></p></div>
@@ -63,7 +63,7 @@ export function creationPage(env: PageEnv, rc: RequestContext): Reply {
  <div data-studio-empty class="studio-empty">${rovi('idle', { cls: 'rv-studio-empty-pet' })}<h3>先选车型，再描述你的想法</h3><p>这里会逐张展示生成结果。可以离开页面，稍后从最近创作继续。</p></div>
  <div data-studio-results hidden><div data-studio-images class="studio-images"></div>
  <section class="studio-copy"><h3>文案</h3><p data-studio-copy-note class="small muted"></p><button type="button" class="btn btn-ghost" data-studio-retry-copy hidden>重新生成文案</button><label>标题<input type="text" data-studio-title maxlength="80"></label><label>正文<textarea data-studio-body rows="10" maxlength="3000"></textarea></label><button type="button" class="btn btn-ghost" data-studio-save-copy>保存文字修改</button></section>
- <div class="studio-save"><span class="small muted">图片及各版本已自动保存。保存为内容草稿后仍需审核。</span><button class="btn btn-ink" type="button" data-studio-save>保存为内容草稿</button><a data-studio-post class="link" hidden>查看内容草稿</a></div></div>
+ <div class="studio-save"><span class="small muted">图片及各版本已自动保存。保存为内容草稿后仍需审核。</span><button class="btn btn-primary" type="button" data-studio-save>保存为内容草稿</button><a data-studio-post class="link" hidden>查看内容草稿</a></div></div>
  </section></div>
  <dialog data-studio-dialog><div class="row"><h3 data-studio-dialog-title>图片版本</h3><span class="spacer"></span><button type="button" class="btn btn-ghost" data-studio-close>关闭</button></div><div data-studio-dialog-body></div></dialog>
  </div><style>${CREATION_CSS}</style><script src="/assets/creation.js" defer></script>`;

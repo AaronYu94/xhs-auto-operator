@@ -198,7 +198,7 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
     const veh = vehicles.get(r.vehicle_id);
     const rowId = `inv-${r.id}`;
     return [
-      `<div class="primary" style="font-size:15px">${esc(veh ? `${veh.brand_zh}${veh.model_zh} ${veh.trim}` : r.vehicle_id)}</div><div class="secondary">${esc(r.exterior_color)}外 / ${esc(r.interior_color)}内${r.vin ? ` · <span class="mono">${esc(r.vin)}</span>` : ''}</div>`,
+      `<div class="primary">${esc(veh ? `${veh.brand_zh}${veh.model_zh} ${veh.trim}` : r.vehicle_id)}</div><div class="secondary">${esc(r.exterior_color)}外 / ${esc(r.interior_color)}内${r.vin ? ` · <span class="mono">${esc(r.vin)}</span>` : ''}</div>`,
       `<div class="inline-form" id="${esc(rowId)}"><select name="status">${INVENTORY_STATUSES.map((s) => `<option value="${s}"${s === r.status ? ' selected' : ''}>${esc(INVENTORY_LABEL[s])}</option>`).join('')}</select><input type="number" name="quantity" min="0" value="${esc(r.quantity)}" style="min-width:70px;width:80px"><input type="number" name="list_price" min="0" value="${esc(r.list_price ?? '')}" placeholder="标价" data-optional style="min-width:110px;width:120px"></div>`,
       `<span class="tiny muted">${esc(sourceLabel(r.source))}</span>`,
       `<button class="btn btn-ghost btn-sm" data-action="call" data-method="PATCH" data-url="/api/inventory/${esc(r.id)}" data-form="#${esc(rowId)}" data-success="库存已更新">保存</button>`,
@@ -209,7 +209,7 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
   const offerRows = offers.map((o) => {
     const rowId = `ofr-${o.id}`;
     return [
-      `<div class="primary" style="font-size:15px">${esc(o.title)}</div><div class="secondary">${esc(OFFER_TYPE_LABEL[o.type] ?? o.type)}${o.model ? ` · ${esc(o.model)}` : ''}${o.vehicle_id ? ` · ${esc(vehicles.get(o.vehicle_id)?.trim ?? '')}` : ''} · ${esc(o.conditions.slice(0, 40))}</div>`,
+      `<div class="primary">${esc(o.title)}</div><div class="secondary">${esc(OFFER_TYPE_LABEL[o.type] ?? o.type)}${o.model ? ` · ${esc(o.model)}` : ''}${o.vehicle_id ? ` · ${esc(vehicles.get(o.vehicle_id)?.trim ?? '')}` : ''} · ${esc(o.conditions.slice(0, 40))}</div>`,
       isOfferActive(o, dealer, now) ? pill('生效中', 'green') : pill('未生效/已过期', 'neutral'),
       `<div class="inline-form" id="${esc(rowId)}"><input type="number" name="amount" min="0" value="${esc(o.amount ?? '')}" placeholder="金额" data-optional style="min-width:100px;width:110px"><input type="text" name="valid_until" value="${esc(o.valid_until)}" style="min-width:110px;width:120px"></div>`,
       `<button class="btn btn-ghost btn-sm" data-action="call" data-method="PATCH" data-url="/api/offers/${esc(o.id)}" data-form="#${esc(rowId)}" data-success="优惠已更新">保存</button>`,
@@ -232,7 +232,7 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
   const knowledge = ctx.db.table('dealer_knowledge').query('group_id = ? AND (dealer_id IS NULL OR dealer_id = ?)', [dealer.group_id, dealer.id], { orderBy: 'category ASC, key ASC' });
   const knowledgeRows = knowledge.map((k) => [
     pill(KNOWLEDGE_LABEL[k.category] ?? k.category, 'neutral'),
-    `<div class="primary" style="font-size:14px">${esc(k.title)}</div><div class="secondary">${esc(k.content.slice(0, 90))}</div>`,
+    `<div class="primary">${esc(k.title)}</div><div class="secondary">${esc(k.content.slice(0, 90))}</div>`,
     `<span class="tiny muted">${esc(sourceLabel(k.source))}</span>`,
   ]);
 

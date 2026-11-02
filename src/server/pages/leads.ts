@@ -462,7 +462,7 @@ function outreachPanel(ctx: AppContext, env: PageEnv, detail: LeadDetail, queue:
       if (q?.copy_text) buttons.push(`<button class="btn btn-ghost btn-sm" data-action="copy" data-target="#${esc(fieldId)}">复制私信</button>`);
       if (q?.workbench_url)
         buttons.push(`<a class="btn btn-ghost btn-sm" href="${esc(q.workbench_url)}" target="_blank" rel="noreferrer noopener">打开客服工作台</a>`);
-      if (editable) buttons.push(`<button class="btn btn-ink btn-sm" data-action="call" data-url="/api/outreach/${esc(o.id)}/approve" data-form="#wrap-${esc(o.id)}" data-success="已审核通过，尚未发送">审核通过</button>`);
+      if (editable) buttons.push(`<button class="btn btn-primary btn-sm" data-action="call" data-url="/api/outreach/${esc(o.id)}/approve" data-form="#wrap-${esc(o.id)}" data-success="已审核通过，尚未发送">审核通过</button>`);
       // An unknown send outcome is never sent again by a click: the message may already be with the customer.
       const outcomeUnknown = (o.blocked_reason ?? '').includes(DM_SEND_UNKNOWN_MARK);
       if (o.status === 'APPROVED' && sendAvailable && !outcomeUnknown)
@@ -532,7 +532,7 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
     .join('');
 
   const assignmentRows = detail.candidates.map((c) => [
-    `<div class="primary" style="font-size:15px">${esc(c.nickname)}</div>${c.excluded_reason ? `<div class="secondary">${esc(scrubInternals(c.excluded_reason))}</div>` : ''}`,
+    `<div class="primary">${esc(c.nickname)}</div>${c.excluded_reason ? `<div class="secondary">${esc(scrubInternals(c.excluded_reason))}</div>` : ''}`,
     `<span class="id-pill${detail.assignment?.account_id === c.account_id ? ' hot' : ''}">${esc(Math.round(c.score))}</span>`,
     c.eligible ? pill('可分配', 'green') : pill('不可分配', 'red'),
     `<details><summary class="small">评分因素</summary>${scoreBars(humanFactors(c.factors))}</details>`,
@@ -561,7 +561,7 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
     ? detail.appointments
         .map(
           (a) => `<div class="row card" style="box-shadow:inset 0 0 0 1px var(--border)">${appointmentStatusPill(a.status)} <span>${esc(a.vehicle_interest)} · ${esc(a.store)}</span><span class="small muted">${esc(a.scheduled_for ? fmtTime(a.scheduled_for, tz) : a.time_text ?? '时间待定')}</span><span class="spacer"></span>
-  ${a.status === 'proposed' ? `<button class="btn btn-ink btn-sm" data-action="call" data-url="/api/appointments/${esc(a.id)}/confirm" data-success="预约已确认">确认预约</button>` : ''}
+  ${a.status === 'proposed' ? `<button class="btn btn-primary btn-sm" data-action="call" data-url="/api/appointments/${esc(a.id)}/confirm" data-success="预约已确认">确认预约</button>` : ''}
   ${a.status === 'proposed' || a.status === 'confirmed' ? `<button class="btn btn-primary btn-sm" data-action="call" data-url="/api/appointments/${esc(a.id)}/visited" data-success="已登记到店">已到店</button><button class="btn btn-danger btn-sm" data-action="call" data-url="/api/appointments/${esc(a.id)}/no-show" data-confirm="确认未到店？" data-success="已登记未到店">未到店</button>` : ''}</div>`,
         )
         .join('')
@@ -572,7 +572,7 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
   <div class="row"><button class="btn btn-ghost btn-sm" data-rovi="menu" data-rovi-detail="读这位客户的公开笔记，补全需求" data-action="call" data-url="/api/leads/${esc(lead.id)}/research" data-success="已完成公开主页研究">研究公开主页</button>
   <button class="btn btn-ghost btn-sm" data-rovi="menu" data-rovi-detail="按他说过的话判断预算、时间和车型" data-action="call" data-url="/api/leads/${esc(lead.id)}/qualify" data-success="已更新销售资格">判断销售资格</button>
   ${unfinishedButton('lead_stage_negotiating', '标记洽谈中')}</div>
-  <div class="inline-form" id="won-form"><input type="number" name="amount" placeholder="成交金额（元）" min="0" data-optional><button class="btn btn-primary btn-sm" data-action="call" data-url="/api/leads/${esc(lead.id)}/won" data-form="#won-form" data-confirm="确认登记成交？" data-success="已登记成交">登记成交</button></div>
+  <div class="inline-form" id="won-form"><input type="number" name="amount" placeholder="成交金额（元）" min="0" data-optional><button class="btn btn-ink btn-sm" data-action="call" data-url="/api/leads/${esc(lead.id)}/won" data-form="#won-form" data-confirm="确认登记成交？" data-success="已登记成交">登记成交</button></div>
   <div class="inline-form" id="lost-form"><input type="text" name="reason" placeholder="流失原因"><button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/leads/${esc(lead.id)}/lost" data-form="#lost-form" data-confirm="确认标记流失？" data-success="已标记流失">标记流失</button></div>
   <div class="inline-form" id="dnc-form"><input type="text" name="reason" placeholder="勿扰原因，如：用户要求不再联系"><button class="btn btn-danger btn-sm" data-action="call" data-url="/api/leads/${esc(lead.id)}/suppress" data-form="#dnc-form" data-confirm="加入全局勿扰后所有账号都不会再联系此人，确认？" data-success="已加入全局勿扰">加入勿扰</button></div>
   ${lead.stage === 'LOST' && !lead.suppressed ? `<div class="inline-form" id="reopen-form"><input type="hidden" name="to" value="QUALIFIED"><input type="text" name="reason" placeholder="重新打开原因"><button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/leads/${esc(lead.id)}/reopen" data-form="#reopen-form" data-success="线索已重新打开">重新打开</button></div>` : ''}

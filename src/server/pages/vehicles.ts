@@ -165,7 +165,7 @@ export function vehiclesPage(env: PageEnv, rc: RequestContext): Reply {
   </form>
   <span class="spacer"></span>
   <span class="veh-stat-row"><span class="veh-stat"><b>${esc(live.length)}</b> 款在售</span><span class="veh-stat"><b>${esc(withStock)}</b> 款已登记现车</span><span class="veh-stat"><b>${esc(withAi)}</b> 款有 Rovi 介绍</span></span>
-  <a class="btn btn-ink btn-sm" href="${esc(href('/setup', { dealer: dealer.id }))}#vehicle-add">添加车型</a>
+  <a class="btn btn-primary btn-sm" href="${esc(href('/setup', { dealer: dealer.id }))}#vehicle-add">添加车型</a>
 </div>
 ${query ? `<p role="status" class="small muted">匹配 ${cards.length} 款车型 · 门店总量不随搜索变化</p>` : ''}
 ${importForm(dealer)}

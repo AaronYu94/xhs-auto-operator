@@ -37,7 +37,9 @@
 
 /* A quiet utility bar; the content heading names the page once. */
 .unified-console .topbar,.workspace-topbar{height:56px;min-height:56px;padding:0 24px;gap:12px}
-.unified-console .workspace-heading{gap:0;flex:none}
+.unified-console .workspace-heading{gap:10px;flex:none}
+/* the page title reads the same on every page, 工作台 included */
+@media (min-width:901px){.unified-console .topbar .topbar-title{font-size:var(--st-fs-head)}}
 .unified-console .topbar-right{margin-left:auto}
 @media(max-width:900px){.unified-console .topbar,.workspace-topbar{padding-inline:16px}}
 
