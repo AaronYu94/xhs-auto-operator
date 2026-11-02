@@ -174,3 +174,91 @@ console.log(JSON.stringify({version:1,account_id:value('-account-id'),sender_use
     assert.equal(args[args.indexOf('-peer-uid') + 1], lead.platform_user_id);
   } finally { await runtime.close(); }
 });
+
+it('isolated inbox polling is sequential, sales-only, never sends, and stops on close', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const ctx = createTestContext();
+  const fixture = loadDealerFixture(ctx);
+  const accounts = ctx.db.table('xhs_accounts').findMany({});
+  for (const account of accounts) ctx.db.table('xhs_accounts').update(account.id, { duties: [] });
+  const [sales, paused, removed, legacy] = accounts;
+  ctx.db.table('xhs_accounts').update(sales.id, { duties: ['sales'], status: 'active' });
+  ctx.db.table('xhs_accounts').update(paused.id, { duties: ['sales'], status: 'paused' });
+  ctx.db.table('xhs_accounts').update(removed.id, { duties: ['sales'], status: 'active', removed_at: ctx.clock.iso() });
+  ctx.db.table('xhs_accounts').update(legacy.id, { duties: null, status: 'active' });
+  const { buildReport } = await import('../../../src/providers/xhs/unavailable.ts');
+  ctx.xhs.capabilities = async (id) => buildReport('test', 'live', id ?? null, ctx.clock, { receive_messages: { status: 'AVAILABLE', reason: 'test' } });
+  const reads: string[] = [];
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  ctx.xhs.listInboundMessages = async (id) => { reads.push(id); await pending; return { ok: true, data: [] }; };
+  let sends = 0;
+  ctx.xhs.sendMessage = async () => { sends++; throw new Error('must never send'); };
+  const config = loadConfig({ APP_ENV: 'test', DATABASE_PATH: ':memory:', XHS_PROVIDER: 'none', XHS_DM_POLL_INTERVAL_MS: '1000', SCHEDULER_ENABLED: 'false' });
+  config.xhs = { kind: 'mcp', mcp: { account_endpoints: {}, dm_reader: { helper_path: '/unused', data_dir: '/unused' } } };
+  const runtime = await createRuntime(config, { db: ctx.db, clock: ctx.clock, xhs: ctx.xhs, logger: silentLogger });
+  assert.equal(reads.length, 0, 'no startup poll');
+  t.mock.timers.tick(1000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(reads, [sales.id]);
+  t.mock.timers.tick(5000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(reads, [sales.id], 'blocked read prevents overlapping ticks');
+  let closed = false;
+  const closing = runtime.close().then(() => { closed = true; });
+  await Promise.resolve();
+  assert.equal(closed, false, 'database stays open until the active read completes');
+  release();
+  await closing;
+  t.mock.timers.tick(5000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(reads, [sales.id]);
+  assert.equal(sends, 0);
+  assert.equal(config.scheduler.enabled, false);
+  assert.ok(fixture);
+});
+
+it('isolated polling stays off without both interval and reader configuration', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  for (const withReader of [true, false]) {
+    const ctx = createTestContext();
+    loadDealerFixture(ctx);
+    let probes = 0;
+    ctx.xhs.capabilities = async () => { probes++; throw new Error('disabled'); };
+    const config = loadConfig({ APP_ENV: 'test', DATABASE_PATH: ':memory:', XHS_PROVIDER: 'none', ...(withReader ? {} : { XHS_DM_POLL_INTERVAL_MS: '1000' }) });
+    config.xhs = { kind: 'mcp', mcp: { account_endpoints: {}, ...(withReader ? { dm_reader: { helper_path: '/unused', data_dir: '/unused' } } : {}) } };
+    const runtime = await createRuntime(config, { db: ctx.db, clock: ctx.clock, xhs: ctx.xhs, logger: silentLogger });
+    try {
+      t.mock.timers.tick(5000);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(probes, 0);
+    } finally { await runtime.close(); }
+  }
+});
+
+it('isolated polling catches failures, redacts diagnostics, and resumes on the next interval', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const ctx = createTestContext();
+  loadDealerFixture(ctx);
+  const accounts = ctx.db.table('xhs_accounts').findMany({});
+  for (const account of accounts) ctx.db.table('xhs_accounts').update(account.id, { duties: [] });
+  ctx.db.table('xhs_accounts').update(accounts[0].id, { duties: ['sales'], status: 'active' });
+  let attempts = 0;
+  ctx.xhs.capabilities = async () => { attempts++; throw new Error('cookie=SECRET customer private message'); };
+  const warnings: unknown[] = [];
+  const logger = { ...silentLogger, warn: (event: string, fields?: unknown) => { warnings.push({ event, fields }); } };
+  const config = loadConfig({ APP_ENV: 'test', DATABASE_PATH: ':memory:', XHS_PROVIDER: 'none', XHS_DM_POLL_INTERVAL_MS: '1000' });
+  config.xhs = { kind: 'mcp', mcp: { account_endpoints: {}, dm_reader: { helper_path: '/unused', data_dir: '/unused' } } };
+  const runtime = await createRuntime(config, { db: ctx.db, clock: ctx.clock, xhs: ctx.xhs, logger });
+  try {
+    for (let i = 0; i < 2; i++) {
+      t.mock.timers.tick(1000);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    assert.equal(attempts, 2);
+    assert.equal(warnings.length, 2);
+    assert.ok(!JSON.stringify(warnings).includes('SECRET'));
+    assert.ok(!JSON.stringify(warnings).includes(accounts[0].id));
+    assert.deepEqual(warnings[0], { event: 'inbox.poll_failed', fields: { account_id: '…' + accounts[0].id.slice(-8), status: 'FAILED' } });
+  } finally { await runtime.close(); }
+});

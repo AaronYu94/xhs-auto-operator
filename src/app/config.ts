@@ -44,6 +44,8 @@ export interface AppConfig {
   image_env?: Record<string, string | undefined>;
   auth: { console_password: string | null; session_secret: string | null; cookie_secure: boolean };
   scheduler: { enabled: boolean; interval_ms: number };
+  /** Separate opt-in known-customer inbox polling; null disables it. */
+  dm_poll_interval_ms?: number | null;
   juguang: { webhook_token: string | null; default_dealer_id: string | null };
   public_base_url: string | null;
   /** TRUST_PROXY: the console runs behind a reverse proxy on the same host (client address from X-Forwarded-For) */
@@ -190,6 +192,8 @@ export function loadConfig(env: Env): AppConfig {
     interval_ms: int('SCHEDULER_INTERVAL_MS', DEFAULT_SCHEDULER_INTERVAL_MS, 1_000, 86_400_000),
   };
 
+  const dm_poll_interval_ms = blankToNull(env.XHS_DM_POLL_INTERVAL_MS) === null ? null : int('XHS_DM_POLL_INTERVAL_MS', 60_000, 1_000, 86_400_000);
+
   // ── 聚光 lead webhook ────────────────────────────────────────────────────────
   const webhook_token = env.JUGUANG_WEBHOOK_TOKEN !== undefined && env.JUGUANG_WEBHOOK_TOKEN.length > 0 ? env.JUGUANG_WEBHOOK_TOKEN : null;
   if (webhook_token !== null && webhook_token.length < MIN_WEBHOOK_TOKEN_LENGTH) {
@@ -211,6 +215,7 @@ export function loadConfig(env: Env): AppConfig {
     image_env: { IMAGE_PROVIDER: env.IMAGE_PROVIDER, IMAGE_MODEL: env.IMAGE_MODEL, STUDIO_TEXT_MODEL: env.STUDIO_TEXT_MODEL, AI_GATEWAY_API_KEY: env.AI_GATEWAY_API_KEY },
     auth: { console_password, session_secret, cookie_secure },
     scheduler,
+    dm_poll_interval_ms,
     juguang,
     public_base_url,
     trust_proxy,

@@ -1,3 +1,4 @@
+import { pollInbox } from '../skills/sales/conversation/index.ts';
 import { recoverCreations, closeCreations } from '../operator/content-creation.ts';
 import { OpenRouterLlmProvider } from '../providers/llm/openrouter.ts';
 import { createSceneImages } from '../providers/scene-images/index.ts';
@@ -136,6 +137,34 @@ export async function createRuntime(config: AppConfig, opts: CreateRuntimeOption
     };
     const dealerCount = ensureSchedules();
 
+    // This read/ingest loop is independent of scheduler workflows and never invokes sendMessage.
+    let inboxTimer: ReturnType<typeof setInterval> | null = null;
+    let inboxTick: Promise<void> | null = null;
+    const pollKnownCustomers = (): void => {
+      if (closed || inboxTick) return;
+      inboxTick = (async () => {
+        const accounts = ctx.db.table('xhs_accounts').findMany({ status: 'active' });
+        for (const candidate of accounts) {
+          if (closed) break;
+          const account = ctx.db.table('xhs_accounts').get(candidate.id);
+          if (!account || account.status !== 'active' || account.removed_at || !account.duties?.includes('sales')) continue;
+          const accountId = '…' + account.id.slice(-8);
+          try {
+            const result = await pollInbox(ctx, account.id);
+            if (result.status !== 'AVAILABLE') log.warn('inbox.poll_status', { account_id: accountId, status: result.status });
+          } catch {
+            log.warn('inbox.poll_failed', { account_id: accountId, status: 'FAILED' });
+          }
+        }
+      })().catch(() => log.warn('inbox.poll_failed', { status: 'FAILED' })).finally(() => { inboxTick = null; });
+    };
+    const inboxInterval = config.dm_poll_interval_ms;
+    if (config.xhs.kind === 'mcp' && config.xhs.mcp.dm_reader && inboxInterval !== null && inboxInterval !== undefined) {
+      if (!Number.isSafeInteger(inboxInterval) || inboxInterval < 1_000 || inboxInterval > 86_400_000) throw new Error('Invalid inbox polling interval');
+      inboxTimer = setInterval(pollKnownCustomers, inboxInterval);
+      inboxTimer.unref();
+    }
+
     let timer: ReturnType<typeof setInterval> | null = null;
     let kickoff: ReturnType<typeof setTimeout> | null = null;
     let ticking: Promise<void> | null = null;
@@ -200,6 +229,9 @@ export async function createRuntime(config: AppConfig, opts: CreateRuntimeOption
         if (closed) return;
         closed = true;
         stopScheduler();
+        if (inboxTimer) clearInterval(inboxTimer);
+        inboxTimer = null;
+        if (inboxTick) await inboxTick;
         closeCreations(ctx);
         const pending = ticking as Promise<void> | null;
         if (pending) {

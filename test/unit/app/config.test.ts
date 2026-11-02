@@ -125,3 +125,13 @@ describe('redactConfig', () => {
     assert.match(text, /"cookie_secure":false/);
   });
 });
+
+describe('isolated inbox polling configuration', () => {
+  it('stays off unless explicitly configured and bounds its timer interval', () => {
+    assert.equal(loadConfig({}).dm_poll_interval_ms, null);
+    assert.equal(loadConfig({ XHS_DM_POLL_INTERVAL_MS: '1000' }).dm_poll_interval_ms, 1000);
+    for (const value of ['0', '999', '86400001', 'NaN', '1000.5']) {
+      assert.throws(() => loadConfig({ XHS_DM_POLL_INTERVAL_MS: value }), /XHS_DM_POLL_INTERVAL_MS/);
+    }
+  });
+});
