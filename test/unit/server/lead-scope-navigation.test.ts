@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { leadsPage } from '../../../src/server/pages/leads.ts';
+import type { PageEnv } from '../../../src/server/pages/shell.ts';
+import type { RequestContext } from '../../../src/server/http.ts';
+import { createTestContext } from '../../helpers/context.ts';
+import { dealerIdByKey, loadDealerFixture } from '../../helpers/fixtures.ts';
+
+test('scope identity is visible and forms/status toggles preserve task, dates, and closed inclusion', () => {
+  const ctx = createTestContext();
+  const dealer = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+  ctx.db.table('workflow_runs').insert({ id: 'run_scope_test', dealer_id: dealer, goal_id: null, workflow: 'lead_discovery', trigger: 'manual', status: 'SUCCEEDED', input: {}, output: {}, error: null, resumed_from_run_id: null, started_at: ctx.clock.iso(), finished_at: ctx.clock.iso() });
+  const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
+  const query = new URLSearchParams({ dealer, workflow_run_id: 'run_scope_test', discovered_from: '2026-09-12', discovered_to: '2026-09-12', closed: '1', stage: 'LOST', brand: 'BMW', data_mode: 'live' });
+  const rc = { query, req: { headers: {} }, operator: 'op' } as unknown as RequestContext;
+  const html = String(leadsPage(env, rc).html);
+  assert.match(html, /当前范围/);
+  assert.match(html, /任务：/);
+  assert.match(html, /入库日期：2026-09-12 至 2026-09-12/);
+  assert.match(html, /name="closed" value="1"/);
+  assert.match(html, /name="workflow_run_id" value="run_scope_test"/);
+  assert.match(html, /name="brand" value="BMW"/);
+  const link = (label: string) => new URL(html.match(new RegExp(`href="([^"]*)">${label}</a>`))![1].replaceAll('&amp;', '&'), 'http://test');
+  const open = link('只看进行中');
+  assert.equal(open.searchParams.get('workflow_run_id'), 'run_scope_test');
+  assert.equal(open.searchParams.get('discovered_from'), '2026-09-12');
+  assert.equal(open.searchParams.get('brand'), 'BMW');
+  assert.equal(open.searchParams.has('closed'), false);
+  assert.equal(open.searchParams.has('stage'), false);
+  const remove = link('移除范围');
+  assert.equal(remove.searchParams.has('workflow_run_id'), false);
+  assert.equal(remove.searchParams.has('discovered_from'), false);
+  assert.equal(remove.searchParams.get('closed'), '1');
+  assert.equal(remove.searchParams.get('brand'), 'BMW');
+  const visible = html.replace(/<[^>]+>/g, '');
+  assert.doesNotMatch(visible, /run_scope_test/);
+});

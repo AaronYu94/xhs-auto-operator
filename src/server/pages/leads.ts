@@ -22,7 +22,7 @@ import { UNKNOWN_MODEL_LABEL, getLeadDetail, type LeadDetail } from '../../skill
 import { listOutreachQueue, type OutreachQueueItem } from '../../skills/sales/outreach/index.ts';
 import { queryString, type Reply, type RequestContext } from '../http.ts';
 import { inboxQueryFrom, leadInbox, type LeadCardView } from '../api/leads.ts';
-import { DATA_MODE, LEAD_STAGE, PURCHASE_STAGE, TIER, actorPill, ago, appointmentStatusPill, cny, dataBody, dataModePill, emptyState, esc, fmtTime, href, leadStagePill, messageStatusPill, outreachStatusPill, pill, scoreBars, sectionHead, sourceLink, table, tierPill, previewText, unfinishedButton, rovi, roviTag } from '../render.ts';
+import { WORKFLOW_LABEL, DATA_MODE, LEAD_STAGE, PURCHASE_STAGE, TIER, actorPill, ago, appointmentStatusPill, cny, dataBody, dataModePill, emptyState, esc, fmtTime, href, leadStagePill, messageStatusPill, outreachStatusPill, pill, scoreBars, sectionHead, sourceLink, table, tierPill, previewText, unfinishedButton, rovi, roviTag } from '../render.ts';
 import { hint } from '../hint.ts';
 import { humanActor, humanAgent, humanCapability, scrubInternals } from '../humanize.ts';
 import { isRecentCheck } from './connection-state.ts';
@@ -338,15 +338,30 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
     Boolean(f.source_type) || variants.source_type > 1,
   );
   const moreActive = Boolean(f.stage || f.source_type);
+  const openQuery = new URLSearchParams(rc.query);
+  for (const key of ['closed', 'stage', 'offset']) openQuery.delete(key);
+  const scopeParts: string[] = [];
+  if (q.workflow_run_id) {
+    const run = ctx.db.table('workflow_runs').require(q.workflow_run_id);
+    const goal = run.goal_id ? ctx.db.table('operator_goals').get(run.goal_id) : null;
+    const task = ctx.db.table('worker_tasks').findOne({ workflow_run_id: run.id });
+    const worker = task ? ctx.db.table('workers').get(task.worker_id) : null;
+    scopeParts.push(`任务：${sayHuman(goal?.text ?? (worker ? `${worker.name} · 任务执行` : WORKFLOW_LABEL[run.workflow] ?? '本次线索任务'))}`);
+  }
+  if (q.goal_id) scopeParts.push(`目标：${sayHuman(ctx.db.table('operator_goals').require(q.goal_id).text)}`);
+  if (q.discovered_from || q.discovered_to) scopeParts.push(`入库日期：${q.discovered_from ?? '不限起始'} 至 ${q.discovered_to ?? '不限结束'}`);
+  const scopeQuery = new URLSearchParams(rc.query);
+  for (const key of ['workflow_run_id', 'goal_id', 'discovered_from', 'discovered_to', 'offset']) scopeQuery.delete(key);
+  const scopeNotice = scopeParts.length ? `<div class="row small lead-scope" aria-label="当前线索范围"><strong>当前范围</strong><span>${esc(scopeParts.join(' · '))}</span><a class="link" href="${esc(href('/leads', Object.fromEntries(scopeQuery)))}">移除范围</a></div>` : '';
   const filters = `<form class="filters" method="get" action="/leads">
   <input type="hidden" name="dealer" value="${esc(dealer.id)}">
-  ${['workflow_run_id', 'goal_id', 'discovered_from', 'discovered_to'].map(key => rc.query.get(key) ? `<input type="hidden" name="${key}" value="${esc(rc.query.get(key)!)}">` : '').join('')}
+  ${['workflow_run_id', 'goal_id', 'discovered_from', 'discovered_to', 'closed', 'account_id', 'brand', 'model', 'from', 'to', 'data_mode', 'actor_type', 'limit'].map(key => rc.query.get(key) ? `<input type="hidden" name="${key}" value="${esc(rc.query.get(key)!)}">` : '').join('')}
   ${bar.join('\n  ')}
   <button class="btn btn-ink btn-sm" type="submit">筛选</button>
   <a class="btn btn-ghost btn-sm" href="${esc(href('/leads', { dealer: dealer.id }))}">清除</a>
   ${
     q.open_only === false || f.stage
-      ? `<a class="btn btn-ghost btn-sm" href="${esc(href('/leads', { dealer: dealer.id }))}">只看进行中</a>`
+      ? `<a class="btn btn-ghost btn-sm" href="${esc(href('/leads', Object.fromEntries(openQuery)))}">只看进行中</a>`
       : `<a class="btn btn-ghost btn-sm" href="${esc(href('/leads', { ...Object.fromEntries(rc.query), closed: '1' }))}">显示已流失 / 已成交（${esc(closedCount(ctx, dealer.id))}）</a>`
   }
   ${
@@ -363,6 +378,7 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
     help: ['每条线索都留着他自己说过的原话、原帖链接，和判断的依据。', '关掉的线索不会删掉，点「显示已流失 / 已成交」还能看到。'],
     right: legend(ctx, dealer.id),
   })}
+${scopeNotice}
 ${filters}
 <p class="small muted lead-count-summary">筛选结果 ${counts.total} 位 · 本页 ${cards.length} 条</p>
 ${cards.length ? `<div class="lead-list"><div class="lead-head">${ROW_COLUMNS.map((h) => `<span>${esc(h)}</span>`).join('')}</div>${cards.map((c) => leadRow(c, dealer.id, nowMs, href('/leads', Object.fromEntries(rc.query)))).join('')}</div>` : emptyState('没有符合条件的线索。')}

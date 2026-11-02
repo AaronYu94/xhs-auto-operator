@@ -84,3 +84,21 @@ test('entry dates honor Tokyo midnight and the New York DST day', () => {
     assert.equal(leadInbox(ctx, q).length, 0, `${timezone} excludes next local midnight`);
   }
 });
+
+test('creation aggregation preserves uncertainty: 1 wins, then NULL, then 0', () => {
+  for (const flags of [[null, 0], [null, 1], [1, 0], [0, 0]]) {
+    const { ctx, dealer, run } = setup();
+    run('run_precedence'); ctx.runId = 'run_precedence';
+    let leadId = '';
+    for (const [index, flag] of flags.entries()) {
+      const result = upsertLeadFromSignal(ctx, { dealer_id: dealer, identity: { platform_user_id: 'precedence-buyer', username: '客户' }, signal: { source_type: 'import', content: `想买i3 ${index}`, signal_at: ctx.clock.iso(), detection } });
+      leadId = result.lead.id;
+      ctx.db.run('UPDATE workflow_signal_hits SET is_new=? WHERE signal_id=?', flag, result.signal!.id);
+    }
+    const result = getTaskLeadResults(ctx, dealer, 'run_precedence');
+    const expected = flags.includes(1) ? 'new' : flags.includes(null) ? 'unknown' : 'repeat';
+    assert.deepEqual(result.new_lead_ids, expected === 'new' ? [leadId] : []);
+    assert.deepEqual(result.repeated_lead_ids, expected === 'repeat' ? [leadId] : []);
+    assert.equal(result.unattributed_count, expected === 'unknown' ? 1 : 0);
+  }
+});

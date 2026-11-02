@@ -8,7 +8,7 @@ export function getTaskLeadResults(ctx: AppContext, dealerId: string, workflowRu
   const run = ctx.db.table('workflow_runs').get(workflowRunId);
   if (!run || run.dealer_id !== dealerId) throw new NotFoundError('workflow_run', workflowRunId);
   const rows = ctx.db.all<{ lead_id: string; is_new: number | null }>(
-    `SELECT s.lead_id, MAX(h.is_new) AS is_new FROM workflow_signal_hits h
+    `SELECT s.lead_id, CASE WHEN MAX(h.is_new)=1 THEN 1 WHEN COUNT(*)>COUNT(h.is_new) THEN NULL ELSE 0 END AS is_new FROM workflow_signal_hits h
      JOIN lead_signals s ON s.id=h.signal_id JOIN leads l ON l.id=s.lead_id
      WHERE h.workflow_run_id=? AND h.dealer_id=? AND l.dealer_id=? GROUP BY s.lead_id ORDER BY s.lead_id`,
     workflowRunId, dealerId, dealerId);
