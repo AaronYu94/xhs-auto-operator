@@ -1,3 +1,5 @@
+import { outreachReviewToken } from '../skills/sales/outreach/index.ts';
+import type { Outreach } from '../core/types.ts';
 /** Shared, read-only message classification. It never authorizes a send. */
 import type { AppContext } from '../app/context.ts';
 import type { OutreachStatus } from '../core/types.ts';
@@ -19,14 +21,14 @@ export function messageQueueBucket(status: OutreachStatus, outcomeUnknown: boole
 }
 export interface QueuedMessage {
   id: string; kind: 'outreach' | 'reply'; lead_id: string; account_id: string;
-  conversation_id: string | null; bucket: MessageQueueBucket; status: string; updated_at: string;
+  snapshot_token?: string; message?: string; blocked_reason?: string | null; conversation_id: string | null; bucket: MessageQueueBucket; status: string; updated_at: string;
 }
 export function messageQueue(ctx: AppContext, dealerId: string): QueuedMessage[] {
   const result: QueuedMessage[] = [];
-  for (const row of ctx.db.all<{ id: string; lead_id: string; account_id: string; status: OutreachStatus; blocked_reason: string | null; updated_at: string }>(
+  for (const row of ctx.db.all<Outreach>(
     'SELECT o.* FROM outreach o JOIN leads l ON l.id=o.lead_id WHERE l.dealer_id=? AND l.suppressed=0', dealerId)) {
     const bucket = messageQueueBucket(row.status, Boolean(row.blocked_reason?.includes(DM_SEND_UNKNOWN_MARK)));
-    if (bucket) result.push({ ...row, kind: 'outreach', conversation_id: null, bucket });
+    if (bucket) result.push({ ...row, snapshot_token: outreachReviewToken(ctx.db.table('outreach').require(row.id)), kind: 'outreach', conversation_id: null, bucket });
   }
   for (const row of ctx.db.all<{ id: string; lead_id: string; account_id: string; conversation_id: string; status: string; updated_at: string; closed: number }>(
     `SELECT m.id,c.lead_id,c.account_id,m.conversation_id,m.status,m.created_at AS updated_at,c.status='closed' AS closed

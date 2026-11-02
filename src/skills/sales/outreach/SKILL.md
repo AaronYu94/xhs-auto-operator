@@ -95,3 +95,15 @@ are required after establishing helper termination and the real conversation out
 The bundled Go sender has no verified acceptance receipt protocol and reports submitted sends as unknown; a
 matching DOM node or synthetic timestamp id is never treated as a receipt. Receiving new messages remains
 unimplemented. These safeguards are tested locally; no live sending/readback/receiving capability is claimed.
+
+## Batch review (T5)
+`outreachReviewToken(row)` returns the opaque complete-row snapshot for the console.
+`reviewOutreachBatch(ctx, dealerId, items, action, actor)` accepts 1–50 unique items with
+`id`, `expected_updated_at`, `snapshot_token`, and action `approve|reject`. It preflights all
+existing ids for dealer ownership before any write, then validates each current snapshot/state.
+Approval reuses guards and never sends; rejection only cancels unreviewed drafts. Partial results
+are ordered `applied|unchanged|conflict|blocked|not_found`; foreign-dealer batches reject entirely.
+Optional expected versions on approve/cancel provide stale protection; full-row tokens catch
+same-timestamp edits. Approval also rechecks inside its synchronous transaction. Old replay
+snapshots conflict; unchanged current processed rows produce no write/audit. Unknown outcomes
+and in-progress sends cannot be batch reviewed or cancelled. Test: `test/integration/outreach-batch.test.ts`.

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { DM_SEND_IN_PROGRESS_MARK, DM_SEND_UNKNOWN_MARK } from '../../../providers/xhs/dm-send.ts';
 import { requireAccountDuty } from '../../../operator/account-duties.ts';
 /**
@@ -368,20 +369,21 @@ function requireUnchanged(ctx: AppContext, original: Outreach): void {
   if (JSON.stringify(current) !== JSON.stringify(original)) throw new PolicyError('outreach_changed', '这条私信已发生变化，请刷新后重新确认');
 }
 
-export async function approveOutreach(ctx: AppContext, outreachId: string, actor: string, editedMessage?: string): Promise<Outreach> {
+export async function approveOutreach(ctx: AppContext, outreachId: string, actor: string, editedMessage?: string, expected?: OutreachReviewVersion): Promise<Outreach> {
   const who = requireActor(actor);
   const o = requireOutreach(ctx, outreachId);
+  requireReviewVersion(o, expected);
   requireKnownOutcome(o);
   const edited = typeof editedMessage === 'string' && editedMessage.trim() && editedMessage.trim() !== o.message ? editedMessage.trim() : null;
   if (o.status === 'APPROVED' && !edited && o.approved_by && o.approved_by !== AUTO_APPROVER && o.approved_at) return o;
   if (!(o.status === 'READY_FOR_REVIEW' || o.status === 'DRAFT' || o.status === 'APPROVED'))
     throw new PolicyError('outreach_not_reviewable', `状态为${o.status}的私信不能审核`, { outreach_id: o.id, status: o.status });
 
-  const lead = requireLead(ctx, o.lead_id);
   const message = edited ?? o.message;
   requireAccountDuty(ctx, o.account_id, 'sales');
   const capability = await sendCapability(ctx, o.account_id);
   requireUnchanged(ctx, o);
+  const lead = requireLead(ctx, o.lead_id);
   const guards = runSendGuards(ctx, {
     lead,
     account_id: o.account_id,
@@ -395,6 +397,7 @@ export async function approveOutreach(ctx: AppContext, outreachId: string, actor
   const now = ctx.clock.iso();
   const blocked = hasBlocking(guards);
   const row = ctx.db.tx(() => {
+    requireUnchanged(ctx, o);
     const updated = ctx.db.table('outreach').update(o.id, {
       message,
       guard_results: guards,
@@ -602,15 +605,17 @@ export function markOutreachSentManually(ctx: AppContext, outreachId: string, ac
   return row;
 }
 
-export function cancelOutreach(ctx: AppContext, outreachId: string, actor: string, reason: string): Outreach {
+export function cancelOutreach(ctx: AppContext, outreachId: string, actor: string, reason: string, expected?: OutreachReviewVersion): Outreach {
   const who = requireActor(actor);
   if (typeof reason !== 'string' || !reason.trim()) throw new ValidationError('reason', 'reason is required');
   const o = requireOutreach(ctx, outreachId);
+  requireReviewVersion(o, expected);
   requireNoSendInProgress(o);
   if (o.status === 'CANCELLED') return o;
   if ((SENT_STATUSES as readonly string[]).includes(o.status))
     throw new PolicyError('outreach_already_sent', '已发送的私信不能取消', { outreach_id: o.id, status: o.status });
   const row = ctx.db.tx(() => {
+    requireUnchanged(ctx, o);
     const updated = ctx.db.table('outreach').update(o.id, { status: 'CANCELLED' });
     ctx.audit.event({
       actor: who,
@@ -794,3 +799,41 @@ export const skill = defineSkill<OutreachSkillInput, Outreach>({
     if (output.status === 'SENT' && !output.provider_message_id) throw new Error('outreach: SENT requires a provider_message_id');
   },
 });
+
+/** Opaque complete-row snapshot: catches content edits sharing the same timestamp. */
+export function outreachReviewToken(row: Outreach): string {
+  return createHash('sha256').update(JSON.stringify(row)).digest('hex');
+}
+export interface OutreachReviewVersion { expected_updated_at: string; snapshot_token: string }
+function requireReviewVersion(row: Outreach, expected?: OutreachReviewVersion): void {
+  if (expected && (row.updated_at !== expected.expected_updated_at || outreachReviewToken(row) !== expected.snapshot_token))
+    throw new PolicyError('outreach_changed', '这条私信已变化，请刷新后重新审核');
+}
+export interface OutreachBatchItem extends OutreachReviewVersion { id: string }
+export interface OutreachBatchResult { id: string; status: 'applied' | 'unchanged' | 'conflict' | 'blocked' | 'not_found'; reason?: string }
+export async function reviewOutreachBatch(ctx: AppContext, dealerId: string, items: OutreachBatchItem[], action: 'approve' | 'reject', actor: string): Promise<OutreachBatchResult[]> {
+  requireActor(actor);
+  if (!items.length || items.length > 50 || new Set(items.map(i => i.id)).size !== items.length) throw new ValidationError('items', '请选择一至五十条不同的私信');
+  for (const item of items) {
+    const row = ctx.db.table('outreach').get(item.id);
+    if (row && requireLead(ctx, row.lead_id).dealer_id !== dealerId) throw new PolicyError('outreach_wrong_dealer', '所选私信包含其他门店，请重新选择');
+  }
+  const results: OutreachBatchResult[] = [];
+  for (const item of items) {
+    const row = ctx.db.table('outreach').get(item.id);
+    if (!row) { results.push({ id: item.id, status: 'not_found', reason: '私信已不存在，请刷新列表' }); continue; }
+    try {
+      if (requireLead(ctx, row.lead_id).dealer_id !== dealerId) throw new PolicyError('outreach_wrong_dealer', '私信所属门店已变化，请刷新');
+      requireReviewVersion(row, item);
+      requireKnownOutcome(row);
+      if (!['DRAFT', 'READY_FOR_REVIEW'].includes(row.status)) {
+        results.push({ id: item.id, status: 'unchanged', reason: '已处理，本次未更改' }); continue;
+      }
+      const updated = action === 'approve' ? await approveOutreach(ctx, row.id, actor, undefined, item) : cancelOutreach(ctx, row.id, actor, '运营批量选择不发', item);
+      results.push({ id: item.id, status: updated.status === 'BLOCKED' ? 'blocked' : 'applied', reason: updated.status === 'BLOCKED' ? '未通过审核检查，请打开客户记录核对' : undefined });
+    } catch (error) {
+      results.push({ id: item.id, status: error instanceof PolicyError && error.code === 'outreach_changed' ? 'conflict' : 'blocked', reason: error instanceof PolicyError && error.code === 'outreach_changed' ? '私信已变化，请刷新后重新审核' : '当前不能审核，请打开客户记录核对状态、负责账号和规则' });
+    }
+  }
+  return results;
+}

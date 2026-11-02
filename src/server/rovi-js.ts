@@ -253,6 +253,7 @@ async function refreshSummary(){
   if(id&&!document.hidden){try{const res=await fetch('/api/dealers/'+encodeURIComponent(id)+'/rovi',{credentials:'same-origin',cache:'no-store'});if(res.ok){summary=await res.json();offline=false;}else if(res.status>=500)offline=true;}catch{offline=true;}}
   paint();if(isOpen())renderSections();sumTimer=setTimeout(refreshSummary,30000);
 }
+window.addEventListener('steer:batch-reviewed',()=>{clearTimeout(sumTimer);refreshSummary();});
 window.addEventListener('steer:tasks',e=>{
   const prev=tasks;tasks=e.detail&&Array.isArray(e.detail.tasks)?e.detail.tasks:[];offline=!!(e.detail&&e.detail.offline);
   if(prev){for(const t of tasks){const p=prev.find(x=>x.id===t.id);if(p&&(p.status==='RUNNING'||p.status==='QUEUED')&&p.status!==t.status){

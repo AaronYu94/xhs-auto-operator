@@ -55,6 +55,46 @@ export const CONVERSATION_JS = String.raw`
       buttons.forEach(b => b.disabled = false); button.textContent = label;
     }
   });
+  const batchBoxes = [...page.querySelectorAll('[data-batch-select]')];
+  const batchFeedback = page.querySelector('[data-batch-feedback]');
+  const executeBatch = page.querySelector('[data-batch-execute]');
+  let batchAction = null;
+  const selectedBatch = () => batchBoxes.filter(x => x.checked && !x.disabled && !x.closest('[data-batch-item]').hidden);
+  function clearBatch() { batchBoxes.forEach(x => x.checked = false); const all=page.querySelector('[data-batch-all]'); if(all) all.checked=false; syncBatch(); }
+  function syncBatch() { const n=page.querySelector('[data-batch-count]'); if(n) n.textContent='已选 '+selectedBatch().length+' 条'; batchAction=null; if(executeBatch) executeBatch.hidden=true; if(batchFeedback) batchFeedback.hidden=true; }
+  page.addEventListener('change', e => {
+    if(e.target.matches('[data-batch-all]')) { let n=0; batchBoxes.forEach(x=>x.checked=e.target.checked && !x.disabled && !x.closest('[data-batch-item]').hidden && n++<50); syncBatch(); }
+    if(e.target.matches('[data-batch-select]')) { if(selectedBatch().length>50) {e.target.checked=false;toast('每次最多审核50条');} syncBatch(); }
+  });
+  page.addEventListener('click', async e => {
+    const preview=e.target.closest('[data-batch-preview]');
+    if(preview) {
+      const selected=selectedBatch(); if(!selected.length) {toast('请先选择私信');return;}
+      batchAction=preview.dataset.batchPreview; batchFeedback.replaceChildren();
+      const title=document.createElement('strong'); title.textContent=(batchAction==='approve'?'通过':'不发')+' '+selected.length+' 条 · 只审核，不发送';batchFeedback.append(title);
+      selected.forEach(x=>{const p=document.createElement('p');p.textContent=x.closest('[data-batch-item]').querySelector('[data-batch-description]').textContent;batchFeedback.append(p);});
+      batchFeedback.hidden=false;executeBatch.hidden=false;batchFeedback.focus();return;
+    }
+    if(e.target!==executeBatch || !batchAction || executeBatch.disabled) return;
+    const selected=selectedBatch();const action=batchAction;
+    const controls=[...page.querySelectorAll('.cv-batch button,.cv-batch input')]; controls.forEach(x=>x.disabled=true);
+    try {
+      const result=await call('/api/outreach/batch-review',{dealer_id:page.dataset.dealer,action,items:selected.map(x=>({id:x.dataset.id,expected_updated_at:x.dataset.version,snapshot_token:x.dataset.token}))});
+      const labels={applied:'已完成',unchanged:'已处理，本次未更改',conflict:'内容已变化',blocked:'未通过检查',not_found:'记录不存在'};
+      batchFeedback.textContent='审核完成，逐条结果如下。只审核，没有发送。';
+      for(const r of result.results) {const x=selected.find(x=>x.dataset.id===r.id);if(!x)continue;const row=x.closest('[data-batch-item]');row.querySelector('[data-batch-result]').textContent=(labels[r.status]||'请刷新核对')+(r.reason?'：'+r.reason:'');if(['applied','unchanged'].includes(r.status)){x.checked=false;row.dataset.completed='1';x.disabled=true;}}
+      window.dispatchEvent(new CustomEvent('steer:batch-reviewed'));
+      try {
+        const response=await fetch(location.href,{credentials:'same-origin'});
+        if(response.ok){const fresh=new DOMParser().parseFromString(await response.text(),'text/html');
+          const tabs=page.querySelector('.im-tabs');const newTabs=fresh.querySelector('.im-tabs');if(tabs&&newTabs)tabs.replaceWith(newTabs);
+          page.querySelectorAll('[data-conversation-person]').forEach(row=>{const still=[...fresh.querySelectorAll('[data-conversation-person]')].some(x=>x.getAttribute('href')===row.getAttribute('href'));if(!still)row.remove();});
+          const count=page.querySelector('[data-conversation-count]');const newCount=fresh.querySelector('[data-conversation-count]');if(count&&newCount)count.textContent=newCount.textContent;
+        }
+      } catch {} executeBatch.hidden=true;batchAction=null;
+    } catch(error) {batchFeedback.textContent='未确认全部结果，请刷新列表核对后再审核。'+error.message;executeBatch.hidden=true;batchAction=null;}
+    finally {controls.forEach(x=>x.disabled=Boolean(x.closest('[data-completed]'))); batchFeedback.hidden=false;batchFeedback.focus();const n=page.querySelector('[data-batch-count]');if(n)n.textContent='已选 '+selectedBatch().length+' 条';}
+  });
   // j / k (or ↓ / ↑) move between people while reviewing, the way a mail client moves between messages.
   if (page.dataset.review) document.addEventListener('keydown', event => {
     if (event.metaKey || event.ctrlKey || event.altKey || (event.target instanceof Element && event.target.closest('textarea,input,select'))) return;
@@ -73,9 +113,11 @@ export const CONVERSATION_JS = String.raw`
   const search = page.querySelector('#conversation-search');
   const rows = [...page.querySelectorAll('[data-conversation-person]')];
   function filter() {
+    clearBatch();
     const query = search.value.trim().toLocaleLowerCase();
+    page.querySelectorAll('[data-batch-item]').forEach(row=>row.hidden=!row.dataset.search.toLocaleLowerCase().includes(query));
     let count = 0;
-    for (const row of rows) { row.hidden = !row.dataset.search.toLocaleLowerCase().includes(query); if (!row.hidden) count++; }
+    for (const row of rows.filter(x=>x.isConnected)) { row.hidden = !row.dataset.search.toLocaleLowerCase().includes(query); if (!row.hidden) count++; }
     page.querySelector('#conversation-no-match').hidden = count > 0 || !query;
     page.querySelector('[data-conversation-count]').textContent = count + ' 个会话';
     const headingCount = page.querySelector('[data-conversation-header-count]');

@@ -1,3 +1,4 @@
+import { registerOutreachBatchRoutes } from './api/outreach-batch.ts';
 import { startSystemMaintenance } from '../operator/system-maintenance.ts';
 import { NAVIGATION_INIT } from './navigation-init.ts';
 import { startAccountNotesSync } from '../operator/account-profile-sync.ts';
@@ -224,6 +225,7 @@ export function buildRouter(runtime: ServerRuntime, options: ServerOptions): Rou
   registerNotificationRoutes(router, runtime);
   registerVehicleRoutes(router, runtime);
   registerSalesRoutes(router, runtime, options);
+  registerOutreachBatchRoutes(router, runtime);
   registerSetupRoutes(router, runtime);
   registerAccountOnboardingRoutes(router, runtime);
   registerWorkerRoutes(router, runtime);

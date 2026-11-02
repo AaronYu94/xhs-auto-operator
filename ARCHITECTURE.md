@@ -1084,3 +1084,17 @@ Work queue totals count **待办项** (messages plus separate handoffs/content/a
 count **会话**, grouping all matching messages without dropping older outreach or drafts. `filter=review` only means
 unreviewed messages. Inbox account/task scopes use `account_id` and `workflow_run_id`, validate dealer ownership,
 and survive tabs, back and next links; invalid scopes return zero matches and invalid filters show an error.
+
+### Outreach batch review (T5)
+`POST /api/outreach/batch-review` is authenticated and CSRF-protected. Body: `{ dealer_id,
+action: 'approve'|'reject', items: [{ id, expected_updated_at, snapshot_token }] }` (1–50 unique
+outreach ids). `outreachReviewToken(row)` supplies an opaque SHA-256 complete-row snapshot;
+timestamp and token are both required, including for same-millisecond content edits. Foreign-dealer
+ids reject the entire batch before writes. Ordered results use `applied|unchanged|conflict|blocked|not_found`
+and fixed human-facing reasons. Missing ids and individual failures do not undo other results.
+`reviewOutreachBatch(ctx, dealerId, items, action, actor)` only reviews current DRAFT/READY_FOR_REVIEW
+outreach, never conversation replies and never sends. Unknown/in-progress send outcomes remain locked.
+`approveOutreach(..., editedMessage?, expected?)` and `cancelOutreach(..., reason, expected?)` accept
+optional `OutreachReviewVersion {expected_updated_at,snapshot_token}`. Approval rechecks the complete
+row after capability awaits and inside its commit transaction. Replays using an old snapshot conflict;
+an up-to-date already processed snapshot is unchanged with no writes or duplicate audit.
