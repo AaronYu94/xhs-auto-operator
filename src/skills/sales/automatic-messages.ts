@@ -69,6 +69,7 @@ export function automaticMessageEligibility(ctx: AppContext, item: AutomaticMess
   if (!lead || lead.dealer_id !== account.dealer_id || getActiveAssignment(ctx, lead.id)?.account_id !== accountId) return result('handed_off', '仅负责账号可以自动跟进');
   if (lead.suppressed || isSuppressed(ctx, lead.platform_user_id, lead.platform) || ['LOST','WON'].includes(lead.stage)) return result('handed_off', '客户已勿扰或线索已关闭');
   const policy = effectiveOutreachPolicy(ctx, accountId);
+  if (ctx.db.table('dealers').require(account.dealer_id).settings.outreach_approval_policy === 'DISABLED') return result('handed_off', '门店私信策略为 DISABLED，禁止自动发送');
   if (policy.policy === 'DISABLED') return result('handed_off', '该账号私信策略为 DISABLED，禁止发送');
   const health = isAccountOperable(ctx, accountId);
   if (!health.ok) return result('waiting', health.reason);
@@ -116,14 +117,24 @@ export async function dispatchAutomaticMessages(ctx: AppContext, accountId: stri
   initializeAutomaticMessaging(ctx);
   const bound = Math.max(1, Math.min(25, Math.floor(limit) || 10));
   const scanLimit = 250;
-  const rows = ctx.db.all<{ id: string; kind: 'outreach' | 'reply' }>(`SELECT id,'outreach' AS kind,created_at FROM outreach WHERE account_id=? AND status IN ('DRAFT','READY_FOR_REVIEW','APPROVED') AND created_at>?
+  type ScanCursor = { created_at: string; kind: 'outreach' | 'reply'; id: string };
+  const checkpoint = ctx.db.get<{ details: string }>("SELECT details FROM audit_events WHERE action='automatic.scan_checkpoint' AND entity_type='xhs_account' AND entity_id=? ORDER BY rowid DESC LIMIT 1", accountId);
+  const cursor = checkpoint ? (JSON.parse(checkpoint.details) as { cursor: ScanCursor | null }).cursor : null;
+  const rows = ctx.db.all<ScanCursor>(`WITH candidates AS (SELECT id,'outreach' AS kind,created_at FROM outreach WHERE account_id=? AND status IN ('DRAFT','READY_FOR_REVIEW','APPROVED') AND created_at>?
     UNION ALL SELECT m.id,'reply' AS kind,m.created_at FROM conversation_messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.account_id=? AND m.direction='outbound' AND m.status='draft' AND m.created_at>?
     AND json_extract(m.grounding,'$.source_message_id')=json_extract(c.memory,'$.latest_message_id')
     AND json_extract(m.grounding,'$.memory_version')=json_extract(c.memory,'$.version')
-    ORDER BY created_at ASC LIMIT ?`, accountId, ctx.automaticMessaging.cutover_at!, accountId, ctx.automaticMessaging.cutover_at!, scanLimit);
-  // Blocked/stale candidates must not consume every delivery slot and starve eligible customers.
+    ) SELECT id,kind,created_at FROM candidates WHERE (? IS NULL OR (created_at,kind,id)>(?,?,?))
+    ORDER BY created_at,kind,id LIMIT ?`, accountId, ctx.automaticMessaging.cutover_at!, accountId, ctx.automaticMessaging.cutover_at!, cursor?.id ?? null, cursor?.created_at ?? '', cursor?.kind ?? '', cursor?.id ?? '', scanLimit);
+  // Ineligible rows do not consume delivery slots within this page.
   const inspected = rows.map(item => ({ item, state: automaticMessageEligibility(ctx, item) }));
-  const ready = inspected.filter(({ state }) => ['eligible', 'unavailable'].includes(state.status)).slice(0, bound);
+  const eligible = inspected.filter(({ state }) => ['eligible', 'unavailable'].includes(state.status));
+  const ready = eligible.slice(0, bound);
+  // Keep unselected eligible work next in line; otherwise advance even across a completely held page.
+  // Progress is durable before side effects, and wraps at the snapshot end rather than the fixed prefix.
+  const nextCursor = eligible.length > bound ? ready.at(-1)!.item : rows.length === scanLimit ? rows.at(-1)! : null;
+  if (rows.length || cursor) ctx.audit.event({ actor: AUTOMATIC_ACTOR, action: 'automatic.scan_checkpoint', entity_type: 'xhs_account', entity_id: accountId,
+    details: { cutover_at: ctx.automaticMessaging.cutover_at, cursor: nextCursor } });
   const results: Array<AutomaticMessage & AutomaticEligibility> = inspected.filter(({ state }) => !['eligible', 'unavailable'].includes(state.status)).slice(0, bound).map(({ item, state }) => ({ ...item, ...state }));
   for (const { item } of ready) {
     let state = automaticMessageEligibility(ctx, item);

@@ -189,5 +189,6 @@ Machine authorization uses `automatic.authorized` with `human_approved:false`, n
 Fresh preparation/inbound dispatch occurs after synchronous transactions; inbox batches finish before dispatch.
 The fixed persisted activation epoch excludes historical drafts/source signals/inbound. `automaticMessageEligibility`
 is read-only; automatic eligible work is follow-up work rather than a human approval queue. Helpful replies can
-politely invite voluntary contact once through 留资卡; customer contact/refusal stops invitations while later
-questions continue. Missing/conflicting sources and non-question handoff reasons still require a human.
+politely ask once whether a customer wants adviser follow-up through the existing conversation; no
+unsupported contact card is promised. A durable semantic grounding marker counts only delivered invitations
+and survives 你/您 wording. Customer contact/refusal stops invitations while later questions continue. Missing/conflicting sources and non-question handoff reasons still require a human.

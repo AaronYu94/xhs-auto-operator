@@ -1340,7 +1340,7 @@ production fixture, scheduler or automatic outbound behavior is added. Local sim
 
 The user's explicit removal of per-message review supersedes the mandatory-human-review clauses above
 **only while this mode is enabled**. Default behavior remains human review plus explicit send. Dealer/account
-`DISABLED` is always blocking. Worker V1 restrictions and content publication policies are unchanged.
+`DISABLED` is always blocking, including a dealer DISABLED with a non-disabled account override. Worker V1 restrictions and content publication policies are unchanged.
 
 `AppConfig.automatic_messaging?` and `AppContext.automaticMessaging?` expose
 `{ enabled: boolean; cutover_at: string | null }`. Environment: `AUTOMATIC_MESSAGING_ENABLED=false` by default;
@@ -1359,6 +1359,9 @@ Historical excluded work retains manual handling and never becomes automatic sol
   eligible/waiting work as a request for human approval.
 - `dispatchAutomaticMessages(ctx, accountId, limit=10)`: bounded snapshot (at most 250 inspected rows), at most 25 sequential submissions;
   returns eligibility/result entries. Only the current source/memory-bound reply is a dispatch candidate.
+  `automatic.scan_checkpoint` audit persists a per-account `(created_at,kind,id)` keyset cursor. Each bounded
+  page advances past retained exclusions/handoffs and wraps at the end; unselected eligible work stays next
+  in line. Restart continues the durable cursor, so a held prefix larger than250 cannot starve later customers.
 - `sendAutomaticReply` / `sendAutomaticOutreach`: guarded machine entry points reusing the same delivery
   implementations and durable account reservation as explicit sends. They never call human approval APIs.
 
@@ -1381,9 +1384,11 @@ dispatch only latest context. A partially failed batch never dispatches. Outreac
 its commit. The independent inbox runtime loop drains fresh outreach even if receiving is unavailable; enabled
 mode defaults that loop to 60 seconds and never enables the general scheduler/discovery.
 
-Grounded helpful replies may invite voluntary contact once through a platform 留资卡, mentioning phone/WeChat
-without sharing account contact or bypassing platform rules. Actual sent invitation history, current contact
-fields and retained customer refusal prevent repeated invitations. Only actual customer inbound extraction
+Grounded helpful replies may ask once whether a customer wants a sales adviser to keep following up, while
+explicitly allowing continued conversation here. Text-only delivery never promises a contact card, attachment,
+or off-platform capability. The optional `ConversationReplyGrounding.follow_up_invitation` semantic marker
+(`voluntary_follow_up`) counts only after actual confirmed/manual delivery, independent of account 你/您 voice.
+Current contact fields and retained contact/follow-up refusal also prevent repeated invitations. Only actual customer inbound extraction
 updates contact/provenance; captured contact does not end subsequent question handling. Missing/conflicting
 knowledge, complaints, bargaining, ambiguous contact and existing human reasons hand off. A safe clarification
 question may send without fabricating an answer or resolving the handoff.

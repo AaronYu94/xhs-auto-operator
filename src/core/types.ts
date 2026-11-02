@@ -1212,6 +1212,8 @@ export interface ConversationRetrievalEvidence {
 }
 
 export interface ConversationReplyGrounding {
+  /** Semantic draft marker, counted only after confirmed/manual delivery; independent of account pronouns. */
+  follow_up_invitation?: 'voluntary_follow_up';
   memory_version: number;
   source_message_id: string;
   context: ConversationSlots;

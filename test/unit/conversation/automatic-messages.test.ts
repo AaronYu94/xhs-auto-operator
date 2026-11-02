@@ -53,19 +53,19 @@ it('sends initial outreach then grounded multi-turn replies and captures only ac
   const answer = await inbound(w, 'auto-journey', '35L现在什么价？');
   assert.equal(answer.reply_draft?.status, 'sent');
   assert.match(answer.reply_draft!.content, /指导价/);
-  assert.match(answer.reply_draft!.content, /如果您愿意，可通过留资卡提供联系方式/);
+  assert.match(answer.reply_draft!.content, /是否需要顾问继续跟进/);
   assert.deepEqual(w.ctx.db.table('leads').require(lead.id).contact, {});
   w.ctx.clock.advance({ minutes: 10 });
   const captured = await inbound(w, 'auto-journey', '电话13800138000，微信buyer_123');
   assert.equal(captured.lead.contact.phone, '13800138000');
   assert.equal(captured.lead.contact.wechat, 'buyer_123');
   assert.equal(captured.lead.contact.source_message_id, captured.message.id);
-  assert.doesNotMatch(captured.reply_draft!.content, /如果您愿意/);
+  assert.doesNotMatch(captured.reply_draft!.content, /是否需要顾问继续跟进/);
   w.ctx.clock.advance({ minutes: 10 });
   const follow = await inbound(w, 'auto-journey', '35L白外红内还有现车吗？');
   assert.equal(follow.reply_draft?.status, 'sent');
   assert.match(follow.reply_draft!.content, /现车/);
-  assert.doesNotMatch(follow.reply_draft!.content, /如果您愿意/);
+  assert.doesNotMatch(follow.reply_draft!.content, /是否需要顾问继续跟进/);
   const count = sent(w).length;
   await dispatchAutomaticMessages(w.ctx, w.accountId);
   assert.equal(sent(w).length, count);
@@ -186,7 +186,7 @@ it('retains DNC/rate guards and never repeats a contact invitation after refusal
   await inbound(w, 'refusal', '不方便留电话，还是在这里聊');
   w.ctx.clock.advance({ minutes: 10 });
   const later = await inbound(w, 'refusal', '35L还有现车吗？');
-  assert.doesNotMatch(later.reply_draft!.content, /如果您愿意/);
+  assert.doesNotMatch(later.reply_draft!.content, /是否需要顾问继续跟进/);
   assert.equal(later.reply_draft?.status, 'sent');
   seedSuppression(w.ctx, lead.platform_user_id);
   const count = sent(w).length;
@@ -210,7 +210,7 @@ it('hands off complaints, bargaining, missing knowledge and ambiguous contact; s
 });
 
 it('rechecks latest inbound and DISABLED after awaiting capability, before any submission', async () => {
-  for (const change of ['inbound', 'disabled']) {
+  for (const change of ['inbound', 'disabled', 'dealer-disabled']) {
     const w = setup();
     seedSignalLead(w, { user: 'cap-race', owner: WANG });
     const first = await inbound(w, 'cap-race', '35L现在什么价？', true);
@@ -220,7 +220,11 @@ it('rechecks latest inbound and DISABLED after awaiting capability, before any s
       if (!changed) {
         changed = true;
         if (change === 'inbound') await inbound(w, 'cap-race', '35L还有白外红内吗？', true);
-        else w.ctx.db.table('xhs_accounts').update(w.accountId, { outreach_approval_policy: 'DISABLED' });
+        else if (change === 'disabled') w.ctx.db.table('xhs_accounts').update(w.accountId, { outreach_approval_policy: 'DISABLED' });
+        else {
+          w.ctx.db.table('xhs_accounts').update(w.accountId, { outreach_approval_policy: 'REVIEW_REQUIRED' });
+          setDealerSetting(w, { outreach_approval_policy: 'DISABLED' });
+        }
       }
       return report;
     } });
@@ -344,4 +348,85 @@ it('drains through the independent 60-second runtime loop with the general sched
     await new Promise<void>(resolve => setImmediate(resolve));
     assert.equal(sent(w).length, 1);
   } finally { await runtime.close(); }
+});
+
+it('dealer DISABLED independently blocks automatic reply and outreach despite account REVIEW_REQUIRED', async () => {
+  const w = setup(false);
+  const lead = seedSignalLead(w, { user: 'dealer-disabled', owner: WANG });
+  const outreach = await prepareOutreach(w.ctx, lead.id);
+  w.ctx.automaticMessaging!.enabled = true;
+  w.ctx.db.table('xhs_accounts').update(w.accountId, { outreach_approval_policy: 'REVIEW_REQUIRED' });
+  setDealerSetting(w, { outreach_approval_policy: 'DISABLED' });
+  await dispatchAutomaticMessages(w.ctx, w.accountId);
+  assert.equal(sent(w).length, 0);
+  assert.match(automaticMessageEligibility(w.ctx, { kind: 'outreach', id: outreach.id }).reason, /门店.*DISABLED/);
+  await assert.rejects(sendAutomaticOutreach(w.ctx, outreach.id), /门店.*DISABLED/);
+  const reply = await inbound(w, 'dealer-disabled', '35L还有现车吗？');
+  assert.equal(reply.reply_draft?.status, 'draft');
+  assert.match(automaticMessageEligibility(w.ctx, { kind: 'reply', id: reply.reply_draft!.id }).reason, /门店.*DISABLED/);
+  await assert.rejects(sendAutomaticReply(w.ctx, reply.reply_draft!.id), /门店.*DISABLED/);
+  assert.equal(sent(w).length, 0);
+});
+
+import { newId } from '../../../src/core/ids.ts';
+it('counts one actual delivered opt-in across formal/casual voice and never invents a card capability', async () => {
+  for (const casual of [true, false]) {
+    const w = setup();
+    const user = casual ? 'casual-follow-up' : 'formal-follow-up';
+    seedSignalLead(w, { user, owner: WANG });
+    w.ctx.db.table('account_voice_profiles').insert({
+      id: newId('voice'), account_id: w.accountId, dealer_id: w.dealerId,
+      sample_count: 4, sample_note_ids: ['voice-note'],
+      metrics: { sample_count: 4, you_casual_share: casual ? 1 : 0, you_formal_share: casual ? 0 : 1 } as never,
+      rules: [], vocabulary: { openers: [], closers: [], cta_phrases: [], tags: [], phrases: [], emojis: [] },
+      examples: [], avoid: [], engine: 'rules', analyzed_at: w.ctx.clock.iso(), newest_sample_at: w.ctx.clock.iso(), created_at: w.ctx.clock.iso(), updated_at: w.ctx.clock.iso(),
+    });
+    const first = await inbound(w, user, '35L白外红内还有现车吗？');
+    assert.equal(first.reply_draft?.status, 'sent');
+    assert.match(first.reply_draft!.content, casual ? /你是否需要顾问继续跟进/ : /您是否需要顾问继续跟进/);
+    assert.equal(first.reply_draft!.grounding?.follow_up_invitation, 'voluntary_follow_up');
+    assert.doesNotMatch(first.reply_draft!.content, /留资卡|名片|微信|电话|加我|http/);
+    w.ctx.clock.advance({ minutes: 10 });
+    const next = await inbound(w, user, '35L现在什么价？');
+    assert.equal(next.reply_draft?.status, 'sent');
+    assert.doesNotMatch(next.reply_draft!.content, /是否需要顾问继续跟进/);
+    assert.equal(next.reply_draft!.grounding?.follow_up_invitation, undefined);
+    assert.equal(sent(w).filter(m => m.text.includes('是否需要顾问继续跟进')).length, 1);
+    const persisted = createAppContext({ db: w.ctx.db, clock: w.ctx.clock, xhs: w.ctx.xhs, automaticMessaging: w.ctx.automaticMessaging });
+    w.ctx.clock.advance({ minutes: 10 });
+    const contact = await processInboundMessage(persisted, { account_id: w.accountId, platform_user_id: user, source: 'provider', content: '电话13800138000，微信buyer_123', provider_message_id: `${user}-contact` });
+    assert.equal(contact.lead.contact.phone, '13800138000');
+    assert.equal(contact.lead.contact.wechat, 'buyer_123');
+    assert.doesNotMatch(contact.reply_draft!.content, /是否需要顾问继续跟进|留资卡/);
+  }
+});
+
+import { seedOutreach } from '../../helpers/fixtures.ts';
+it('advances a durable bounded cursor past over250 excluded/handoff rows to later eligible work', async () => {
+  const w = setup();
+  const excluded = seedSignalLead(w, { user: 'retained-history', owner: WANG });
+  const handedOff = seedSignalLead(w, { user: 'retained-handoff', owner: WANG });
+  w.ctx.db.table('lead_signals').update(excluded.primary_signal_id!, { signal_at: w.ctx.automaticMessaging!.cutover_at!, created_at: w.ctx.automaticMessaging!.cutover_at! });
+  w.ctx.db.table('leads').update(handedOff.id, { suppressed: true });
+  const retained: string[] = [];
+  for (const lead of [excluded, handedOff]) {
+    const assignment = w.ctx.db.table('lead_assignments').findOne({ lead_id: lead.id, active: true })!;
+    for (let i = 0; i < 130; i++) retained.push(seedOutreach(w.ctx, { lead_id: lead.id, account_id: w.accountId, assignment_id: assignment.id, status: 'READY_FOR_REVIEW', kind: 'follow_up' }).id);
+  }
+  assert.equal(automaticMessageEligibility(w.ctx, { kind: 'outreach', id: retained[0]! }).status, 'excluded');
+  assert.equal(automaticMessageEligibility(w.ctx, { kind: 'outreach', id: retained[130]! }).status, 'handed_off');
+  w.ctx.clock.advance({ seconds: 1 });
+  seedSignalLead(w, { user: 'beyond-page', owner: WANG });
+  const fresh = await inbound(w, 'beyond-page', '35L白外红内还有现车吗？', true);
+  await dispatchAutomaticMessages(w.ctx, w.accountId);
+  assert.equal(sent(w).length, 0, 'a bounded scan inspects at most250 rows per turn');
+  const savedCursor = w.ctx.db.get<{ details: string }>("SELECT details FROM audit_events WHERE action='automatic.scan_checkpoint' AND entity_id=? ORDER BY rowid DESC LIMIT 1", w.accountId);
+  assert.ok(JSON.parse(savedCursor!.details).cursor);
+  const restarted = createAppContext({ db: w.ctx.db, clock: w.ctx.clock, xhs: w.ctx.xhs, automaticMessaging: w.ctx.automaticMessaging });
+  await dispatchAutomaticMessages(restarted, w.accountId);
+  assert.equal(sent(w).length, 1, 'a restart continues the next page rather than rescanning the held prefix');
+  assert.equal(restarted.db.table('conversation_messages').require(fresh.reply_draft!.id).status, 'sent');
+  for (const id of retained) assert.equal(restarted.db.table('outreach').require(id).status, 'READY_FOR_REVIEW');
+  await dispatchAutomaticMessages(restarted, w.accountId);
+  assert.equal(sent(w).length, 1);
 });

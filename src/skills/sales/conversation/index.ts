@@ -355,12 +355,16 @@ export function composeReply(ctx: AppContext, p: ComposeInput): ReplyPlan | null
     if (lengthOf([...included, seg], [...closings, ...reserve]) <= DM_MAX_LENGTH) included.push(seg);
     else skipped.push(seg.kind);
   }
+  let followUpInvitation = false;
   if (ctx.automaticMessaging?.enabled && p.memory && included.length > 0 && !grounded?.handoff && !p.lead.contact.phone && !p.lead.contact.wechat && !p.contact_acquired) {
-    const history = ctx.db.all<{ direction: string; content: string; status: string }>(`SELECT m.direction,m.content,m.status FROM conversation_messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.lead_id=?`, p.lead.id);
-    const invited = history.some(m => m.direction === 'outbound' && ['sent','sent_manually'].includes(m.status) && m.content.includes('如果您愿意，可通过留资卡'));
-    const refused = history.some(m => m.direction === 'inbound' && /(?:不想|不愿|不方便|不留|不给|不要|不需要|暂不|拒绝).{0,12}(?:联系|留资|微信|电话|号码)|(?:微信|电话|号码|留资).{0,10}(?:不想|不愿|不方便|不给|不留|不要|拒绝)/.test(m.content));
-    const invitation = '如果您愿意，可通过留资卡提供联系方式（微信或电话），方便顾问继续解答；也可以继续在这里聊。';
-    if (!invited && !refused && lengthOf(included, [...closings, invitation]) <= DM_MAX_LENGTH) closings.push(invitation);
+    const history = ctx.db.all<{ direction: string; content: string; status: string; grounding: string | null }>(`SELECT m.direction,m.content,m.status,m.grounding FROM conversation_messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.lead_id=?`, p.lead.id);
+    const invited = history.some(m => m.direction === 'outbound' && ['sent','sent_manually'].includes(m.status) && ((m.grounding && (JSON.parse(m.grounding) as ConversationReplyGrounding).follow_up_invitation === 'voluntary_follow_up') || /如果[您你]愿意，可通过留资卡/.test(m.content)));
+    const refused = history.some(m => m.direction === 'inbound' && /(?:不想|不愿|不方便|不留|不给|不要|不需要|暂不|拒绝).{0,12}(?:联系|留资|微信|电话|号码|顾问|跟进)|(?:微信|电话|号码|留资|顾问|跟进).{0,10}(?:不想|不愿|不方便|不给|不留|不要|拒绝)/.test(m.content));
+    const invitation = '您是否需要顾问继续跟进？也可以继续在这里聊。';
+    if (!invited && !refused && lengthOf(included, [...closings, invitation]) <= DM_MAX_LENGTH) {
+      closings.push(invitation);
+      followUpInvitation = true;
+    }
   }
   const closing = [...closings];
   if (skipped.length > 0) {
@@ -382,7 +386,7 @@ export function composeReply(ctx: AppContext, p: ComposeInput): ReplyPlan | null
     } else if (question.status === 'ready') question.status = 'deferred';
   }
   return { text, facts: [...facts.values()], answered: [...new Set(included.map((s) => s.kind))], skipped: [...new Set(skipped)],
-    ...(p.memory && grounded ? { grounding: replyGrounding(p.memory, grounded.retrievals, includedIds), handoff: grounded.handoff || skipped.length || p.memory.handoff.status === 'open' ? summarizeHandoff(p.memory) : null } : {}) };
+    ...(p.memory && grounded ? { grounding: { ...replyGrounding(p.memory, grounded.retrievals, includedIds), ...(followUpInvitation ? { follow_up_invitation: 'voluntary_follow_up' as const } : {}) }, handoff: grounded.handoff || skipped.length || p.memory.handoff.status === 'open' ? summarizeHandoff(p.memory) : null } : {}) };
 }
 
 export interface ReplyCheck {
