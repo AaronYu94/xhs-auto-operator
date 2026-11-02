@@ -15,7 +15,7 @@ import {
 } from '../../core/types.ts';
 import { getBrandInfo } from '../../domain/automotive-lexicon.ts';
 import { avatarHtml as avatar } from './components.ts';
-import { DM_SEND_UNKNOWN_MARK } from '../../providers/xhs/dm-send.ts';
+import { DM_SEND_IN_PROGRESS_MARK, DM_SEND_UNKNOWN_MARK } from '../../providers/xhs/dm-send.ts';
 import { SCREEN_ROLE_LABEL, type ScreenRole } from '../../skills/acquisition/lead-discovery/buyer-screen.ts';
 import { lostReasonText } from '../../skills/operations/crm/index.ts';
 import { UNKNOWN_MODEL_LABEL, getLeadDetail, type LeadDetail } from '../../skills/operations/analytics/index.ts';
@@ -24,7 +24,7 @@ import { queryString, type Reply, type RequestContext } from '../http.ts';
 import { inboxQueryFrom, leadInbox, type LeadCardView } from '../api/leads.ts';
 import { DATA_MODE, LEAD_STAGE, PURCHASE_STAGE, TIER, actorPill, ago, appointmentStatusPill, cny, dataBody, dataModePill, emptyState, esc, fmtTime, href, leadStagePill, messageStatusPill, outreachStatusPill, pill, scoreBars, sectionHead, sourceLink, table, tierPill, previewText, unfinishedButton, rovi, roviTag } from '../render.ts';
 import { hint } from '../hint.ts';
-import { humanActor, humanAgent, scrubInternals } from '../humanize.ts';
+import { humanActor, humanAgent, humanCapability, scrubInternals } from '../humanize.ts';
 import { isRecentCheck } from './connection-state.ts';
 import { decisionText, decisionTitle } from './decision-view.ts';
 import { dealerTz, latestCapability, noDealerBody, renderPage, resolveDealer, type PageEnv } from './shell.ts';
@@ -460,9 +460,9 @@ function outreachPanel(ctx: AppContext, env: PageEnv, detail: LeadDetail, queue:
   const capNote = sendAvailable
     ? `<div class="small muted">最近检测支持发送；提交时会再次核验，平台确认后才记为已发送。${hint([
         '用这个账号自己的登录状态发，跟销售本人在小红书里点发送是一回事。',
-        '发出去以后要在小红书的会话里看到这条消息，系统才会标成「已发送」。',
+        '平台返回可核实的发送回执后，系统才会标成「已发送」；仅在页面看到文字不能确认送达。',
       ])}</div>`
-    : `<div class="small muted">当前发送能力尚未确认。可由负责账号在${esc(DM_CHANNEL_PLACE[channel])}里自己发。${hint([
+    : `<div class="small muted">${esc(sendCap && isRecentCheck(sendCap.checked_at, ctx.clock.now().getTime()) ? humanCapability('send_messages', sendCap.status, sendCap.reason) : sendCap ? '上次发送检测已过期，需重新检查。' : '当前发送能力尚未检测。')}可由负责账号在${esc(DM_CHANNEL_PLACE[channel])}里自己发。${hint([
         '发送能力取决于当前账号连接与平台支持，不能以历史检测结果保证可用。',
         `销售在${DM_CHANNEL_PLACE[channel]}发完，回到这里点「我已在小红书发送」登记一下就行。`,
       ])}</div>`;
@@ -476,8 +476,9 @@ function outreachPanel(ctx: AppContext, env: PageEnv, detail: LeadDetail, queue:
   const rendered = items
     .map((o) => {
       const q = queue.get(o.id);
-      const editable = o.status === 'READY_FOR_REVIEW';
-      const sendable = ['READY_FOR_REVIEW', 'APPROVED', 'FAILED'].includes(o.status);
+      const inProgress = o.blocked_reason === DM_SEND_IN_PROGRESS_MARK;
+      const editable = o.status === 'READY_FOR_REVIEW' && !inProgress;
+      const sendable = ['READY_FOR_REVIEW', 'APPROVED', 'FAILED'].includes(o.status) && !inProgress;
       const fieldId = `msg-${o.id}`;
       const buttons: string[] = [];
       if (q?.copy_text) buttons.push(`<button class="btn btn-ghost btn-sm" data-action="copy" data-target="#${esc(fieldId)}">复制私信</button>`);
@@ -495,14 +496,14 @@ function outreachPanel(ctx: AppContext, env: PageEnv, detail: LeadDetail, queue:
         buttons.push(`<button class="btn btn-danger btn-sm" data-action="call" data-url="/api/outreach/${esc(o.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-confirm="确认取消这条私信？" data-success="已取消">取消</button>`);
       }
       // A blocked draft already says why in its banner; the send steps would only repeat it.
-      const instructions = o.status !== 'BLOCKED' && q?.manual_send_instructions?.length
+      const instructions = o.status !== 'BLOCKED' && !outcomeUnknown && q?.manual_send_instructions?.length
         ? `<ol class="small" style="margin:8px 0 0;padding-left:18px">${q.manual_send_instructions.map((s) => `<li>${esc(humanInstruction(s, tz))}</li>`).join('')}</ol>`
         : '';
       return `<div class="card stack" id="wrap-${esc(o.id)}" style="box-shadow:inset 0 0 0 1px var(--border)">
   <div class="row">${roviTag('Rovi 起草')} ${outreachStatusPill(o.status, sendAvailable)} ${pill(o.kind === 'first_touch' ? '首次触达' : '跟进', 'neutral')} <span class="small muted">${esc([q?.account.nickname, fmtTime(o.created_at, tz), o.sent_by ? `发送人 ${humanActor(o.sent_by)}` : null].filter(Boolean).join(' · '))}</span></div>
   ${editable ? `<textarea id="${esc(fieldId)}" name="message" maxlength="1000">${esc(o.message)}</textarea>` : `<div class="quote" id="${esc(fieldId)}"><p>${esc(o.message)}</p></div>`}
   ${o.blocked_reason ? `<div class="banner ${outcomeUnknown ? 'banner-amber' : 'banner-red'}" style="margin:0">${esc(scrubInternals(o.blocked_reason))}</div>` : ''}
-  ${outcomeUnknown ? `<div class="small muted">这条私信不会自动重发。${hint('去小红书里看看这位客户的会话：已经发出去了就点「我已在小红书发送」登记，没发出去就点「取消」，再重新生成一条。')}</div>` : ''}
+  ${outcomeUnknown ? `<div class="small muted">这条私信不会自动重发。${hint(inProgress ? '发送尚未结束，请等待结果。若长时间没有变化，请联系管理员核实发送过程；不要另发一条。' : '去小红书里看看这位客户的会话：确认已经发出就点「我已在小红书发送」登记，确认未发出才取消并重新生成；无法确定时保留待核实。')}</div>` : ''}
   ${o.personalization?.length ? `<div class="chips">${o.personalization.map((e) => `<span class="ev" title="${esc(e.quote ?? '')}">${esc(sayHuman(e.label))}</span>`).join('')}</div>` : ''}
   ${outreachFacts(ctx, o, tz)}
   <details><summary class="small">发送前检查（${esc(o.guard_results?.length ?? 0)} 项）</summary>${guardList(o)}</details>

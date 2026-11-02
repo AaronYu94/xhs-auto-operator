@@ -19,12 +19,10 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -57,8 +55,6 @@ var (
 		"div[contenteditable=true]",
 		"textarea",
 	}
-	// A message element carries an id of its own; a page container ("global", "app") identifies nothing and is ignored.
-	messageIDRe = regexp.MustCompile(`(?i)msg|message|chat|bubble|item|\d{6,}`)
 	sendButtonSelectors = []string{
 		"div.chat-input button",
 		"button[class*=send]",
@@ -308,50 +304,11 @@ func pick(page *rod.Page, selectors []string, last bool) (*rod.Element, string) 
 	return nil, ""
 }
 
-// confirmSent reads the conversation back. A message counts as delivered only when the text is rendered in the thread
-// (outside the composer) and the composer went empty — class names change, this check does not depend on them.
+// confirmSent deliberately fails closed. The current browser integration has no verified
+// acceptance receipt tied to this recipient and this submission. A matching DOM node,
+// empty composer, or a locally generated id cannot distinguish old messages, optimistic
+// rendering, pending sends, and delivery failures. Keep the submitted message UNKNOWN
+// until a verified receipt protocol is implemented and tested against the live service.
 func confirmSent(page *rod.Page, text, recipient string, within time.Duration) (string, bool) {
-	needle := strings.Join(strings.Fields(text), " ")
-	js := `(needle) => {
-      const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
-      const box = document.querySelector('div[contenteditable=true]');
-      const composerEmpty = !box || norm(box.innerText) === '';
-      let hit = null;
-      const nodes = document.querySelectorAll('div, span, p');
-      for (let i = nodes.length - 1; i >= 0; i--) {
-        const el = nodes[i];
-        if (el.children.length > 0) continue;
-        if (el.closest('[contenteditable=true]')) continue;
-        if (norm(el.innerText) !== needle) continue;
-        hit = el;
-        break;
-      }
-      const holder = hit ? (hit.closest('[id]') || hit) : null;
-      return JSON.stringify({
-        composerEmpty,
-        found: !!hit,
-        id: holder && holder.id ? holder.id : '',
-        cls: hit ? (hit.getAttribute('class') || (hit.parentElement && hit.parentElement.getAttribute('class')) || '') : '',
-      });
-    }`
-	deadline := time.Now().Add(within)
-	for time.Now().Before(deadline) {
-		if res, err := page.Eval(js, needle); err == nil {
-			var out struct {
-				ComposerEmpty bool   `json:"composerEmpty"`
-				Found         bool   `json:"found"`
-				ID            string `json:"id"`
-				Cls           string `json:"cls"`
-			}
-			if err := json.Unmarshal([]byte(res.Value.Str()), &out); err == nil && out.Found && out.ComposerEmpty {
-				// Only a message-specific id is worth carrying; a page container id (e.g. "global") identifies nothing.
-				if out.ID != "" && messageIDRe.MatchString(out.ID) {
-					return out.ID, true
-				}
-				return fmt.Sprintf("%s@%d", recipient, time.Now().UnixMilli()), true
-			}
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
 	return "", false
 }

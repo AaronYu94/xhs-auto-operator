@@ -22,7 +22,7 @@ const AUTH: Record<AuthState, [string, 'green' | 'amber' | 'neutral']> = {
 /** A session on this very machine: its address is plumbing, and there is nothing for a store to set. */
 const LOCAL_ENDPOINT_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)(?::\d+)?(?:\/|$)/i;
 
-const KEY_CAPS: XhsCapability[] = ['search_public_content', 'read_public_comments', 'publish_content', 'reply_comments', 'send_messages'];
+const KEY_CAPS: XhsCapability[] = ['search_public_content', 'read_public_comments', 'publish_content', 'reply_comments', 'send_messages', 'receive_messages'];
 const RECOMMENDED_FLEET = 5;
 
 /**

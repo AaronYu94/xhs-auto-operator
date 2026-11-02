@@ -215,8 +215,11 @@ comments.
 `XHS_DM_SENDER` (+ `XHS_MCP_DATA_DIR`, optional `XHS_DM_SEND_TIMEOUT_MS`) points at the built `tools/xhs-dm-send`
 and turns `McpProviderConfig.dm_sender` on. Then, for an account whose instance is on this host and whose
 `cookies.json` exists, `send_messages` becomes AVAILABLE and `sendMessage` runs the helper: open the recipient's
-profile → open the conversation → type the reviewed text → send → **read the message back in the thread**. Only that
-read-back id makes an outreach `SENT`. The helper also reports the recipient's avatar as their conversation header
+profile → open the conversation → type the reviewed text → send. `SENT` requires a provider-confirmed message id.
+The bundled Go helper currently has no verified acceptance receipt protocol: DOM text and an empty composer are
+insufficient evidence, so a submitted message returns `SEND_UNKNOWN` and needs human reconciliation. It never
+generates an id from a recipient or timestamp. A trusted helper reporting `SEND_OK` must return exactly one
+nonempty receipt id and exit successfully; missing/contradictory receipts fail closed. The helper also reports the recipient's avatar as their conversation header
 shows it (`peer_avatar=`, accepted only from `*.xhscdn.com / *.rednotecdn.com`); `sendOutreach` stores it on a lead that had none, which
 is the only way a lead first seen in a DM ever gets a face. A pre-send failure is UNAVAILABLE + retryable (nothing was sent); anything
 after typing is `REQUIRES_REVIEW` carrying `DM_SEND_UNKNOWN_MARK`, never retryable, and the console then hides
@@ -224,6 +227,21 @@ after typing is `REQUIRES_REVIEW` carrying `DM_SEND_UNKNOWN_MARK`, never retryab
 the instance still wins over everything (REQUIRES_REVIEW), remote instances and accounts without a local session are
 refused, and each instance's sends are serialized on its own lane. With the flag unset — the default — nothing
 changes: no DM is ever sent by the system.
+
+Before the external call, outreach synchronously reserves the approved row with `DM_SEND_IN_PROGRESS_MARK`
+in SQLite. Concurrent submissions for that outreach or account, and conflicting approve/edit/cancel/manual actions,
+are refused. The reviewed row is re-read after capability awaits; changed state/content cannot be submitted.
+Receipt-free success, provider exceptions and review-required outcomes persist `DM_SEND_UNKNOWN_MARK`;
+reapproval/edit/resend are refused. Once an attempt returns unknown, a person may verify the account's conversation
+and either register `SENT_MANUALLY` or cancel after confirming non-delivery. This never auto-retries.
+A process crash during submission leaves the durable in-progress reservation locked, including after restart.
+There is no automatic lease expiry or crash-recovery UI: administrator investigation must establish that the
+helper has stopped and verify the actual conversation before a separately audited repair permits reconciliation.
+Do not erase that reservation or regenerate the message while its outcome remains uncertain.
+
+Capability checks establish local sender readiness only, independently of send receipt verification and receiving
+new replies. This repository has no automatic DM inbox adapter; manual inbound entry and the existing 聚光 lead
+webhook remain available. Repository tools and cookie-file existence are not live acceptance evidence.
 
 Whether or not sending is on, each store records **where its own salespeople send DMs by hand**:
 `dealer.settings.dm_channel` — `'app'` (小红书 App / 网页版, the default when the setting is absent) or

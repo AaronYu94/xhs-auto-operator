@@ -81,3 +81,17 @@ DISABLED remains blocking. Outreach approval records the human reviewer and does
 separate explicit action. Legacy policy:AUTO approvals cannot send until reviewed again by a human. Conversation
 reply submission requires review and explicit confirmation in the console. No generation, polling, or scheduled
 workflow may send a private message as a side effect. Existing content publication policies are unchanged.
+
+## Durable single-send reservation (T6)
+After awaiting capability, `sendOutreach` rechecks the complete reviewed row and reruns guards using current lead
+state. A synchronous SQLite transaction reserves it before calling the provider, refusing another submission on
+the same outreach/account. Approve/edit/cancel/manual registration refuse an active durable reservation.
+Exceptions, receipt-free success and review-required results are unknown, not retryable: the marker cannot be
+cleared by reapproval/editing. Completed unknown attempts allow human verification followed by manual
+registration or cancellation after confirmed non-delivery. A process crash leaves the in-progress reservation
+locked; no automatic unlock or recovery UI is implemented. Administrator investigation and an audited repair
+are required after establishing helper termination and the real conversation outcome.
+
+The bundled Go sender has no verified acceptance receipt protocol and reports submitted sends as unknown; a
+matching DOM node or synthetic timestamp id is never treated as a receipt. Receiving new messages remains
+unimplemented. These safeguards are tested locally; no live sending/readback/receiving capability is claimed.

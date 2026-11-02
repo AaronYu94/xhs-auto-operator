@@ -1,3 +1,4 @@
+import { DM_SEND_IN_PROGRESS_MARK, DM_SEND_UNKNOWN_MARK } from '../../../providers/xhs/dm-send.ts';
 import { requireAccountDuty } from '../../../operator/account-duties.ts';
 /**
  * Outreach engine (spec §12, ARCHITECTURE §6 / §8 C2 / §10.4).
@@ -353,9 +354,24 @@ export async function prepareOutreach(ctx: AppContext, leadId: string, opts: Pre
  * Human approval (optionally with an edited text). All guards are re-run on the final text; a blocking failure
  * blocks the outreach. Approval never sends. A separate explicit send action is required.
  */
+function requireNoSendInProgress(o: Outreach): void {
+  if (o.blocked_reason === DM_SEND_IN_PROGRESS_MARK) throw new PolicyError('outreach_send_in_progress', '这条私信正在发送，请等待结果后再操作');
+}
+
+function requireKnownOutcome(o: Outreach): void {
+  requireNoSendInProgress(o);
+  if (o.blocked_reason?.includes(DM_SEND_UNKNOWN_MARK)) throw new PolicyError('outreach_send_unknown', '发送结果尚未核实，请先到小红书核实，再人工登记或取消；不能再次发送或修改');
+}
+
+function requireUnchanged(ctx: AppContext, original: Outreach): void {
+  const current = requireOutreach(ctx, original.id);
+  if (JSON.stringify(current) !== JSON.stringify(original)) throw new PolicyError('outreach_changed', '这条私信已发生变化，请刷新后重新确认');
+}
+
 export async function approveOutreach(ctx: AppContext, outreachId: string, actor: string, editedMessage?: string): Promise<Outreach> {
   const who = requireActor(actor);
   const o = requireOutreach(ctx, outreachId);
+  requireKnownOutcome(o);
   const edited = typeof editedMessage === 'string' && editedMessage.trim() && editedMessage.trim() !== o.message ? editedMessage.trim() : null;
   if (o.status === 'APPROVED' && !edited && o.approved_by && o.approved_by !== AUTO_APPROVER && o.approved_at) return o;
   if (!(o.status === 'READY_FOR_REVIEW' || o.status === 'DRAFT' || o.status === 'APPROVED'))
@@ -365,6 +381,7 @@ export async function approveOutreach(ctx: AppContext, outreachId: string, actor
   const message = edited ?? o.message;
   requireAccountDuty(ctx, o.account_id, 'sales');
   const capability = await sendCapability(ctx, o.account_id);
+  requireUnchanged(ctx, o);
   const guards = runSendGuards(ctx, {
     lead,
     account_id: o.account_id,
@@ -410,6 +427,7 @@ export async function approveOutreach(ctx: AppContext, outreachId: string, actor
  */
 export async function sendOutreach(ctx: AppContext, outreachId: string): Promise<Outreach> {
   const o = requireOutreach(ctx, outreachId);
+  requireKnownOutcome(o);
   if (o.status === 'SENT' || o.status === 'SENT_MANUALLY') return o;
   if (o.status !== 'APPROVED')
     throw new PolicyError('outreach_not_approved', `状态为${o.status}的私信不能发送，需先审核通过`, { outreach_id: o.id, status: o.status });
@@ -417,9 +435,10 @@ export async function sendOutreach(ctx: AppContext, outreachId: string): Promise
   if (!o.approved_by || o.approved_by === AUTO_APPROVER || !o.approved_at)
     throw new PolicyError('outreach_not_approved', '这条私信尚未经人工审核，请先重新审核');
 
-  const lead = requireLead(ctx, o.lead_id);
   requireAccountDuty(ctx, o.account_id, 'sales');
   const capability = await sendCapability(ctx, o.account_id);
+  requireUnchanged(ctx, o);
+  const lead = requireLead(ctx, o.lead_id);
   const guards = runSendGuards(ctx, {
     lead,
     account_id: o.account_id,
@@ -458,7 +477,20 @@ export async function sendOutreach(ctx: AppContext, outreachId: string): Promise
     return row;
   }
 
-  const result = await ctx.xhs.sendMessage(o.account_id, lead.platform_user_id, o.message);
+  // Durable reservation is committed before the external side effect. A crash cannot make this retryable.
+  ctx.db.tx(() => {
+    requireUnchanged(ctx, o);
+    if (ctx.db.table('outreach').findOne({ account_id: o.account_id, blocked_reason: DM_SEND_IN_PROGRESS_MARK }))
+      throw new PolicyError('outreach_send_in_progress', '这个账号正在发送另一条私信，请等待结果后再操作');
+    ctx.db.table('outreach').update(o.id, { blocked_reason: DM_SEND_IN_PROGRESS_MARK });
+    ctx.audit.event({ actor, action: 'outreach.send_started', entity_type: 'outreach', entity_id: o.id, details: { account_id: o.account_id } });
+  });
+  let result: Awaited<ReturnType<AppContext['xhs']['sendMessage']>>;
+  try {
+    result = await ctx.xhs.sendMessage(o.account_id, lead.platform_user_id, o.message);
+  } catch {
+    result = { ok: false, status: 'REQUIRES_REVIEW', reason: `${DM_SEND_UNKNOWN_MARK}：发送过程被中断，请先在小红书核实`, retryable: false };
+  }
   const now = ctx.clock.iso();
   const row = ctx.db.tx(() => {
     if (result.ok && typeof result.data.provider_message_id === 'string' && result.data.provider_message_id.trim()) {
@@ -484,8 +516,8 @@ export async function sendOutreach(ctx: AppContext, outreachId: string): Promise
       return updated;
     }
     const reason = result.ok
-      ? '发送接口未返回消息ID，无法确认已送达：请在小红书中核实后手动登记或取消'
-      : `${result.status}: ${result.reason}`;
+      ? `${DM_SEND_UNKNOWN_MARK}：发送接口未返回消息ID，无法确认已送达：请在小红书中核实后手动登记或取消`
+      : `${result.status === 'REQUIRES_REVIEW' ? DM_SEND_UNKNOWN_MARK + '：' : ''}${result.status}: ${result.reason}`;
     const keepApproved = result.ok || result.status === 'REQUIRES_REVIEW' || result.retryable === true;
     const updated = ctx.db.table('outreach').update(o.id, {
       status: keepApproved ? 'APPROVED' : 'FAILED',
@@ -513,6 +545,7 @@ export async function sendOutreach(ctx: AppContext, outreachId: string): Promise
 export function markOutreachSentManually(ctx: AppContext, outreachId: string, actor: string): Outreach {
   const who = requireActor(actor);
   const o = requireOutreach(ctx, outreachId);
+  requireNoSendInProgress(o);
   if (o.status === 'SENT_MANUALLY' || o.status === 'SENT') return o;
   if (!(o.status === 'READY_FOR_REVIEW' || o.status === 'APPROVED' || o.status === 'FAILED'))
     throw new PolicyError('outreach_not_sendable', `状态为${o.status}的私信不能登记为已发送`, { outreach_id: o.id, status: o.status });
@@ -573,6 +606,7 @@ export function cancelOutreach(ctx: AppContext, outreachId: string, actor: strin
   const who = requireActor(actor);
   if (typeof reason !== 'string' || !reason.trim()) throw new ValidationError('reason', 'reason is required');
   const o = requireOutreach(ctx, outreachId);
+  requireNoSendInProgress(o);
   if (o.status === 'CANCELLED') return o;
   if ((SENT_STATUSES as readonly string[]).includes(o.status))
     throw new PolicyError('outreach_already_sent', '已发送的私信不能取消', { outreach_id: o.id, status: o.status });

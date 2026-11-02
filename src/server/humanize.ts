@@ -128,13 +128,13 @@ const CAPABILITY_OK: Record<XhsCapability, string> = {
   read_engagement: '可以读取自家笔记的点赞、收藏、评论数（小红书不给浏览量）',
   read_notifications: '可以读取消息中心：评论和@、赞和收藏、新增关注',
   receive_messages: '可以读取私信收件箱',
-  send_messages: '可以用这个账号自己的登录状态发私信，发出后以会话里读回的消息为准',
+  send_messages: '最近检测支持用这个账号提交私信，收到可核实的平台回执才记为已发送',
   reply_comments: '可以在自家笔记下公开回复评论',
 };
 
 const CAPABILITY_OFF: Partial<Record<XhsCapability, string>> = {
-  receive_messages: '小红书不开放私信收件箱读取，客户的回复需要你粘贴进系统',
-  send_messages: '当前没有开启自动发私信，私信由销售本人发出后在系统里登记',
+  receive_messages: '目前未接入自动收件，客户的回复需要你粘贴进系统',
+  send_messages: '当前无法通过系统发送，请由负责账号在小红书发送后人工登记',
 };
 
 /**
@@ -164,7 +164,7 @@ export function humanGuardCheck(check: string | null | undefined): string {
 export function humanCapability(capability: string, status: CapabilityStatus, raw?: string | null): string {
   const cap = capability as XhsCapability;
   if (status === 'AVAILABLE') return CAPABILITY_OK[cap] ?? '可用';
-  if (status === 'REQUIRES_AUTH') return '账号需要重新扫码登录，登录后这项就能用';
+  if (status === 'REQUIRES_AUTH') return '账号需要重新扫码登录，登录后请重新检测';
   if (status === 'REQUIRES_REVIEW') return '状态异常，需要人工确认后再用';
   const off = CAPABILITY_OFF[cap];
   if (off) return off;
@@ -242,6 +242,7 @@ const ACTION_LABEL: Record<string, string> = {
   'account.removed': '移除了账号',
   'lead.created': '新增线索',
   'lead.stage_changed': '线索阶段变化',
+  'outreach.send_started': '开始提交私信',
   'outreach.sent': '私信已发出',
   'outreach.sent_manually': '登记了人工发送',
   'outreach.approved': '私信已审核',

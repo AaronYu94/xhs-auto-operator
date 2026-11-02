@@ -170,7 +170,7 @@ skills can pass internal account ids. Endpoints are keyed by **platform account 
 | `XHS_LOGIN_HELPER` / `XHS_MCP_DATA_DIR` | together: login window for instances on this host (helper built by `scripts/xhs-mcp-fleet.sh build-login-helper`; state dir `<dir>/<instance>/cookies.json`) |
 | `XHS_LOGIN_AGENT_DIR` | login windows through the login agent (server: `/var/lib/xhs-login`, `deploy/systemd/xhs-login-agent.service`); wins over `XHS_LOGIN_HELPER` |
 | `XHS_MCP_POOL` | `name=url,…` instances provisioned ahead of time (server slots); the console binds a new account to an unused one |
-| `XHS_DM_SENDER` (+ `XHS_MCP_DATA_DIR`, optional `XHS_DM_SEND_TIMEOUT_MS`) | opt-in DM sending: `send_messages` becomes AVAILABLE for accounts whose instance runs on this host, and `sendMessage` drives `tools/xhs-dm-send` on that account's `cookies.json`. SENT only with the message read back in the conversation; an unknown outcome is REQUIRES_REVIEW and never retried; a DM-like tool on the instance still forces REQUIRES_REVIEW. Unset = no DM is ever sent |
+| `XHS_DM_SENDER` (+ `XHS_MCP_DATA_DIR`, optional `XHS_DM_SEND_TIMEOUT_MS`) | opt-in DM sending: `send_messages` becomes AVAILABLE for accounts whose instance runs on this host, and `sendMessage` drives `tools/xhs-dm-send` on that account's `cookies.json`. SENT only with a provider-confirmed receipt; the bundled helper currently reports submitted messages as unknown because no acceptance protocol is verified; an unknown outcome is REQUIRES_REVIEW and never retried; a DM-like tool on the instance still forces REQUIRES_REVIEW. Unset = no DM is ever sent |
 | `XHS_MCP_BIN` (+ `XHS_MCP_DATA_DIR`, `XHS_MCP_TOKEN`, optional `XHS_MCP_BIND` / `XHS_MCP_BASE_PORT`) | this host runs the instances: `auth.localInstance.start(accountId)` gives a new account its own instance (own port above the base port, own `cookies.json`, detached, `AUTH_TOKEN` = `XHS_MCP_TOKEN`). Loopback only; env-pinned accounts (`XHS_MCP_ACCOUNTS`) and accounts whose instance process is alive are refused instead of duplicated |
 
 Endpoint selection: account-specific calls (publish, engagement, comment reply) use that account's
@@ -297,3 +297,25 @@ sessions, timeouts and network failures. On top of that they check write-outcome
 content, unconfirmed text, and timeouts, socket resets and 5xx after dispatch versus failures before
 dispatch. The remaining cases are duplicate endpoint rejection, snake_case DM tools, throwing account
 resolvers and exact recency filtering.
+
+## T6 delivery evidence and installation boundary
+
+The normal deployment/release scripts do not build or install `tools/xhs-dm-send` or `tools/xhs-dm-read`.
+An existing helper on a server, production configuration, account session health, and a real authorized test
+recipient must be checked separately before any live acceptance. No helper was installed or enabled by T6.
+
+The sender parser accepts one `SEND_OK: <receipt-id>` only with exit code zero and a nonempty single-token id;
+bare OK, conflicting verdicts, abnormal exits, and silent output are unknown. The bundled Go sender cannot
+establish remote acceptance from the available DOM protocol, so it returns `SEND_UNKNOWN` after submission.
+Old same-text nodes, optimistic rendering and invented ids are never confirmation. A configured sender's
+AVAILABLE status means it is locally eligible to submit, not that delivery or receipt verification was proven.
+
+Outreach persists a SQLite reservation before the external call, rechecks reviewed state after capability awaits,
+and refuses duplicate/concurrent submissions and conflicting mutations. Completed unknown attempts can only
+be reconciled manually after inspecting the real conversation. A crash leaves its in-progress reservation locked;
+no automatic retry, expiry or crash recovery UI exists. Administrator investigation must establish that the helper
+has stopped and verify delivery before an explicitly audited repair permits reconciliation.
+
+`listInboundMessages` remains unavailable; `xhs-dm-read` is a structural probe only. Do not promise inbox sync.
+Keep manual reply entry and the existing 聚光 webhook; any future receiving adapter must reuse existing message
+identity and conversation processing. Local substitute tests do not establish live platform capability.

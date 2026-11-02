@@ -225,12 +225,17 @@ describe('approval, sending and manual send', () => {
     assert.equal(unconfirmed.status, 'APPROVED');
     assert.match(unconfirmed.blocked_reason ?? '', /未返回消息ID/);
 
+    await assert.rejects(sendOutreach(w.ctx, o.id), (e: unknown) => e instanceof PolicyError && e.code === 'outreach_send_unknown');
+    await assert.rejects(approveOutreach(w.ctx, o.id, 'operator:王磊', o.message));
+    cancelOutreach(w.ctx, o.id, 'operator:王磊', '核实未发出后取消');
+    const replacement = await prepareOutreach(w.ctx, lead.id);
+    await approveOutreach(w.ctx, replacement.id, 'operator:王磊');
     withSend(w, async () => ({ ok: false, status: 'UNAVAILABLE', reason: 'account banned', retryable: false }));
-    const failed = await sendOutreach(w.ctx, o.id);
+    const failed = await sendOutreach(w.ctx, replacement.id);
     assert.equal(failed.status, 'FAILED');
     assert.equal(failed.provider_message_id, null);
     assert.notEqual(w.ctx.db.table('leads').require(lead.id).stage, 'CONTACTED');
-    await assert.rejects(sendOutreach(w.ctx, o.id), (err: unknown) => err instanceof PolicyError && err.code === 'outreach_not_approved');
+    await assert.rejects(sendOutreach(w.ctx, replacement.id), (err: unknown) => err instanceof PolicyError && err.code === 'outreach_not_approved');
   });
 
   it('cancel works for pending outreach, is idempotent, refuses sent messages and frees the lead for regeneration', async () => {
@@ -310,5 +315,77 @@ describe('listOutreachQueue', () => {
     assert.match(steps, /pro\.xiaohongshu\.com/);
     assert.doesNotMatch(steps, /小红书App/);
     assert.match(steps, /已在小红书发送/, 'the human still registers the send by hand');
+  });
+});
+
+
+describe('send concurrency and interrupted outcomes', () => {
+  async function approved() {
+    const w = createWorld({ send_messages: true });
+    const o = await prepareOutreach(w.ctx, seedSignalLead(w, { user: 'u-concurrent', owner: WANG }).id);
+    await approveOutreach(w.ctx, o.id, 'operator:test');
+    return { w, o };
+  }
+
+  it('reserves before submission and rejects concurrent sends and mutations', async () => {
+    const { w, o } = await approved();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    withSend(w, async () => { calls++; await gate; return { ok: true, data: { provider_message_id: 'confirmed-1' } }; });
+    const first = sendOutreach(w.ctx, o.id);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await assert.rejects(sendOutreach(w.ctx, o.id));
+    await assert.rejects(approveOutreach(w.ctx, o.id, 'operator:other', 'edited'));
+    assert.throws(() => cancelOutreach(w.ctx, o.id, 'operator:other', 'cancel'));
+    assert.throws(() => markOutreachSentManually(w.ctx, o.id, 'operator:other'));
+    release();
+    assert.equal((await first).status, 'SENT');
+    assert.equal(calls, 1);
+  });
+
+  it('serializes different outreach submissions on the same account', async () => {
+    const { w, o } = await approved();
+    const second = await prepareOutreach(w.ctx, seedSignalLead(w, { user: 'u-other-customer', owner: WANG }).id);
+    w.ctx.db.table('outreach').update(second.id, { status: 'READY_FOR_REVIEW', message: '您好，想了解您平时的用车场景，是主要通勤还是周末出行？', fact_refs: [], blocked_reason: null });
+    await approveOutreach(w.ctx, second.id, 'operator:test');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    withSend(w, async () => { calls++; await gate; return { ok: true, data: { provider_message_id: 'confirmed-2' } }; });
+    const first = sendOutreach(w.ctx, o.id);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await assert.rejects(sendOutreach(w.ctx, second.id));
+    release();
+    await first;
+    assert.equal(calls, 1);
+    assert.equal(w.ctx.db.table('outreach').require(second.id).blocked_reason, null);
+  });
+
+  it('does not submit after cancellation while capability is pending', async () => {
+    const { w, o } = await approved();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const base = w.ctx.xhs;
+    const proxy = Object.create(base) as XhsProvider;
+    proxy.capabilities = async (...args) => { await gate; return base.capabilities(...args); };
+    let calls = 0;
+    proxy.sendMessage = async () => { calls++; return { ok: true, data: { provider_message_id: 'bad' } }; };
+    w.ctx.xhs = proxy;
+    const pending = sendOutreach(w.ctx, o.id);
+    cancelOutreach(w.ctx, o.id, 'operator:other', 'cancel');
+    release();
+    await assert.rejects(pending);
+    assert.equal(calls, 0);
+    assert.equal(w.ctx.db.table('outreach').require(o.id).status, 'CANCELLED');
+  });
+
+  it('persists thrown provider calls as unknown and permits manual reconciliation', async () => {
+    const { w, o } = await approved();
+    withSend(w, async () => { throw new Error('connection lost after submission'); });
+    const unknown = await sendOutreach(w.ctx, o.id);
+    assert.match(unknown.blocked_reason ?? '', /发送结果未知/);
+    await assert.rejects(sendOutreach(w.ctx, o.id));
+    assert.equal(markOutreachSentManually(w.ctx, o.id, 'operator:verified').status, 'SENT_MANUALLY');
   });
 });

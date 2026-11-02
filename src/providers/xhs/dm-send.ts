@@ -50,7 +50,9 @@ export const DEFAULT_DM_SEND_TIMEOUT_MS = 120_000;
  * get a second automatic send — a human checks Xiaohongshu and then registers it or cancels it.
  */
 export const DM_SEND_UNKNOWN_MARK = '发送结果未知';
-const MARKER_RE = /(SEND_OK|SEND_FAILED|SEND_UNKNOWN|DRYRUN_OK|DRYRUN_FAILED)\s*:?\s*(.*)/;
+/** Durable reservation; do not unlock automatically, including after a server crash. */
+export const DM_SEND_IN_PROGRESS_MARK = `${DM_SEND_UNKNOWN_MARK}：正在提交，请等待结果`;
+const MARKER_RE = /^(SEND_OK|SEND_FAILED|SEND_UNKNOWN|DRYRUN_OK|DRYRUN_FAILED)\s*:?\s*(.*)$/;
 const MAX_OUTPUT_CHARS = 64 * 1024;
 
 /** Read the helper's verdict. Anything unrecognised is 'unknown': after typing, silence is not failure. */
@@ -59,11 +61,15 @@ export function parseSenderOutput(output: string, exitCode: number | null): DmSe
   const avatarLine = lines.find((l) => l.startsWith('peer_avatar='));
   const peer = avatarLine ? avatarLine.slice('peer_avatar='.length).trim() : '';
   const peer_avatar_url = /^https:\/\/[\w.-]*xhscdn\.com\//i.test(peer) ? peer : null;
-  const marker = lines.find((l) => MARKER_RE.test(l));
+  const markers = lines.filter((l) => MARKER_RE.test(l));
+  const marker = markers.length === 1 ? markers[0] : undefined;
   if (marker) {
     const [, kind, rest] = MARKER_RE.exec(marker) as RegExpExecArray;
     const detail = rest.trim().slice(0, 300);
-    if (kind === 'SEND_OK') return { state: 'sent', message_id: detail || `dm:${Date.now()}`, peer_avatar_url, detail: detail || '已在会话中确认' };
+    if (kind === 'SEND_OK') {
+      if (exitCode === 0 && detail && !/\s/.test(detail)) return { state: 'sent', message_id: detail, peer_avatar_url, detail };
+      return { state: 'unknown', message_id: null, peer_avatar_url, detail: '发送结果未知：缺少有效回执或助手异常退出，请勿重试' };
+    }
     if (kind === 'DRYRUN_OK') return { state: 'dry_run', message_id: null, peer_avatar_url, detail: detail || '会话可用，未发送' };
     if (kind === 'SEND_FAILED' || kind === 'DRYRUN_FAILED') return { state: 'failed', message_id: null, peer_avatar_url, detail: detail || '发送前失败，消息未发出' };
     return { state: 'unknown', message_id: null, peer_avatar_url, detail: detail || '发送结果未知，请勿重试' };

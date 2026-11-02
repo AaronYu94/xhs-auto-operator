@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { DM_SEND_UNKNOWN_MARK } from '../../../src/providers/xhs/dm-send.ts';
+import { DM_SEND_IN_PROGRESS_MARK, DM_SEND_UNKNOWN_MARK } from '../../../src/providers/xhs/dm-send.ts';
 import { leadDetailPage } from '../../../src/server/pages/leads.ts';
 import type { PageEnv } from '../../../src/server/pages/shell.ts';
 import type { RequestContext } from '../../../src/server/http.ts';
@@ -48,6 +48,32 @@ describe('a DM whose outcome is unknown', () => {
     assert.match(html, /我已在小红书发送/, 'registering it by hand is still offered');
     assert.match(html, /取消/);
     assert.match(html, /这条私信不会自动重发/);
+  });
+
+  it('does not offer conflicting actions or manual-send instructions during submission', () => {
+    const ctx = createTestContext();
+    const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+    const leadId = seedApproved(ctx, dealerId, DM_SEND_IN_PROGRESS_MARK);
+    const html = render(ctx, dealerId, leadId);
+    assert.doesNotMatch(html, /data-url="[^"]+\/(?:send|mark-sent|cancel|approve)"/);
+    assert.match(html, /请等待结果/);
+  });
+
+  it('distinguishes login required, unavailable, review, stale and unchecked capability', () => {
+    for (const status of ['REQUIRES_AUTH', 'UNAVAILABLE', 'REQUIRES_REVIEW'] as const) {
+      const ctx = createTestContext();
+      const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+      const leadId = seedApproved(ctx, dealerId, null);
+      const cap = ctx.db.table('capability_snapshots').findOne({ capability: 'send_messages' })!;
+      ctx.db.table('capability_snapshots').update(cap.id, { status });
+      const html = render(ctx, dealerId, leadId);
+      assert.match(html, status === 'REQUIRES_AUTH' ? /需要重新扫码登录/ : status === 'REQUIRES_REVIEW' ? /需要人工确认/ : /当前无法通过系统发送/);
+      assert.doesNotMatch(html, /当前发送能力尚未确认/);
+      ctx.clock.advance({ minutes: 16 });
+      assert.match(render(ctx, dealerId, leadId), /上次发送检测已过期/);
+      ctx.db.run('DELETE FROM capability_snapshots');
+      assert.match(render(ctx, dealerId, leadId), /当前发送能力尚未检测/);
+    }
   });
 
   it('keeps the send button when the platform send is simply available', () => {

@@ -1014,6 +1014,10 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
 
   it('parses the helper verdict, treating anything unrecognised as unknown', () => {
     assert.deepEqual(parseSenderOutput('chat_button="div.chat"\nSEND_OK: msg-7\n', 0), { state: 'sent', message_id: 'msg-7', peer_avatar_url: null, detail: 'msg-7' });
+    for (const [output, code] of [['SEND_OK', 0], ['SEND_OK: msg-7', 3], ['SEND_OK: msg-7\nSEND_UNKNOWN: interrupted', 0], ['log: SEND_OK: msg-7', 0]] as const) {
+      assert.equal(parseSenderOutput(output, code).state, 'unknown', output);
+      assert.equal(parseSenderOutput(output, code).message_id, null);
+    }
     const withFace = parseSenderOutput('peer_avatar=https://sns-avatar-qc.xhscdn.com/avatar/xyz?x=1\nSEND_OK: msg-8\n', 0);
     assert.equal(withFace.peer_avatar_url, 'https://sns-avatar-qc.xhscdn.com/avatar/xyz?x=1', 'the recipient’s avatar comes back with the send');
     assert.equal(parseSenderOutput('peer_avatar=https://evil.example.com/a.png\nSEND_OK: msg-9\n', 0).peer_avatar_url, null, 'only Xiaohongshu’s own CDN is accepted');
