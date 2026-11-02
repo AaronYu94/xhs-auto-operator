@@ -25,6 +25,10 @@ export interface QueuedMessage {
   automatic?: AutomaticMessageView;
   snapshot_token?: string; account_name?: string; message?: string; blocked_reason?: string | null; conversation_id: string | null; bucket: MessageQueueBucket; status: string; updated_at: string;
 }
+/** Pending automatic work, including replies after contact capture. Sent/history-only customers stay in All. */
+export function automaticFollowingLeadIds(messages: readonly QueuedMessage[]): Set<string> {
+  return new Set(messages.filter(message => message.bucket === 'following').map(message => message.lead_id));
+}
 export function messageQueue(ctx: AppContext, dealerId: string): QueuedMessage[] {
   const result: QueuedMessage[] = [];
   for (const row of ctx.db.all<Outreach>(

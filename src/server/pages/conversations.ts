@@ -1,7 +1,7 @@
 import { automaticMessageView } from '../automatic-message-state.ts';
 import { conversationContext } from './conversation-context.ts';
 import { getTaskLeadResults } from '../lead-task-results.ts';
-import { MESSAGE_QUEUE_FILTERS, messageQueue, messageQueueBucket, type QueuedMessage } from '../message-queue.ts';
+import { MESSAGE_QUEUE_FILTERS, automaticFollowingLeadIds, messageQueue, messageQueueBucket, type QueuedMessage } from '../message-queue.ts';
 import { isRecentCheck } from './connection-state.ts';
 import { DM_SEND_IN_PROGRESS_MARK, DM_SEND_UNKNOWN_MARK } from '../../providers/xhs/dm-send.ts';
 /**
@@ -346,7 +346,7 @@ function inboxList(people: Person[], dealerId: string, openLead: string | null, 
 /** 待审核: oldest first, the order the operator should clear them in. */
 function filterPeople(people: Person[], filter: string | undefined): Person[] {
   if (filter === 'contact') return people.filter(p => p.phone || p.wechat);
-  if (filter === 'following') return people.filter(p => !p.closed && !p.suppressed && !p.needs_human && !p.phone && !p.wechat && !p.queue?.some(m => m.bucket === 'needs_human') && (p.queue?.some(m => m.bucket === 'following' || m.bucket === 'sent') || !p.queue?.some(m => m.bucket === 'historical')));
+  if (filter === 'following') return people.filter(p => automaticFollowingLeadIds(p.queue ?? []).has(p.lead_id));
   if (filter === 'review') return people.filter(inReview).sort((a, b) => a.at.localeCompare(b.at));
   if (filter && filter !== 'all') return people.filter(p => (filter === 'needs_human' && p.needs_human && !p.closed && !p.suppressed) || p.queue?.some(m => m.bucket === filter));
   return people;

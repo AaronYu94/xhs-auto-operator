@@ -30,6 +30,9 @@ export const SHELL_CSS = `
 .app .topbar .mode-pill,.workspace-topbar .mode-pill{display:inline-flex;order:6;max-width:100%;height:28px}
 .topbar .icon-btn,.workspace-topbar [data-slot=button],.topbar .hint>summary,.workspace-topbar .hint>summary{min-width:44px;min-height:44px}
 .topbar .rv-trigger,.workspace-topbar .rv-trigger{margin-left:auto}
+.workspace-topbar .workspace-heading{flex:0 0 auto}
+.workspace-topbar>.global-tasks{flex:1 1 100px;margin-left:0}
+.workspace-topbar>.global-tasks>summary{max-width:100%;min-width:0}
 .hint[open] .hint-body{position:fixed;left:16px;right:16px;top:104px;width:auto;max-width:none;max-height:calc(100dvh - 128px);overflow:auto}
 }
 .nav-glyph svg,[data-slot=sidebar-menu-button]>svg,.search svg,.st-icon,.rv-icon,.btn svg:not(.rv-mascot){stroke-width:1.75}

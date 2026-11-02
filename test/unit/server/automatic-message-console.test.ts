@@ -153,3 +153,55 @@ it('automatic retry and in-progress replies never expose manual-send controls; u
     assert.match(render(w,{lead:response.lead.id}),/已被新消息替代 · 未发送/);
   } finally {w.ctx.db.close();}
 });
+
+it('workspace pending follow-up count matches the linked tab, including captured replies and excluding sent-only customers',async()=>{
+  const w=setup();
+  try {
+    const sentOnly=await draft(w,'sent-only-customer');
+    w.ctx.db.table('outreach').update(sentOnly.outreach.id,{status:'SENT_MANUALLY',sent_at:w.ctx.clock.iso(),sent_by:'operator:test'});
+    seedSignalLead(w,{user:'captured-pending-reply',owner:WANG});
+    enable(w);
+    const response=await processInboundMessage(w.ctx,{account_id:w.accountId,platform_user_id:'captured-pending-reply',content:'35L现在什么价？',source:'provider',provider_message_id:'captured-pending'}, {deferAutomaticDispatch:true});
+    w.ctx.db.table('leads').update(response.lead.id,{contact:{wechat:'existing_customer_wx',phone:'13800138000'}});
+    assert.equal(automaticMessageEligibility(w.ctx,{kind:'reply',id:response.reply_draft!.id}).status,'eligible');
+    const data=workspaceData(w.ctx,w.dealerId);
+    const destination=render(w,{filter:'following'});
+    assert.equal(data.contact_outcomes.following,1);
+    assert.match(destination,/跟进中 <span>1<\/span>/);
+    assert.match(destination,/data-search="[^"]*captured-pending-reply/);
+    assert.doesNotMatch(destination,/data-search="[^"]*sent-only-customer/);
+    assert.match(destination,/已获手机/);assert.match(destination,/已获微信/);
+    const contact=render(w,{filter:'contact'});
+    assert.match(contact,/data-search="[^"]*captured-pending-reply/,'captured customers retain their outcome while a new answer waits');
+    w.ctx.db.table('conversation_messages').update(response.reply_draft!.id,{status:'sent_manually',sent_by:'operator:test'});
+    assert.equal(workspaceData(w.ctx,w.dealerId).contact_outcomes.following,0);
+    assert.match(render(w,{filter:'following'}),/跟进中 <span>0<\/span>/);
+    assert.doesNotMatch(render(w,{filter:'following'}),/data-conversation-person/);
+  } finally {w.ctx.db.close();}
+});
+
+it('one knowledge handoff counts once across workspace, Rovi and navigation, while unknown delivery remains independently actionable',async()=>{
+  const w=setup();
+  try {
+    seedSignalLead(w,{user:'one-knowledge-handoff',owner:WANG});enable(w);
+    const response=await processInboundMessage(w.ctx,{account_id:w.accountId,platform_user_id:'one-knowledge-handoff',content:'i3的官方质保是什么？',source:'provider',provider_message_id:'one-handoff'}, {deferAutomaticDispatch:true});
+    assert.equal(w.ctx.db.table('conversations').require(response.conversation.id).needs_human,true);
+    assert.equal(automaticMessageView(w.ctx,{kind:'reply',id:response.reply_draft!.id})?.bucket,'needs_human');
+    const assertCounts=(expected:number,uncertain:number)=>{
+      const queue=workQueue(w.ctx,w.dealerId);
+      assert.equal(queue.find(q=>q.id==='handoff')?.count,1);
+      assert.equal(queue.find(q=>q.id==='uncertain')?.count,uncertain);
+      assert.deepEqual(workQueue(w.ctx,w.dealerId,false).map(q=>[q.id,q.count]),queue.map(q=>[q.id,q.count]));
+      assert.equal(roviSummary(w.ctx,w.dealerId).pending_total,expected);
+      assert.equal(navCounts(w.ctx,w.dealerId).conversations,expected);
+      const data=workspaceData(w.ctx,w.dealerId);
+      assert.equal(data.pending_total,expected);assert.equal(data.contact_outcomes.needs_human,1);
+      return queue;
+    };
+    assertCounts(1,0);
+    w.ctx.audit.event({actor:'machine:automatic-messaging',action:'reply.send_failed',entity_type:'conversation_message',entity_id:response.reply_draft!.id,details:{status:'REQUIRES_REVIEW'}});
+    const queue=assertCounts(2,1);
+    assert.match(queue.find(q=>q.id==='uncertain')!.items[0].detail!,/核对是否发出/);
+    assert.match(render(w,{lead:response.lead.id,filter:'needs_human'}),/data-conversation-action="mark-sent"/);
+  } finally {w.ctx.db.close();}
+});

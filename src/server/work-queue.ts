@@ -21,12 +21,18 @@ export function workQueue(ctx:AppContext,dealerId:string,includeItems=true):Work
   const accounts = new Map(ctx.db.table('xhs_accounts').findMany({dealer_id:dealerId}).map(a=>[a.id,a.nickname]));
   const q='&dealer='+encodeURIComponent(dealerId);
   const messages = messageQueue(ctx,dealerId);
+  const handoffs = new Set(ctx.db.all<{lead_id:string;account_id:string}>(
+    `SELECT c.lead_id,c.account_id FROM conversations c JOIN leads l ON l.id=c.lead_id
+     WHERE l.dealer_id=? AND l.suppressed=0 AND c.needs_human=1 AND c.status<>'closed'`, dealerId,
+  ).map(c => `${c.lead_id}:${c.account_id}`));
   const categories: WorkCategory[] = definitions.map(d=>({id:d.id,title:d.title,description:d.description,kind:d.kind,home:HOME[d.id]?.replace('&dealer=',q)??'/workspace?dealer='+encodeURIComponent(dealerId),
     count:Number(ctx.db.get<{n:number}>(`SELECT COUNT(*) AS n FROM ${d.from} WHERE ${d.where}`,dealerId)?.n??0),
     items:includeItems ? ctx.db.all<{id:string;title:string;status:string;updated_at:string;target:string;account_id:string;detail:string|null}>(`SELECT ${d.idcol} AS id, ${d.titlecol} AS title, ${d.statuscol} AS status, ${d.timecol} AS updated_at, ${d.target} AS target, p.account_id AS account_id, ${d.id==='handoff'?'p.handoff_reason':d.id==='publish'?"COALESCE((SELECT detail FROM system_maintenance WHERE key='publish:'||p.id AND state='human'), CASE WHEN json_array_length(p.images)=0 AND p.video IS NULL THEN '需要补充图片或视频素材' ELSE '内容已审核，请确认发布安排' END)":d.id==='appointments'?"trim(COALESCE(p.vehicle_interest,'') || ' · ' || COALESCE(p.time_text,''),' ·')":'NULL'} AS detail FROM ${d.from} WHERE ${d.where} ORDER BY ${d.timecol} ASC, ${d.idcol} ASC LIMIT 200`,dealerId).map(r=>({id:r.id,title:r.title,status:r.status,updated_at:r.updated_at,account_name:accounts.get(r.account_id)??null,detail:r.detail||null,href:d.path+encodeURIComponent(r.target)+'?dealer='+encodeURIComponent(dealerId)+('anchor' in d?d.anchor:'')})):[],
   }));
   for (const [id, bucket, kind] of [['outreach','review','outreach'],['replies','review','reply'],['send','ready',null],['failed','failed',null],['uncertain','needs_human',null]] as const) {
-    const rows=messages.filter(m=>m.bucket===bucket && (!kind || m.kind===kind));
+    const rows=messages.filter(m=>m.bucket===bucket && (!kind || m.kind===kind)
+      // A handoff owns ordinary exceptions for this customer/account; unknown delivery is a separate reconciliation.
+      && !(m.automatic && !m.automatic.reconcile && handoffs.has(`${m.lead_id}:${m.account_id}`)));
     let category=categories.find(c=>c.id===id);
     if (!category) { category={id,title:({outreach:'私信审核',replies:'回复审核',send:'待发送',failed:'发送失败',uncertain:'发送结果与阻断'})[id],description:bucket==='review'?'消息等待人工审核。':bucket==='ready'?'消息已审核，尚未发送。':'消息需要人工核对。',kind:bucket==='review'?'review':'action',home:'/conversations?filter='+bucket+'&dealer='+encodeURIComponent(dealerId),count:0,items:[]}; categories.push(category); }
     if (ctx.automaticMessaging?.enabled && id === 'uncertain') { category.title='客户跟进例外'; category.description='需要核实资料、负责账号或发送结果。'; }

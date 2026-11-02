@@ -1410,3 +1410,10 @@ actual normalized phone/WeChat fields only. Workspace payload adds `automatic_me
 counts). Neither rendering nor fetching any of these projections dispatches, approves, rewrites
 memory or activates automatic messaging. Existing guarded reconciliation routes remain available
 for uncertain attempts, and disabled-mode review/send semantics are unchanged.
+
+`automaticFollowingLeadIds(messageQueue(...))` is the shared pending-follow-up membership for
+workspace totals and the conversation destination: it includes pending automatic replies after
+contact capture; sent/history-only customers remain under All or Captured. An open customer/account
+handoff owns ordinary automatic exceptions once across workQueue, Rovi and nav. An unknown delivery
+with `reconcile:true` remains a separate actionable work item even when that conversation also has a
+knowledge/complaint handoff. Counts are independent of includeItems and its item display limit.
