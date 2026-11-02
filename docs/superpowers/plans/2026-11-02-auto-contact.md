@@ -28,5 +28,5 @@ Interfaces: consume Task1 runtime mode/eligibility/status; no duplicated send lo
 - [x] Test actual contact vs stage, automation queued vs human intervention, no approve/copy/manual-send for eligible automatic work, disabled-mode compatibility; focused tests/typecheck, report/commit.
 ### Task 3: Review, release and acceptance
 - [x] Independent final review; full npm test/build and local Computer Use automatic flow/knowledge confirmation.
-- [ ] Merge original branch, deploy tracked archive with code+DB rollback backup; activate automatic mode with explicit current cutover; confirm service schema/readiness and timers. No backlog sends.
-- [ ] Production Computer Use outcome UI and knowledge/history; audit real runtime facts. Document test counts, release hash, limits and screenshot evidence.
+- [x] Merge original branch, deploy tracked archive with code+DB rollback backup; activate automatic mode with explicit current cutover; confirm service schema/readiness and timers. No backlog sends.
+- [x] Production Computer Use outcome UI and knowledge/history; audit real runtime facts. Document test counts, release hash, limits and screenshot evidence.

@@ -214,7 +214,7 @@ comments.
 
 `XHS_DM_SENDER` (+ `XHS_MCP_DATA_DIR`, optional `XHS_DM_SEND_TIMEOUT_MS`) points at the built `tools/xhs-dm-send`
 and turns `McpProviderConfig.dm_sender` on. Then, for an account whose instance is on this host, whose
-`cookies.json` exists, whose helper is executable and whose login probe succeeds, `send_messages` becomes AVAILABLE and `sendMessage` runs the helper: open the recipient's
+`cookies.json` exists, whose helper is executable and whose fresh own-session identity is verified, `send_messages` becomes AVAILABLE and `sendMessage` runs the helper: open the recipient's
 profile → open the conversation → type the reviewed text → send. `SENT` requires a provider-confirmed message id.
 The Go helper verifies both participants, loads the server-advertised history range before submission,
 then requires a new outgoing platform message ID with exact text and reads that same ID in a separate browser
@@ -279,8 +279,11 @@ lane; disconnects do not release active work or retry sends. `XHS_DM_POLL_INTERV
 nonoverlapping poller only for active accounts explicitly assigned `sales`; default is off. It does not turn
 on the general scheduler and never sends generated drafts.
 
-Helpers serialize on the same normalized endpoint lane as other MCP calls and check login again inside
-that lane before execution. Sender timeout/oversized-output outcomes remain unknown, never retryable;
+Helpers serialize on the same normalized endpoint lane as other MCP calls and reverify own-session identity inside
+that lane before execution. When advertised, `get_my_identity` must provide a fresh authenticated root UID and own-profile nickname;
+a failed legacy CSS login probe cannot veto that evidence. Dedicated identity failure never falls back to note authors or cached identity.
+Legacy connectors without that tool require a fresh successful login probe plus own-profile verification. Both capability projections
+and actual operations enforce the same identity rule, and the helpers independently verify the expected sender and peer. Sender timeout/oversized-output outcomes remain unknown, never retryable;
 process groups are terminated on supported POSIX hosts so browser children cannot hold the account lane
 indefinitely. Only stdout can provide a send receipt; stderr is bounded diagnostic output.
 
