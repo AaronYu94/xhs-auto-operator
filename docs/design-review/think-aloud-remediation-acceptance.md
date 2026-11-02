@@ -1,5 +1,7 @@
 # Think-aloud 修复验收记录
 
+**后续已按用户授权部署上线。** 发布版本、备份及线上验收见 [2026-11-02 上线记录](think-aloud-deployment-2026-11-02.md)。下文“未部署”描述为此前本地验收阶段的历史状态。
+
 计划内 P0/P1/P2 的本地修复、自动测试与 Computer Use 验收已完成。真实私信发送/回读、收件同步和部署不在通过范围；详见能力限制。
 
 Local acceptance date: 2026-11-02. Worktree: `codex/think-aloud-fixes`.
