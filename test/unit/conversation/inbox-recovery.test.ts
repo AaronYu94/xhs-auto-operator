@@ -125,7 +125,7 @@ it('migration scopes legacy raw IDs without inventing a successful poll checkpoi
   const columns = Object.keys(message);
   ctx.db.run(`INSERT INTO conversation_messages (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`,
     ...Object.values(message).map(value => typeof value === 'object' && value !== null ? JSON.stringify(value) : value));
-  assert.deepEqual(ctx.db.migrate(), [23, 24]);
+  assert.deepEqual(ctx.db.migrate(), MIGRATIONS.filter(m => m.version >= 23).map(m => m.version));
   assert.deepEqual(ctx.db.migrate(), []);
   const replay = await processInboundMessage(ctx, input);
   assert.equal(replay.duplicate, true);

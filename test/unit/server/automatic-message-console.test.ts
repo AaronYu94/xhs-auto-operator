@@ -28,7 +28,7 @@ function setup() {
 function enable(w:ReturnType<typeof setup>) { w.ctx.automaticMessaging={enabled:true,cutover_at:'2026-09-12T01:59:59.000Z'}; }
 function render(w:ReturnType<typeof setup>, query:Record<string,string>={}, leadId?:string) {
   const env={runtime:{ctx:w.ctx,config:{warnings:[]}},options:{auth_enabled:true}} as unknown as PageEnv;
-  const rc={query:new URLSearchParams({dealer:w.dealerId,...query}),params:leadId?{id:leadId}:{},req:{headers:{}},operator:'op'} as unknown as RequestContext;
+  const rc={query:new URLSearchParams({dealer:w.dealerId,...(query.lead ? {record:'1'} : {}),...query}),params:leadId?{id:leadId}:{},req:{headers:{}},operator:'op'} as unknown as RequestContext;
   return String((leadId?leadDetailPage:conversationsPage)(env,rc).html);
 }
 async function draft(w:ReturnType<typeof setup>,user:string) {
@@ -47,15 +47,15 @@ it('automatic desk defaults to outcomes and actual contact fields, independent o
     w.ctx.db.table('leads').update(actual.lead.id,{stage:'QUALIFIED',contact:{wechat:'actual_wx_123'}});
     enable(w);
     const html=render(w);
-    assert.match(html,/aria-current="page" href="[^"]*filter=following[^"]*">跟进中 <span>1<\/span>/);
-    assert.match(html,/已留资 <span>1<\/span>/);
+    assert.match(html,/filter=contact[^"]*" aria-current="page">已留资<span>1<\/span>/);
+    assert.match(html,/已留资<span>1<\/span>/);
     assert.doesNotMatch(html,/批量审核|通过并复制/);
     const contact=render(w,{filter:'contact'});
-    assert.match(contact,/actual-contact/);assert.doesNotMatch(contact,/data-search="[^"]*stage-only/);
-    assert.match(contact,/已获微信/);assert.doesNotMatch(contact,/已获手机/);
+    assert.match(contact,/actual-contact/);assert.doesNotMatch(contact,/cr-name[^>]*>[^<]*stage-only/);
+    assert.match(contact,/微信 <strong>actual_wx_123/);assert.doesNotMatch(contact,/手机 <strong>/);
     const following=render(w,{filter:'following'});
-    assert.match(following,/data-search="[^"]*stage-only/);
-    assert.doesNotMatch(following,/data-search="[^"]*actual-contact/);
+    assert.match(following,/cr-name[^>]*>[^<]*stage-only/);
+    assert.doesNotMatch(following,/cr-name[^>]*>[^<]*actual-contact/);
     const workspace=workspaceData(w.ctx,w.dealerId);
     assert.deepEqual(workspace.contact_outcomes,{following:1,needs_human:1,captured:1,phone:0,wechat:1});
   } finally {w.ctx.db.close();}
@@ -99,7 +99,7 @@ it('excluded backlog is explicitly historical, never an automatic promise or app
     assert.match(html,/历史未发送 · 不会自动补发/);assert.doesNotMatch(html,NO_MANUAL);
     assert.doesNotMatch(render(w,{},lead.id),NO_MANUAL);
     assert.equal(roviSummary(w.ctx,lead.dealer_id).pending_total,0);
-    assert.doesNotMatch(render(w,{filter:'following'}),/data-search="[^"]*historical-unsent/);
+    assert.doesNotMatch(render(w,{filter:'following'}),/cr-name[^>]*>[^<]*historical-unsent/);
     w.ctx.automaticMessaging.enabled=false;
     assert.equal(messageQueue(w.ctx,lead.dealer_id).find(m=>m.id===outreach.id)?.bucket,'review');
     assert.match(render(w,{lead:lead.id}),/通过并复制/);
@@ -167,15 +167,15 @@ it('workspace pending follow-up count matches the linked tab, including captured
     const data=workspaceData(w.ctx,w.dealerId);
     const destination=render(w,{filter:'following'});
     assert.equal(data.contact_outcomes.following,1);
-    assert.match(destination,/跟进中 <span>1<\/span>/);
-    assert.match(destination,/data-search="[^"]*captured-pending-reply/);
-    assert.doesNotMatch(destination,/data-search="[^"]*sent-only-customer/);
-    assert.match(destination,/已获手机/);assert.match(destination,/已获微信/);
+    assert.match(destination,/跟进中<span>1<\/span>/);
+    assert.match(destination,/cr-name[^>]*>[^<]*captured-pending-reply/);
+    assert.doesNotMatch(destination,/cr-name[^>]*>[^<]*sent-only-customer/);
+    assert.match(destination,/手机 <strong>/);assert.match(destination,/微信 <strong>/);
     const contact=render(w,{filter:'contact'});
-    assert.match(contact,/data-search="[^"]*captured-pending-reply/,'captured customers retain their outcome while a new answer waits');
+    assert.match(contact,/cr-name[^>]*>[^<]*captured-pending-reply/,'captured customers retain their outcome while a new answer waits');
     w.ctx.db.table('conversation_messages').update(response.reply_draft!.id,{status:'sent_manually',sent_by:'operator:test'});
     assert.equal(workspaceData(w.ctx,w.dealerId).contact_outcomes.following,0);
-    assert.match(render(w,{filter:'following'}),/跟进中 <span>0<\/span>/);
+    assert.match(render(w,{filter:'following'}),/跟进中<span>0<\/span>/);
     assert.doesNotMatch(render(w,{filter:'following'}),/data-conversation-person/);
   } finally {w.ctx.db.close();}
 });

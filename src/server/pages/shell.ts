@@ -185,7 +185,7 @@ export function agentStatus(ctx: AppContext, dealerId: string | null): AgentStat
 }
 
 export function renderPage(env: PageEnv, rc: RequestContext, p: PageInput): Reply {
-  const pageName = (rc.path === '/setup' && !p.dealer) ? undefined : NAV_GROUPS.flatMap(group => group.items).find(item => item.path === rc.path && !item.hash)?.label;
+  const pageName = p.h1 === '获客结果' ? '获客结果' : (rc.path === '/setup' && !p.dealer) ? undefined : NAV_GROUPS.flatMap(group => group.items).find(item => item.path === rc.path && !item.hash)?.label;
   return {
     html: layout({
       title: pageName ?? p.title,

@@ -1056,4 +1056,13 @@ CREATE UNIQUE INDEX uq_message_provider_account ON conversation_messages(provide
 ALTER TABLE conversations ADD COLUMN memory TEXT DEFAULT NULL;
 ALTER TABLE conversation_messages ADD COLUMN grounding TEXT DEFAULT NULL;
 ` },
+  { version: 25, name: 'contact_deliveries', sql: `
+CREATE TABLE lead_contact_deliveries (
+ lead_id TEXT PRIMARY KEY REFERENCES leads(id) ON DELETE CASCADE,
+ salesperson TEXT NOT NULL,
+ accepted_at TEXT,
+ revision INTEGER NOT NULL,
+ updated_at TEXT NOT NULL
+);
+` },
 ];

@@ -76,8 +76,8 @@ it('enabled workspace HTTP projections show actual contact outcomes and historic
     assert.equal(data.automatic_messaging,true);assert.deepEqual(data.contact_outcomes,{following:0,needs_human:0,captured:1,phone:1,wechat:1});
     assert.equal(data.pending_total,0);assert.ok(data.queue.every(q=>!['outreach','replies','send'].includes(q.id)||q.count===0));
     const contact=await (await fetch(server.url+'/conversations?dealer='+account.dealer_id+'&filter=contact')).text();
-    assert.match(contact,/已留资 <span>1<\/span>/);assert.match(contact,/已获手机/);assert.match(contact,/已获微信/);
-    const thread=await (await fetch(server.url+'/conversations?dealer='+account.dealer_id+'&lead='+actual.id+'&filter=all')).text();
+    assert.match(contact,/已留资<span>1<\/span>/);assert.match(contact,/手机 <strong>/);assert.match(contact,/微信 <strong>/);
+    const thread=await (await fetch(server.url+'/conversations?dealer='+account.dealer_id+'&lead='+actual.id+'&filter=all&record=1')).text();
     assert.match(thread,/历史未发送 · 不会自动补发/);assert.doesNotMatch(thread,/data-outreach-action="(?:approve|send|copy|mark-sent)"/);
     assert.equal(sends,0);assert.equal(rt.ctx.db.table('audit_events').count(),before);
   } finally {await server.close();await rt.close();}

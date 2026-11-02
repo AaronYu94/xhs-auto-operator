@@ -1,3 +1,4 @@
+import { deliverContacts, csvCell, contactDelivery } from '../../skills/operations/crm/contact-delivery.ts';
 import { LEAD_ORIGINS_SQL, leadOrigins, type LeadOrigin } from '../lead-origins.ts';
 import { contactVersion, updateLeadContact } from '../../skills/operations/crm/contact.ts';
 /**
@@ -164,6 +165,20 @@ const scoringBody = v.object({ weights: v.optional(v.record(v.number({ min: 0, m
 export function registerLeadRoutes(router: Router, runtime: ServerRuntime): void {
   const { ctx } = runtime;
   const lead = (id: string) => requireRow(ctx.db.table('leads').get(id), 'lead', id);
+
+  router.post('/api/contact-results/batch', async (rc) => {
+    const input = await readBody(rc, v.object({ dealer_id: v.string({ min: 1, max: 100 }), action: v.literal(['assign', 'accept', 'reopen', 'export']), salesperson: v.optional(v.string({ max: 80 })), items: v.array(v.object({ id: v.string({ min: 1, max: 100 }), revision: v.number({ min: 0, int: true }) }), { min: 1, max: 100 }) }));
+    const dealerId = requireDealer(ctx, input.dealer_id);
+    if (input.action !== 'export') return json({ processed: deliverContacts(ctx, dealerId, input.items, input.action, input.salesperson ?? '', rc.actor) });
+    const rows = input.items.map(item => {
+      const row = lead(item.id);
+      if (row.dealer_id !== dealerId || !(row.contact.phone?.trim() || row.contact.wechat?.trim())) throw new ValidationError('items', '只能导出当前门店已留资的客户');
+      const delivery = contactDelivery(ctx, row.id);
+      return [row.username, row.contact.phone ?? '', row.contact.wechat ?? '', delivery?.salesperson ?? '', delivery?.accepted_at ? '已接手' : '待接手'];
+    });
+    ctx.audit.event({ actor: rc.actor, action: 'lead.contacts_exported', entity_type: 'dealer', entity_id: dealerId, details: { lead_ids: input.items.map(i => i.id), count: rows.length } });
+    return json({ csv: '\uFEFF' + [['客户', '手机', '微信', '销售', '接手状态'], ...rows].map(row => row.map(csvCell).join(',')).join('\r\n') });
+  });
 
   router.patch('/api/leads/:id/contact', async (rc) => {
     const dealerId = requireDealer(ctx, queryString(rc.query, 'dealer') ?? queryString(rc.query, 'dealer_id') ?? '');

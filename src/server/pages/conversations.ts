@@ -1,3 +1,4 @@
+import { contactResultsPage, appointmentOutcome } from './contact-results.ts';
 import { automaticMessageView } from '../automatic-message-state.ts';
 import { conversationContext } from './conversation-context.ts';
 import { getTaskLeadResults } from '../lead-task-results.ts';
@@ -397,7 +398,7 @@ function threadPane(ctx: AppContext, p: Person, dealerId: string, tz: string, no
   const appointments = ctx.db.table('appointments').findMany({ lead_id: p.lead_id }, { orderBy: 'created_at DESC', limit: 3 });
   const leadUrl = esc(href(`/leads/${p.lead_id}`, { dealer: dealerId }));
   return `<section class="im-main" aria-label="与${esc(p.username)}的对话">
-    <header class="im-head"><a class="im-back" href="${esc(backUrl)}">返回会话</a>${avatarHtml(p.username, p.avatar_url)}<div class="im-head-body"><h2 class="im-head-name">${esc(p.username)} ${leadStagePill(p.stage)} ${p.phone ? pill('已获手机', 'green') : ''} ${p.wechat ? pill('已获微信', 'green') : ''} ${p.suppressed ? pill('勿扰', 'red') : ''}</h2><div class="im-head-meta">联系账号：${esc(p.account)} · ${esc(ago(p.at, nowMs))}更新</div></div><a class="btn btn-ghost btn-sm cv-lead-link" href="${leadUrl}">查看线索</a></header>
+    <header class="im-head"><a class="im-back" href="${esc(backUrl)}">返回会话</a>${avatarHtml(p.username, p.avatar_url)}<div class="im-head-body"><h2 class="im-head-name">${esc(p.username)} ${p.stage === 'APPOINTMENT' ? pill(appointmentOutcome(ctx, p.lead_id) || '预约意向待确认', 'amber') : leadStagePill(p.stage)} ${p.phone ? pill('已获手机', 'green') : ''} ${p.wechat ? pill('已获微信', 'green') : ''} ${p.suppressed ? pill('勿扰', 'red') : ''}</h2><div class="im-head-meta">联系账号：${esc(p.account)} · ${esc(ago(p.at, nowMs))}更新</div></div><a class="btn btn-ghost btn-sm cv-lead-link" href="${leadUrl}">查看线索</a></header>
     ${p.needs_human ? `<div class="im-handoff"><div><strong>需要销售跟进</strong><p>${esc(scrubInternals(p.handoff_reason) || '这条对话需要人工判断，请查看客户记录后跟进。')}</p></div><a href="${leadUrl}">处理线索 →</a></div>` : ''}
     ${conversation ? conversationContext(ctx, conversation.id, dealerId, tz) : ''}
     ${conversation ? `<details class="cv-context"><summary>客户需求<span>需求与预约</span></summary><div class="cv-context-body">${slotsKv(conversation.slots)}${appointments.length ? `<div class="cv-appointments">${appointments.map(a => `<p>${appointmentStatusPill(a.status)} ${esc(a.vehicle_interest)} · ${esc(a.scheduled_for ? fmtTime(a.scheduled_for, tz) : a.time_text ?? '时间待定')}</p>`).join('')}</div>` : ''}<p class="cv-draft-hint">${conversation.ai_turns > 0 ? `已记录 ${conversation.ai_turns} 次回复` : '尚无已发出的 Rovi 回复'} · <a href="${leadUrl}">完整客户资料</a></p></div></details>` : ''}
@@ -527,6 +528,8 @@ function inbox(env: PageEnv, rc: RequestContext, openConversationId: string | nu
 `,
     });
   }
+  if (ctx.automaticMessaging?.enabled && rc.query.get('record') !== '1' && rc.query.get('new') !== '1') return contactResultsPage(env, rc, dealer, dealers);
+
   const scope = {account_id:queryString(rc.query,'account_id'),workflow_run_id:queryString(rc.query,'workflow_run_id')};
   const account = scope.account_id ? ctx.db.table('xhs_accounts').get(scope.account_id) : null;
   const run = scope.workflow_run_id ? ctx.db.table('workflow_runs').get(scope.workflow_run_id) : null;
