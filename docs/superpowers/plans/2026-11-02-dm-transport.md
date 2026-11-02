@@ -41,18 +41,13 @@
 ### Task 3: Browser transport and live proof
 **Files:** tools/xhs-dm-send/*, tools/xhs-dm-read/*, build scripts and docs as needed.
 **Interfaces:** Retain send helper protocol; reader conforms to Task 2. Live structure and receipt evidence are prerequisites for transport selectors.
-- [ ] Inspect authenticated UI using Computer Use and resolve 186700960; establish sender identity, composer scope, server-persisted message IDs and inbound pagination.
-- [ ] Add parser/receipt tests for observed evidence; implement send confirmation and complete read traversal; build helpers.
-- [ ] Run non-sending checks before one authorized test send; wait for actual recipient reply, poll it into system and verify contact provenance in UI.
-- [ ] Run build/integration tests and independent review; deploy only verified components and record remaining blockers honestly.
+- [x] Inspect authenticated server UI through user-authorized server-side engine tests and resolve 186700960; establish sender identity, composer scope, server-persisted message IDs and inbound pagination.
+- [x] Add parser/receipt tests for observed evidence; implement send confirmation and complete read traversal; build helpers.
+- [x] Run non-sending checks before one authorized test send; wait for actual recipient reply, poll it into system and verify contact provenance in UI.
+- [x] Run build/integration tests and independent review; deploy only verified components and record remaining blockers honestly.
 
-## Current prerequisites
-Chrome is logged out; user cannot log into server account locally. Existing production MCP has no DM tools. This blocks observed browser evidence and live acceptance, not Tasks 1–2. Do not activate unverified helpers as a workaround.
+## Continuation and current evidence
 
-## Execution record
-- Task 1: `b05686c`, corrected by `6c1ac2c`; independent review passed. Durable checkpoint/replay and account-scoped deduplication implemented. Five-minute overlap cannot guarantee arbitrarily late upstream messages.
-- Task 2: `ebf244c`, corrected by `2a32383`; independent review passed. Internal/platform account conversion regression covered.
-- Supporting sender/build hardening: `62df812`; strict recipient profile validation, uncertain typing failure, bounded sender process and process-group termination, stdout-only receipts, build/test script. Helpers built for macOS and Linux against upstream v2.5.0.
-- Task 3 remains BLOCKED: no authenticated Xiaohongshu session is accessible through Computer Use; user explicitly cannot log into the server account locally. Production MCP has no send/inbox tool. No real receipt or inbox schema was observed. `confirmSent` still fails closed and the Go reader is still a probe.
-- Test number 186700960 remains unresolved to an actual platform UID; do not construct a profile from the display number.
-- No customer message sent, no fake reply inserted into production, no production configuration enabled, no deployment or merge performed for this batch.
+User explicitly authorized reusing existing server sessions for engine integration testing. This removed the local Chrome login dependency. The authenticated server browser provided DOM and normal page-generated history response evidence. Recipient186700960 resolved to verified UID5a5ad21f4eacab4fe4b19852. One original message was sent, its UNKNOWN outcome reconciled by independent browser readback; user supplied an actual reply. Production ingestion verified one actual incoming message, WeChat provenance and idempotent replay. Computer Use showed “已留资 · 已获微信”. No reply was fabricated.
+
+Implementation includes verified identity, server history range coverage, independent-browser send receipt, one-peer rotation, verified-only cachev2, Unix privilege separation, explicit instance allowlist and opt-in automatic polling. Release5876f8f is deployed; normal console approval/send returned a real receipt; automatic polling is enabled, with final timer check recorded in acceptance. See docs/design-review/dm-transport-2026-11-02.md for current acceptance and limits.
