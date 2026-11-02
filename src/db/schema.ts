@@ -1025,4 +1025,14 @@ INSERT OR IGNORE INTO workflow_signal_hits
  FROM lead_signals s JOIN search_runs r ON r.id=s.search_run_id
  JOIN workflow_runs w ON w.id=r.workflow_run_id AND w.dealer_id=r.dealer_id;
 ` },
+  { version: 21, name: 'task_signal_search_evidence', sql: `
+CREATE TABLE workflow_signal_searches (
+ workflow_run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+ signal_id TEXT NOT NULL REFERENCES lead_signals(id) ON DELETE CASCADE,
+ query_id TEXT NOT NULL REFERENCES search_queries(id),
+ query_text TEXT NOT NULL,
+ observed_at TEXT NOT NULL,
+ PRIMARY KEY(workflow_run_id,signal_id,query_id)
+);
+` },
 ];

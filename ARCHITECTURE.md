@@ -1069,7 +1069,14 @@ Historical signal/search-run links and exact `discover.leads_touched` output pro
 creation attribution contributes to `unattributed_count`, never new/repeated. Present lead ownership gates access
 if a lead moved stores. Recently cached notes skipped without ingestion remain skipped, not repeated-customer claims.
 
-`/leads` and `/api/leads` accept `workflow_run_id`, `goal_id`, `discovered_from`, `discovered_to`.
+`workflow_signal_searches` (migration 21) snapshots each observed run/signal/query text inside the same synchronous
+transaction, including repeated signals and different queries in one task. No historical query association is backfilled.
+The read-only `lead-origins.ts` projection accepts an older signal query only for its own recorded search-run task;
+other task hits retain an unknown search term. Unknown task/search evidence is displayed explicitly. `LeadCardView.origins`
+adds task title/time and matching signal references; scoped cards select their quote/evidence from that projection.
+
+`/leads` and `/api/leads` accept `workflow_run_id`, `goal_id`, `search_term`, `discovered_from`, `discovered_to`.
+`search_term` is an exact retained query-text match in the same selected task/goal scope, applied before pagination.
 Discovered bounds are dealer-local dates, inclusive days converted to half-open UTC bounds on `leads.created_at`;
 existing `from/to` retain last-signal semantics. Every predicate applies before pagination; API `total` and page
 counts use that same predicate. Task links include closed leads and retain scope through detail/return navigation.

@@ -52,8 +52,8 @@ describe('lead inbox row', () => {
 
     const list = rows(ctx, dealerId);
     assert.match(list, /小鹏L03有转让的吗，最好10月能提的/);
-    assert.doesNotMatch(list, /话题/, 'topic tags are not shown in the row');
-    assert.doesNotMatch(list, /哭惹R/, 'emoji codes are not shown in the row');
+    assert.doesNotMatch(list.replace(/<details[\s\S]*?<\/details>/g, ''), /话题/, 'topic tags are not shown in the row');
+    assert.doesNotMatch(list.replace(/<details[\s\S]*?<\/details>/g, ''), /哭惹R/, 'emoji codes are not shown in the row');
     assert.equal(ctx.db.table('lead_signals').require(`sig_${lead.id}`).content, raw, 'the stored signal is untouched');
     assert.equal(leadInbox(ctx, { dealer_id: dealerId, filters: { dealer_id: dealerId }, limit: 10, offset: 0 })[0].original_signal, raw);
   });

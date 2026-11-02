@@ -53,22 +53,8 @@ never a raw id; a record with nothing readable shows its title alone. Plus the n
   关闭原因 · 大模型复核的判定, each with the live count for this store, and **only for the values the store actually
   has** (a stage nobody reached is not explained). The definitions describe the real rule behind each state, and the
   closing note says closed leads keep their quote, source and reason and can be reopened.
-- Lead inbox filters: the bar carries only 搜索 · 分层 · 地区 plus 筛选 / 清除 and the 显示已流失 / 已成交（N） toggle.
-  阶段 · 数据来源 · 身份 · 信号类型 · 车型 live in a `<details class="filters-more">` drawer, and each one is rendered
-  only when it can actually split the list the operator is looking at (open leads, or all of them when closed ones are
-  shown) or when it already carries a value from the URL; the drawer opens itself and reads 更多筛选（已启用） then.
-  A filter with a single possible value is dead furniture and is not drawn at all.
-- Lead inbox table (`.lead-list`, header `.lead-head` + `.lead-row`, ~37px per lead): the inbox is a work table, not a
-  set of cards, so alignment groups the information instead of coloured badges. Six columns:
-  **意向** (20px score, gold-ink when hot, tier word under it) · **客户与原话** (30px round avatar, the verbatim quote on one truncated
-  line, then `昵称 · 地区 · 时间 · N 条信号`) · **判断依据** (2 evidence chips plus a `+N` chip whose tooltip lists the
-  rest) · **来源** (信号类型 and the note title when it differs from the quote, then `搜索词「…」· 原帖`) ·
-  **负责账号** (22px account avatar and nickname) · **状态** (what the lead waits for, gold when it needs a human, red when blocked, with the CRM stage
-  under it). The row is clickable through a stretched `.lead-open::after`, so the 原帖 link inside it still works.
-  Below 1400px the 判断依据 column drops, below 1120px 来源 and 负责账号 drop, below 900px the row stacks.
-  The row preview strips Xiaohongshu topic tags and emoji codes; the stored signal and the detail page stay verbatim.
-  Avatars (`.avatar`, people and accounts alike) load through `/media/xhs-image`; with no avatar on the platform the
-  circle keeps the first character of the name, never a stock face.
+- Lead inbox filters visibly offer 来源任务 (dealer-owned discovery runs or runs with retained hits, titled with dealer-local execution time) and 搜索词 in the current task/goal scope, alongside 搜索 · 分层 · 地区 · 留资状态. Changing the task clears the dependent search term and refreshes the options. Other predicates remain preserved; 阶段 and 信号类型 disclose under 更多筛选 when useful. Clear resets to the dealer pool; 移除范围 clears task/goal/search/date scope while retaining other filters.
+- Lead inbox is a flat three-region work list: **客户与意向** (identity, short quote, contact facts, expandable full quote/evidence), **搜索词与来源任务** (search term, human task title and dealer-local execution time, linked task scope; further matching hits disclose progressively), and **跟进与操作** (real status, stage, responsible account, existing next action). Source stays visible at every width; mobile stacks the three regions. Task/search scoped cards use matching durable hit evidence, never an unrelated first-touch quote/query. Missing evidence says 未记录任务 / 未记录搜索词. The heading and count distinguish 任务线索 from 全部任务的线索池. The stored quote is retained verbatim and accessible in the disclosure/detail.
 - Account inspector: the existing real account detail, bio, 粉丝 / 关注 / 获赞与收藏, own notes, 运营定位 and management actions, opened from the account register.
 - **移除账号**: the account card's 移除账号 says what happens before it happens (线索回到线索池) and the toast reports
   what the server actually did (how many leads went back, whether the account was deleted or kept for history, via

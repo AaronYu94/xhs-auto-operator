@@ -1,3 +1,4 @@
+import { LEAD_ORIGINS_SQL, leadOrigins, type LeadOrigin } from '../lead-origins.ts';
 import { contactVersion, updateLeadContact } from '../../skills/operations/crm/contact.ts';
 /**
  * Lead inbox, lead detail and lead actions (assignment, research, qualification, do-not-contact, funnel moves,
@@ -35,6 +36,7 @@ import type { SqlParam } from '../../db/database.ts';
 import { json, likePattern, paging, readBody, requireDealer, requireRow } from './common.ts';
 
 export interface LeadCardView extends LeadCard {
+  origins: LeadOrigin[];
   data_mode: Lead['data_mode'];
   actor_type: Lead['actor_type'];
   has_phone: boolean;
@@ -51,6 +53,7 @@ export interface InboxQuery {
   actor_type?: (typeof ACTOR_TYPES)[number];
   /** hide closed leads (LOST / WON) unless a stage was asked for explicitly; default true */
   open_only?: boolean;
+  search_term?: string;
   workflow_run_id?: string;
   goal_id?: string;
   discovered_from?: string;
@@ -61,7 +64,7 @@ export interface InboxQuery {
 
 const view = (ctx: AppContext, card: LeadCard, lead?: Lead): LeadCardView => {
   const row = lead ?? ctx.db.table('leads').get(card.lead_id);
-  return { ...card, data_mode: row?.data_mode ?? 'unknown', actor_type: row?.actor_type ?? null, has_phone: Boolean(row?.contact.phone?.trim()), has_wechat: Boolean(row?.contact.wechat?.trim()) };
+  return { ...card, origins: [], data_mode: row?.data_mode ?? 'unknown', actor_type: row?.actor_type ?? null, has_phone: Boolean(row?.contact.phone?.trim()), has_wechat: Boolean(row?.contact.wechat?.trim()) };
 };
 
 /** All inbox predicates and totals share one parameterized scope before pagination. */
@@ -93,19 +96,32 @@ export function leadInbox(ctx: AppContext, q: InboxQuery, counts?: { total: numb
     const ids = [...new Set(ctx.db.table('workflow_runs').findMany({ dealer_id: q.dealer_id, goal_id: q.goal_id }).flatMap(run => getTaskLeadResults(ctx, q.dealer_id, run.id).lead_ids))];
     add(ids.length ? `l.id IN (${ids.map(() => '?').join(',')})` : '0', ...ids);
   }
+  if (q.search_term) add(`EXISTS (SELECT 1 FROM (${LEAD_ORIGINS_SQL}) o WHERE o.lead_id=l.id AND o.query_text=? ${q.workflow_run_id ? 'AND o.workflow_run_id=?' : ''} ${q.goal_id ? 'AND o.workflow_run_id IN (SELECT id FROM workflow_runs WHERE dealer_id=? AND goal_id=?)' : ''})`, q.search_term,...(q.workflow_run_id ? [q.workflow_run_id] : []),...(q.goal_id ? [q.dealer_id,q.goal_id] : []));
   if (q.q) {
     const like = likePattern(q.q);
     add("(l.username LIKE ? ESCAPE '\\' OR l.platform_user_id = ? OR l.intent LIKE ? ESCAPE '\\' OR l.id IN (SELECT lead_id FROM lead_signals WHERE content LIKE ? ESCAPE '\\' OR post_title LIKE ? ESCAPE '\\'))", like, q.q, like, like, like);
   }
   if (counts) counts.total = Number(ctx.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM leads l WHERE ${where.join(' AND ')}`, ...params)?.n ?? 0);
   return ctx.db.all(`SELECT l.* FROM leads l WHERE ${where.join(' AND ')} ORDER BY l.score DESC,l.last_signal_at DESC,l.id ASC LIMIT ? OFFSET ?`, ...params, q.limit, q.offset)
-    .map(row => { const lead = ctx.db.table('leads').decode(row); return view(ctx, buildLeadCard(ctx, lead), lead); });
+    .map(row => { const lead = ctx.db.table('leads').decode(row); const card = view(ctx, buildLeadCard(ctx, lead), lead);
+      card.origins = leadOrigins(ctx,q.dealer_id,lead.id,q.workflow_run_id,q.search_term,q.goal_id);
+      const origin = card.origins[0];
+      if (origin || q.workflow_run_id || q.goal_id || q.search_term) {
+        const signal = origin ? ctx.db.table('lead_signals').get(origin.signal_id) : null;
+        const post = signal?.public_post_id ? ctx.db.table('public_posts').get(signal.public_post_id) : null;
+        card.original_signal = signal?.content ?? '';
+        card.original_signal_id = signal?.id ?? null;
+        card.intent_chips = signal?.evidence.map(e => e.label) ?? [];
+        card.source = { type: signal?.source_type ?? null,post_title: signal?.post_title ?? null,url:post?.url ?? null,signal_at:signal?.signal_at ?? null,query_text:origin?.query_text ?? null,workflow_run_id:origin?.workflow_run_id ?? null,searched_at:origin?.observed_at ?? null,search_run_id:null };
+      }
+      return card; });
 }
 
 export function inboxQueryFrom(rc: RequestContext, dealerId: string): InboxQuery {
   const { limit, offset } = paging(rc, 50, 500);
   return {
     dealer_id: dealerId,
+    search_term: queryString(rc.query, 'search_term', 300),
     workflow_run_id: queryString(rc.query, 'workflow_run_id'),
     goal_id: queryString(rc.query, 'goal_id'),
     discovered_from: queryString(rc.query, 'discovered_from'),

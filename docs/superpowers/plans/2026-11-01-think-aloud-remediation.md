@@ -213,3 +213,15 @@ Run: `node --test test/unit/conversation/conversation.test.ts test/unit/nlu/conv
 ## 完成标准与跟踪
 
 每项最终写：修复提交 / 自动检查 / 浏览器操作路径 / 可见结果 / 未解决依赖。T0→全部；T1→F05/F12/F19；T2→F02/F03/F04/F22；T3→F06/F07/F08；T4→F10/F12；T5→F09；T6→F11/F12/F13；T7→F17；T8→F14/F15/F16；T9→F01/F04；T10→F18/F19；T11→F20/F21/F22。自查覆盖无遗漏；能力限制不能靠更名算修复。
+
+### Task 13: Correct lead source discoverability after user rejection
+
+User acceptance overrides the earlier completion claim: default leads remain visually mixed and the task/search source is not apparent. Correct this as one coherent UI/read-model change.
+
+Requirements:
+- Default /leads must visibly offer a task selector, with human task title and dealer-local execution time; preserve other filters, pagination and detail return scope. Only this dealer's tasks. Provide a visible search-term filter, scoped consistently with selected task. Do not require a pre-crafted URL.
+- Each lead must prominently show its search term and originating/selected task with execution time; link to task or task-filtered leads. Multiple runs/hits must not silently display unrelated first-touch provenance when a task filter is selected. Show additional matches progressively. Use existing workflow_signal_hits and durable signal evidence; no invented historical associations or data migration guessed from current scope. Missing evidence must say 未记录任务 / 未记录搜索词, never infer 手动导入 merely from absent query.
+- Simplify six competing columns into clear customer/intent, source-task, and follow-up/action regions. Primary identity and short quote visible, long evidence/account detail can be secondary or expandable. No source-hidden breakpoint; source must be visible at desktop, 1280px and mobile widths. Use existing design tokens and semantic controls. Preserve full quote access, contact facts, suppression and correct status/actions.
+- Distinguish task-scoped results and all-task pool through heading/count/current-filter feedback, with clear reset. Tasks with same goal title must remain distinguishable by time. Avoid adding unrelated CRM features.
+- Read ARCHITECTURE.md, CLAUDE.md and UI_DESIGN before edits. No production mutations, no sends. Synchronous SQLite and dealer boundaries required. Extend API/read model additively if needed.
+- Meaningful tests: two tasks hitting same lead with different search terms; selected task displays matching evidence; historical unknown; task/search filters before pagination and correct counts; cross-dealer exclusion; clear/return filter preservation. Run focused tests and typecheck. Root performs default-page Computer Use and deploy.

@@ -1,3 +1,4 @@
+import { LEAD_ORIGINS_SQL, taskTitle } from '../lead-origins.ts';
 import { contactVersion } from '../../skills/operations/crm/contact.ts';
 import { messageQueueBucket } from '../message-queue.ts';
 import { currentBuyerCount } from '../console-metrics.ts';
@@ -216,10 +217,9 @@ const closedCount = (ctx: AppContext, dealerId: string): number =>
   Number(ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM leads WHERE dealer_id = ? AND stage IN ('LOST', 'WON')", dealerId)?.n ?? 0);
 
 /**
- * The inbox is a work table, not a set of cards: every lead is one row, and the six things a salesperson needs are
- * aligned into columns (alignment does the grouping, so no coloured badge soup). The whole row links to the lead;
- * the 原帖 link inside it keeps working because the row link is a stretched pseudo-element, not a wrapping anchor.
- * Narrow screens drop the two reference columns (判断依据, 来源) first, then stack.
+ * The inbox is a work table, not a set of cards: every lead is one row, and the things a salesperson needs are
+ * aligned into three regions. Identity/quote links open the lead; source and disclosures keep their own controls.
+ * Narrow screens stack the regions, retaining source provenance.
  */
 const ROW_STATUS: Record<string, { text: string; tone: 'wait' | 'stop' | 'calm' }> = {
   READY_FOR_REVIEW: { text: '私信待审核', tone: 'wait' },
@@ -266,14 +266,14 @@ function followUpLabel(c: Pick<LeadCardView, 'suppressed' | 'stage' | 'tier'>): 
   return '先观察';
 }
 
-const ROW_COLUMNS = ['跟进建议', '客户与原话', '原因', '来源', '负责账号', '下一步'] as const;
+const ROW_COLUMNS = ['客户与意向', '搜索词与来源任务', '跟进与操作'] as const;
 
 /**
  * Avatar of a person or a managed account. Xiaohongshu images are fetched through the console's own proxy
  * (`/media/xhs-image`, xhscdn only); when the platform never showed an avatar the circle keeps the first character of
  * the name, so an unknown face never looks like a stock photo.
  */
-function leadRow(c: LeadCardView, dealerId: string, nowMs: number, returnTo = ''): string {
+function leadRow(c: LeadCardView, dealerId: string, nowMs: number, tz: string, returnTo = ''): string {
   const hot = c.tier === 'high_intent' || c.tier === 'immediate';
   const status = rowStatus(c);
   const nextLabel = c.suppressed || ['LOST', 'WON'].includes(c.stage) ? '查看记录' : c.stage === 'APPOINTMENT' ? '查看预约' : ['REPLIED', 'SALES_QUALIFIED', 'CONTACT_ACQUIRED', 'VISITED', 'NEGOTIATING'].includes(c.stage) ? '跟进客户' : c.outreach_status === 'READY_FOR_REVIEW' ? '审核私信' : c.stage === 'OUTREACH_READY' && !c.outreach_status ? '核对记录' : !c.assigned_account ? '查看并分配' : '查看跟进';
@@ -287,26 +287,16 @@ function leadRow(c: LeadCardView, dealerId: string, nowMs: number, returnTo = ''
   // a note's own text already IS the quote: repeating its title in the source column says nothing
   const title = c.source.post_title && !quote.includes(c.source.post_title) ? c.source.post_title : '';
   const post = title ? `${esc(sourceType)}《${esc(title)}》` : esc(sourceType);
+  const originLine = (o: LeadCardView['origins'][number]) => `<div class="lead-origin-match"><strong>${o.query_text ? `搜索词「${esc(o.query_text)}」` : '未记录搜索词'}</strong><div>${o.workflow_run_id ? `<a class="link" href="${esc(href('/leads', { ...Object.fromEntries(new URLSearchParams(returnTo.split('?')[1] ?? '')), dealer: dealerId, workflow_run_id: o.workflow_run_id, search_term: undefined, offset: undefined }))}">${esc(sayHuman(o.task_title))}</a><span class="tiny muted"> · ${esc(fmtTime(o.task_started_at, tz, true))}</span>` : '未记录任务'}</div></div>`;
   return `<div class="lead-row${hot ? ' is-hot' : ''}">
-  <div class="lead-col-score">
-    <a class="lead-open lead-recommendation" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}">${esc(followUpLabel(c))}</a>
+  <div class="lead-customer">
+    <div class="lead-identity">${avatar(c.username, c.avatar_url)}<a class="lead-open primary" aria-label="${esc(`查看${c.username}的线索`)}" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}">${esc(c.username)}</a><span class="small">${esc(followUpLabel(c))}</span></div>
+    <a class="lead-row-quote" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}">${esc(quote || '（还没有保存该范围的客户原话）')}</a>
+    <div class="small muted">${facts.map(esc).join(' · ')}${c.has_phone ? ' · 已获手机' : ''}${c.has_wechat ? ' · 已获微信' : ''}</div>
+    <details class="lead-reason-details"><summary>意向 ${esc(Math.round(c.score))} · ${esc(TIER[c.tier][0])} · 查看依据与完整原话</summary><p>${esc(c.original_signal)}</p><p>${esc([...chips, ...restChips].join('；') || '暂无更多依据')}</p></details>
   </div>
-  <div class="lead-col-signal">
-    ${avatar(c.username, c.avatar_url)}
-    <a class="lead-row-quote" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}" aria-label="${esc(`查看${c.username}的线索`)}">${esc(c.username)} · ${esc(quote || '（还没有他说的话）')}</a>
-    <span class="lead-row-meta">${facts.map((f) => esc(f)).join(' · ')}${c.has_phone ? ' · 已获手机' : ''}${c.has_wechat ? ' · 已获微信' : ''}${c.signal_count > 1 ? ` · ${esc(c.signal_count)} 条信号` : ''}</span>
-  </div>
-  <div class="lead-col-why"><span class="small">${esc(status.tone === 'stop' ? sayHuman(c.next_action) || '请查看跟进记录' : chips[0] || '购车需求待确认')}</span><details class="lead-reason-details"><summary>查看依据</summary><p class="small">${esc([...chips, ...restChips].join('；') || '暂无更多依据')}</p><p class="tiny muted">意向评分 ${esc(Math.round(c.score))} · ${esc(TIER[c.tier][0])}</p></details></div>
-  <div class="lead-col-origin">
-    <span class="lead-origin-post">${post}</span>
-    <span class="lead-origin-query">${c.source.query_text ? `搜索词「${esc(c.source.query_text)}」` : '手动导入'}${c.source.url ? ` · <a class="link" href="${esc(c.source.url)}" target="_blank" rel="noopener noreferrer">原帖</a>` : ''}</span>
-  </div>
-  <div class="lead-col-owner">${
-    c.assigned_account
-      ? `${avatar(c.assigned_account.nickname, c.assigned_account.avatar_url, 'avatar-sm')}<span class="lead-owner-name">${esc(c.assigned_account.nickname)}</span>`
-      : '<span class="muted">未分配</span>'
-  }</div>
-  <div class="lead-col-status is-${status.tone}">${esc(status.text)}<a class="link small" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}${actionAnchor}">${nextLabel}</a></div>
+  <div class="lead-col-origin">${c.origins[0] ? originLine(c.origins[0]) : '<strong>未记录搜索词</strong><div>未记录任务</div>'}${c.origins.length > 1 ? `<details><summary>更多匹配（${c.origins.length - 1}）</summary>${c.origins.slice(1).map(originLine).join('')}</details>` : ''}<div class="tiny muted">${post}${c.source.url ? ` · ${sourceLink(c.source.url, '原帖')}` : ''}</div></div>
+  <div class="lead-followup"><strong class="is-${status.tone}">${esc(status.text)}</strong><span class="small muted">${esc(LEAD_STAGE[c.stage][0])}</span><span class="lead-account small muted">${c.assigned_account ? `${avatar(c.assigned_account.nickname,c.assigned_account.avatar_url,'avatar-sm')}${esc(c.assigned_account.nickname)}` : '未分配'}</span><a class="link small" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}${actionAnchor}">${nextLabel}</a></div>
 </div>`;
 }
 
@@ -322,7 +312,13 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
   // Only filters that can actually split this store's leads are shown; the rest live under 更多筛选 (and always appear
   // when they carry a value, so a filter from a bookmarked URL can still be seen and cleared).
   const variants = filterVariants(ctx, dealer.id, q.open_only !== false);
+  const tz = dealerTz(dealer);
+  const tasks = ctx.db.table('workflow_runs').query(`dealer_id=? AND (workflow='lead_discovery' OR id IN (SELECT workflow_run_id FROM workflow_signal_hits WHERE dealer_id=?) OR id=?)`, [dealer.id,dealer.id,q.workflow_run_id ?? ''], { orderBy: 'started_at DESC' });
+  const terms = ctx.db.all<{query_text:string}>(`SELECT DISTINCT o.query_text FROM (${LEAD_ORIGINS_SQL}) o JOIN leads l ON l.id=o.lead_id WHERE l.dealer_id=? AND o.query_text IS NOT NULL ${q.workflow_run_id ? 'AND o.workflow_run_id=?' : ''} ${q.goal_id ? 'AND o.workflow_run_id IN (SELECT id FROM workflow_runs WHERE dealer_id=? AND goal_id=?)' : ''} ORDER BY o.query_text`, dealer.id,...(q.workflow_run_id ? [q.workflow_run_id] : []),...(q.goal_id ? [dealer.id,q.goal_id] : [])).map(r => r.query_text);
+  if (q.search_term && !terms.includes(q.search_term)) terms.push(q.search_term);
   const bar = [
+    `<label>来源任务<select name="workflow_run_id" data-lead-task-filter aria-label="来源任务">${options(tasks.map(t => t.id), q.workflow_run_id, id => { const run = tasks.find(t => t.id === id)!; return `${taskTitle(ctx,run)} · ${fmtTime(run.started_at,tz,true)}`; }, '全部任务的线索池')}</select></label>`,
+    `<label>搜索词<select name="search_term" aria-label="搜索词">${options(terms,q.search_term,x => x,'全部搜索词')}</select></label>`,
     `<input type="text" name="q" value="${esc(q.q ?? '')}" placeholder="用户 / 原话 / 车型" aria-label="搜索">`,
     `<select name="tier" aria-label="分层">${options(SCORE_TIERS, q.tier, (t) => TIER[t][0], '全部分层')}</select>`,
     `<input type="text" name="location" value="${esc(f.location ?? '')}" placeholder="地区">`,
@@ -345,19 +341,17 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
   const scopeParts: string[] = [];
   if (q.workflow_run_id) {
     const run = ctx.db.table('workflow_runs').require(q.workflow_run_id);
-    const goal = run.goal_id ? ctx.db.table('operator_goals').get(run.goal_id) : null;
-    const task = ctx.db.table('worker_tasks').findOne({ workflow_run_id: run.id });
-    const worker = task ? ctx.db.table('workers').get(task.worker_id) : null;
-    scopeParts.push(`任务：${sayHuman(goal?.text ?? (worker ? `${worker.name} · 任务执行` : WORKFLOW_LABEL[run.workflow] ?? '本次线索任务'))}`);
+    scopeParts.push(`任务：${taskTitle(ctx,run)} · ${fmtTime(run.started_at,tz,true)}`);
   }
+  if (q.search_term) scopeParts.push(`搜索词：${q.search_term}`);
   if (q.goal_id) scopeParts.push(`目标：${sayHuman(ctx.db.table('operator_goals').require(q.goal_id).text)}`);
   if (q.discovered_from || q.discovered_to) scopeParts.push(`入库日期：${q.discovered_from ?? '不限起始'} 至 ${q.discovered_to ?? '不限结束'}`);
   const scopeQuery = new URLSearchParams(rc.query);
-  for (const key of ['workflow_run_id', 'goal_id', 'discovered_from', 'discovered_to', 'offset']) scopeQuery.delete(key);
+  for (const key of ['workflow_run_id', 'search_term', 'goal_id', 'discovered_from', 'discovered_to', 'offset']) scopeQuery.delete(key);
   const scopeNotice = scopeParts.length ? `<div class="row small lead-scope" aria-label="当前线索范围"><strong>当前范围</strong><span>${esc(scopeParts.join(' · '))}</span><a class="link" href="${esc(href('/leads', Object.fromEntries(scopeQuery)))}">移除范围</a></div>` : '';
   const filters = `<form class="filters" method="get" action="/leads">
   <input type="hidden" name="dealer" value="${esc(dealer.id)}">
-  ${['workflow_run_id', 'goal_id', 'discovered_from', 'discovered_to', 'closed', 'account_id', 'brand', 'model', 'from', 'to', 'data_mode', 'actor_type', 'limit'].map(key => rc.query.get(key) ? `<input type="hidden" name="${key}" value="${esc(rc.query.get(key)!)}">` : '').join('')}
+  ${['goal_id', 'discovered_from', 'discovered_to', 'closed', 'account_id', 'brand', 'model', 'from', 'to', 'data_mode', 'actor_type', 'limit'].map(key => rc.query.get(key) ? `<input type="hidden" name="${key}" value="${esc(rc.query.get(key)!)}">` : '').join('')}
   ${bar.join('\n  ')}
   <select name="contact" aria-label="联系方式">${options(['any', 'phone', 'wechat', 'none'] as const, q.contact, x => ({any:'已有联系方式',phone:'已获手机',wechat:'已获微信',none:'未留联系方式'}[x]), '全部留资状态')}</select>
   <button class="btn btn-ink btn-sm" type="submit">筛选</button>
@@ -374,18 +368,18 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
   }
 </form>`;
   const prev = q.offset > 0 ? `<a class="btn btn-ghost btn-sm" href="${esc(href('/leads', { ...Object.fromEntries(rc.query), offset: Math.max(0, q.offset - q.limit) }))}">上一页</a>` : '';
-  const next = cards.length === q.limit ? `<a class="btn btn-ghost btn-sm" href="${esc(href('/leads', { ...Object.fromEntries(rc.query), offset: q.offset + q.limit }))}">下一页</a>` : '';
+  const next = q.offset + cards.length < counts.total ? `<a class="btn btn-ghost btn-sm" href="${esc(href('/leads', { ...Object.fromEntries(rc.query), offset: q.offset + q.limit }))}">下一页</a>` : '';
   // Filters, the extra filters and the legend used to sit on three separate lines above the list. They are one row.
-  const body = `${sectionHead('线索收件箱', {
+  const body = `${sectionHead(q.workflow_run_id || q.goal_id ? '任务线索' : '全部任务的线索池', {
     live: false,
     help: ['每条线索都留着他自己说过的原话、原帖链接，和判断的依据。', '关掉的线索不会删掉，点「显示已流失 / 已成交」还能看到。'],
     right: legend(ctx, dealer.id),
   })}
 ${scopeNotice}
 ${filters}
-<p class="small muted lead-count-summary">筛选结果 ${counts.total} 位 · 本页 ${cards.length} 条</p>
-${cards.length ? `<div class="lead-list"><div class="lead-head">${ROW_COLUMNS.map((h) => `<span>${esc(h)}</span>`).join('')}</div>${cards.map((c) => leadRow(c, dealer.id, nowMs, href('/leads', Object.fromEntries(rc.query)))).join('')}</div>` : emptyState('没有符合条件的线索。')}
-<div class="pager">${prev}${next}</div><style>.lead-list .lead-head,.lead-list .lead-row{grid-template-columns:84px minmax(160px,1fr) minmax(130px,.7fr) minmax(120px,.65fr) 110px 108px;min-height:76px}.lead-list .lead-col-why,.lead-list .lead-head span:nth-child(3){display:flex}.lead-list .lead-recommendation{white-space:nowrap}@media(max-width:1400px){.lead-list .lead-head,.lead-list .lead-row{grid-template-columns:84px minmax(180px,1fr) minmax(130px,.8fr) 110px 108px}.lead-list .lead-col-origin,.lead-list .lead-head span:nth-child(4){display:none}.lead-list .lead-col-owner,.lead-list .lead-head span:nth-child(5){display:flex}}@media(max-width:900px){.lead-list .lead-head{display:none}.lead-list .lead-row{grid-template-columns:minmax(0,1fr) auto;gap:10px;min-height:0;padding:16px}.lead-list .lead-col-score{grid-column:1;grid-row:1}.lead-list .lead-col-status{grid-column:2;grid-row:1;white-space:normal}.lead-list .lead-col-signal{grid-column:1/-1;grid-row:2}.lead-list .lead-col-why{grid-column:1/-1;grid-row:3;display:block}.lead-list .lead-col-owner{display:none}.lead-list .lead-row-meta{white-space:normal;flex-wrap:wrap}.lead-list .lead-col-status a{min-height:44px;display:inline-flex;align-items:center}.lead-list .lead-row-quote{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}}</style>`;
+<p class="small muted lead-count-summary">${q.workflow_run_id || q.goal_id ? '当前任务范围' : '全部任务池'}${q.search_term ? ` · 搜索词「${esc(q.search_term)}」` : ''} · 筛选结果 ${counts.total} 位 · 本页 ${cards.length} 条</p>
+${cards.length ? `<div class="lead-list"><div class="lead-head">${ROW_COLUMNS.map((h) => `<span>${esc(h)}</span>`).join('')}</div>${cards.map((c) => leadRow(c, dealer.id, nowMs, tz, href('/leads', Object.fromEntries(rc.query)))).join('')}</div>` : emptyState('没有符合条件的线索。')}
+<div class="pager">${prev}${next}</div><style>.lead-list .lead-head,.lead-list .lead-row{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(140px,.55fr);gap:24px}.lead-list .lead-head span{display:block}.lead-list .lead-row{padding:18px 12px;align-items:start}.lead-list .lead-col-origin{display:block;min-width:0;overflow-wrap:anywhere}.lead-list .lead-identity{display:flex;align-items:center;gap:8px;margin-bottom:8px}.lead-list .lead-row-quote{display:block;white-space:normal;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;margin-bottom:6px}.lead-list .lead-followup{display:flex;flex-direction:column;gap:8px}.lead-list details{position:relative;z-index:2;margin-top:8px;font-size:var(--st-fs-meta)}.lead-list details p{white-space:pre-wrap;overflow-wrap:anywhere}.lead-list .lead-origin-match{line-height:1.7;margin-bottom:8px}.lead-list .lead-origin-match strong{font-size:var(--st-fs-body);color:var(--st-text)}.lead-account{display:flex;align-items:center;gap:6px}.lead-followup .is-stop{color:var(--st-bad)}.lead-followup .is-wait{color:var(--st-gold-ink)}.lead-customer{min-width:0}.lead-list .lead-open::after{display:none}.filters label{display:flex;flex-direction:column;gap:4px;font-size:var(--st-fs-meta)}.filters label select{max-width:360px;width:100%}@media(max-width:900px){.lead-list .lead-head{display:none}.lead-list .lead-row{grid-template-columns:minmax(0,1fr);gap:14px;padding:18px 0}.lead-list .lead-col-origin{display:block;grid-column:auto;grid-row:auto}.lead-list .lead-followup{padding-top:10px;border-top:1px solid var(--st-line)}.lead-list .lead-followup a{display:inline-flex;min-height:36px;align-items:center}.filters label{width:100%}.filters label select{max-width:none}}</style>`;
   return renderPage(env, rc, {
     title: '线索',
     active: 'leads',
@@ -576,7 +570,7 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
       const url = s.public_post?.url ?? null;
       // One score per person is enough: the row and the header already carry 意向分, so the per-signal number is a tooltip.
       return `<li><div class="row" title="${esc(`这句话本身打了 ${Math.round(s.signal.signal_score)} 分`)}">${pill(SOURCE_LABEL[s.signal.source_type] ?? s.signal.source_type, 'neutral')} ${s.is_primary ? pill('主要依据', 'coral-soft') : ''} ${actorPill(s.signal.actor_type)} ${s.public_post?.data_mode && s.public_post.data_mode !== 'live' ? dataModePill(s.public_post.data_mode) : ''}<span class="spacer"></span><span class="tiny muted">${esc(fmtTime(s.signal.signal_at, tz))}</span></div>
-  <div class="quote" style="margin-top:8px"><p>“${esc(previewText(s.signal.content))}”</p><small>${s.signal.post_title ? `《${esc(s.signal.post_title)}》 · ` : ''}${sourceLink(url)}</small></div>
+  <div class="quote" style="margin-top:8px"><p>“${esc(s.signal.content)}”</p><small>${s.signal.post_title ? `《${esc(s.signal.post_title)}》 · ` : ''}${sourceLink(url)}</small></div>
   <div style="margin-top:6px">${evidenceBlock(s.signal.evidence, 8)}</div></li>`;
     })
     .join('');
