@@ -1,4 +1,4 @@
-import { AUTOMATIC_ACTOR, dispatchAutomaticMessages, requireAutomaticMessage } from '../automatic-messages.ts';
+import { AUTOMATIC_ACTOR, dispatchAutomaticMessages, initializeAutomaticMessaging, requireAutomaticMessage } from '../automatic-messages.ts';
 import { rememberInbound, saveMemory, handoffMemory, markQuestionsAnswered, summarizeHandoff, getConversationMemory } from './memory.ts';
 import { answerQuestions, replyGrounding, requireFreshReply } from './grounding.ts';
 export { getConversationMemory, resolveConversationHandoff, reopenConversationHandoff } from './memory.ts';
@@ -49,7 +49,7 @@ import type {
 import { v, type Infer } from '../../../core/validate.ts';
 import { CITY_PROVINCE } from '../../../domain/automotive-lexicon.ts';
 import type { JuguangLead } from '../../../providers/xhs/juguang-webhook.ts';
-import { getActiveAssignment } from '../../acquisition/account-assignment/index.ts';
+import { assignInboundReceiver, getActiveAssignment } from '../../acquisition/account-assignment/index.ts';
 import { detectIntentRules } from '../../acquisition/intent-detection/nlu.ts';
 import { findLeadByIdentity, upsertLeadFromSignal } from '../../acquisition/lead-deduplication/index.ts';
 import { parseColorIntent } from '../../acquisition/lead-scoring/index.ts';
@@ -793,6 +793,13 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
     recordDecision({ reply: null, reason: 'older_message_context_unchanged' }, 1);
     refreshNextAction(ctx, lead.id);
     return finish(ctx, conversation.id, message, lead.id, intents, null, actions, false);
+  }
+
+  // Receiving fresh provider inbound establishes ownership before any dispatch, atomically with the message.
+  // Existing assignments, historical/manual inbound, suppression and terminal leads are never claimed.
+  if (ctx.automaticMessaging?.enabled && input.source === 'provider' && !assignment) {
+    initializeAutomaticMessaging(ctx);
+    if (assignInboundReceiver(ctx, message.id)) actions.push('receiver_assigned');
   }
 
   // 6. appointment intent

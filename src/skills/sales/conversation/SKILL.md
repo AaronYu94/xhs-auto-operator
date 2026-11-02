@@ -192,3 +192,12 @@ is read-only; automatic eligible work is follow-up work rather than a human appr
 politely ask once whether a customer wants adviser follow-up through the existing conversation; no
 unsupported contact card is promised. A durable semantic grounding marker counts only delivered invitations
 and survives 你/您 wording. Customer contact/refusal stops invitations while later questions continue. Missing/conflicting sources and non-question handoff reasons still require a human.
+
+Fresh provider inbound also invokes account-assignment `assignInboundReceiver` inside the ingestion transaction
+after refusal/stale-context handling. A new or existing unowned same-dealer customer is assigned to its active
+sales receiver; `receiver_assigned` appears in actions. Manual/historical/duplicate input, DNC/refusal, terminal
+leads, closed conversations, worker scope and inactive/removed/non-sales receivers do not establish ownership.
+An existing owner is never replaced. The normal assignment audit/decision and orphan-outreach cancellation
+commit or roll back with the inbound; delivery remains after commit and behind the unchanged ownership guard.
+Regression coverage: `test/unit/conversation/inbound-ownership.test.ts` uses truly unseeded first-inbound,
+batch overlap, competing receivers, owner/store/cutover/duty/policy boundaries and late-failure rollback.

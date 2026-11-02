@@ -1384,6 +1384,19 @@ dispatch only latest context. A partially failed batch never dispatches. Outreac
 its commit. The independent inbox runtime loop drains fresh outreach even if receiving is unavailable; enabled
 mode defaults that loop to 60 seconds and never enables the general scheduler/discovery.
 
+Inside inbound ingestion, `assignInboundReceiver(ctx, messageId)` (account-assignment) creates exclusive
+ownership for an unowned same-dealer customer whose current provider inbound is strictly newer than the
+activation epoch. It requires persisted provider-inbound audit evidence, current conversation memory, an active,
+non-removed account with explicit sales duty, non-DISABLED dealer/account policy, and the existing assignment
+eligibility checks. Manual input, duplicate replay, stale context, pre-cutover messages, worker scope, closed
+conversations, terminal leads, refusal and DNC never create ownership. Any existing active assignment is kept,
+even if its account is unavailable; there is no cross-dealer fallback or fleet-ranked replacement. The receiver
+is recorded as assignment mode `inbound`, actor `machine:automatic-messaging`, with message/conversation/cutover
+evidence in the `account_assignment` decision and the usual `lead.assigned` audit. Existing orphaned-outreach
+cancellation and the database's exclusive active-owner index apply. Assignment, inbound, drafts and audits roll
+back together on ingestion failure. Ownership is not send authority: all automatic dispatch guards and the
+receipt requirement still apply after commit; a batch sends only after successful ingestion/checkpoint commit.
+
 Grounded helpful replies may ask once whether a customer wants a sales adviser to keep following up, while
 explicitly allowing continued conversation here. Text-only delivery never promises a contact card, attachment,
 or off-platform capability. The optional `ConversationReplyGrounding.follow_up_invitation` semantic marker

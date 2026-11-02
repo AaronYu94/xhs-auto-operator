@@ -131,3 +131,16 @@ de-duplication, most-recent-contact stickiness, reassignment without an owner, `
 
 ## Worker responsibilities and account resources
 See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks require explicitly assigned responsibilities and an authorized account from the same dealer. Accounts remain shared identity/session resources; their legacy duty fields are compatibility metadata. Ordinary business entry points retain their existing identity, capability and review guards. Workers V1 cannot send messages, reply, like or publish, regardless of assigned responsibility.
+
+## Automatic inbound receiver ownership
+`assignInboundReceiver(ctx, messageId): LeadAssignment | null` is called inside synchronous conversation ingestion
+in enabled automatic mode. It accepts only persisted current provider inbound newer than the fixed activation
+epoch. The lead must be unowned, unsuppressed and nonterminal, and its conversation must not be closed. The
+receiving account must be active, non-removed, same dealer/group, explicitly assigned sales duty, eligible under
+the existing account checks and permitted by dealer/account policy. Workers are excluded. Existing owners are
+never released/replaced; manual, historical, duplicate, stale or refused inbound cannot claim a customer.
+The actual receiver is the only candidate (no fleet ranking/fallback). Shared `createAssignment` provides the
+exclusive index/recheck, orphan-outreach cancellation, `lead.assigned` audit and `account_assignment` decision.
+Mode `inbound` and actor `machine:automatic-messaging` identify this route; decision inputs bind the message,
+conversation and cutover. It creates no human approval or delivery evidence. Ingestion failure rolls ownership
+back with the message; dispatch and receipt handling remain outside the transaction.

@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import { it } from 'node:test';
+import type { XhsProvider } from '../../../src/providers/xhs/types.ts';
+import { getActiveAssignment } from '../../../src/skills/acquisition/account-assignment/index.ts';
+import { dispatchAutomaticMessages } from '../../../src/skills/sales/automatic-messages.ts';
+import { pollInbox, processInboundMessage } from '../../../src/skills/sales/conversation/index.ts';
+import { createWorld, setDealerSetting } from '../outreach/helpers.ts';
+import { seedAssignment, seedLead, seedSuppression } from '../../helpers/fixtures.ts';
+
+const QUESTION = '我想了解宝马i3，35L现在什么价？';
+function setup() {
+  const w = createWorld({ send_messages: true, receive_messages: true });
+  const accountId = w.account('xhs-hz-sales-wang');
+  const otherId = w.account('xhs-hz-sales-li');
+  for (const id of [accountId, otherId]) w.ctx.db.table('xhs_accounts').update(id, { duties: ['sales'] });
+  setDealerSetting(w, { min_outreach_interval_minutes: 0, daily_outreach_limit: 100, max_ai_conversation_turns: 30 });
+  w.ctx.automaticMessaging = { enabled: true, cutover_at: '2026-09-12T01:59:59.000Z' };
+  const input = { account_id: accountId, platform_user_id: 'first-inbound', content: QUESTION, source: 'provider' as const, provider_message_id: 'first-message' };
+  return { ...w, accountId, otherId, input };
+}
+function wrap(w: ReturnType<typeof setup>, overrides: Partial<XhsProvider>) {
+  w.ctx.xhs = Object.assign(Object.create(w.ctx.xhs) as XhsProvider, overrides);
+}
+
+it('assigns a genuinely new provider customer to its receiver and sends only after ownership and inbound commit', async () => {
+  const w = setup();
+  let submitted = 0;
+  wrap(w, { sendMessage: async (accountId, user, text) => {
+    assert.equal(w.ctx.db.raw.isTransaction, false);
+    const lead = w.ctx.db.table('leads').findOne({ platform_user_id: user })!;
+    assert.equal(getActiveAssignment(w.ctx, lead.id)?.account_id, accountId);
+    assert.equal(w.ctx.db.table('conversation_messages').count({ direction: 'inbound' }), 1);
+    assert.equal(w.ctx.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM inbox_poll_checkpoints')?.n, 0);
+    submitted++;
+    return w.sim.sendMessage(accountId, user, text);
+  } });
+  const r = await processInboundMessage(w.ctx, w.input);
+  assert.ok(r.actions.includes('lead_created'));
+  assert.ok(r.actions.includes('receiver_assigned'));
+  assert.equal(r.reply_draft?.status, 'sent');
+  assert.ok(r.reply_draft?.provider_message_id);
+  assert.equal(submitted, 1);
+  assert.equal(w.sim.sentMessages().length, 1);
+  const owner = getActiveAssignment(w.ctx, r.lead.id)!;
+  assert.equal(owner.assigned_by, 'machine:automatic-messaging');
+  const audit = w.ctx.db.table('audit_events').findOne({ action: 'lead.assigned', entity_id: r.lead.id })!;
+  assert.equal(audit.details.mode, 'inbound');
+  const decision = w.ctx.db.table('agent_decisions').findOne({ decision_type: 'account_assignment', subject_id: r.lead.id })!;
+  assert.equal(decision.inputs.message_id, r.message.id);
+  assert.equal(decision.engine, 'rules');
+  assert.equal(w.ctx.db.table('audit_events').count({ action: 'reply.approved' }), 0);
+  assert.equal((await processInboundMessage(w.ctx, w.input)).duplicate, true);
+  assert.equal(w.ctx.db.table('lead_assignments').count(), 1);
+  assert.equal(w.sim.sentMessages().length, 1);
+});
+
+it('claims once across an unseeded inbox batch and overlap, dispatching only its latest context after checkpoint commit', async () => {
+  const w = setup();
+  wrap(w, {
+    listInboundMessages: async () => ({ ok: true, data: [QUESTION, '35L白外红内有现车吗？'].map((content, i) => ({
+      account_id: w.accountId, from_user_id: w.input.platform_user_id, from_nickname: null,
+      provider_message_id: `batch-${i}`, content, sent_at: w.ctx.clock.iso(),
+    })) }),
+    sendMessage: async (accountId, user, text) => {
+      assert.equal(w.ctx.db.raw.isTransaction, false);
+      assert.equal(w.ctx.db.table('conversation_messages').count({ direction: 'inbound' }), 2);
+      assert.equal(w.ctx.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM inbox_poll_checkpoints')?.n, 1);
+      return w.sim.sendMessage(accountId, user, text);
+    },
+  });
+  assert.equal((await pollInbox(w.ctx, w.accountId)).processed, 2);
+  assert.equal(w.ctx.db.table('lead_assignments').count(), 1);
+  assert.equal(w.sim.sentMessages().length, 1, JSON.stringify(w.ctx.db.table('audit_events').findMany({ action: 'automatic.dispatch_result' })));
+  assert.match(w.sim.sentMessages()[0]!.text, /现车/);
+  assert.equal((await pollInbox(w.ctx, w.accountId)).processed, 0);
+  assert.equal(w.ctx.db.table('audit_events').count({ action: 'lead.assigned' }), 1);
+  assert.equal(w.sim.sentMessages().length, 1);
+});
+
+it('keeps one receiver under overlapping first inbound and hands the competing receiver off', async () => {
+  const w = setup();
+  const [first, second] = await Promise.all([
+    processInboundMessage(w.ctx, w.input),
+    processInboundMessage(w.ctx, { ...w.input, account_id: w.otherId }),
+  ]);
+  assert.equal(first.lead.id, second.lead.id);
+  assert.equal(getActiveAssignment(w.ctx, first.lead.id)?.account_id, w.accountId);
+  assert.equal(w.ctx.db.table('lead_assignments').count({ active: true }), 1);
+  assert.equal(second.conversation.needs_human, true);
+  assert.equal(second.reply_draft, null);
+  // The competing inbound may invalidate the winner's in-flight snapshot; the next drain rechecks it.
+  await dispatchAutomaticMessages(w.ctx, w.accountId);
+  await dispatchAutomaticMessages(w.ctx, w.otherId);
+  assert.equal(w.sim.sentMessages().length, 1, JSON.stringify(w.ctx.db.table('audit_events').findMany({ action: 'automatic.dispatch_result' })));
+  assert.equal(w.sim.sentMessages()[0]!.account_id, w.accountId);
+});
+
+it('preserves an existing other owner, including an unavailable owner', async () => {
+  for (const status of ['active', 'disabled'] as const) {
+    const w = setup();
+    const lead = seedLead(w.ctx, { dealer_id: w.dealerId, platform_user_id: w.input.platform_user_id });
+    const owner = seedAssignment(w.ctx, { lead_id: lead.id, account_id: w.otherId });
+    w.ctx.db.table('xhs_accounts').update(w.otherId, { status });
+    const r = await processInboundMessage(w.ctx, w.input);
+    assert.deepEqual(getActiveAssignment(w.ctx, lead.id), owner);
+    assert.equal(r.reply_draft, null);
+    assert.equal(r.conversation.needs_human, true);
+    assert.equal(w.sim.sentMessages().length, 0);
+  }
+});
+
+it('never claims a cross-dealer identity or pre-cutover/provider replay, manual input or disabled-mode customer', async () => {
+  for (const scenario of ['cross-dealer', 'before', 'at', 'manual', 'disabled'] as const) {
+    const w = setup();
+    if (scenario === 'cross-dealer') {
+      const dealerId = w.ctx.db.table('dealers').findMany().find(d => d.id !== w.dealerId)!.id;
+      seedLead(w.ctx, { dealer_id: dealerId, platform_user_id: w.input.platform_user_id });
+    }
+    if (scenario === 'disabled') w.ctx.automaticMessaging!.enabled = false;
+    const input = { ...w.input,
+      ...(scenario === 'before' ? { received_at: '2026-09-12T01:00:00.000Z' } : {}),
+      ...(scenario === 'at' ? { received_at: w.ctx.automaticMessaging!.cutover_at! } : {}),
+      ...(scenario === 'manual' ? { source: 'manual' as const } : {}),
+    };
+    await processInboundMessage(w.ctx, input);
+    assert.equal(w.ctx.db.table('lead_assignments').count(), 0, scenario);
+    assert.equal(w.sim.sentMessages().length, 0, scenario);
+    await processInboundMessage(w.ctx, input);
+    assert.equal(w.ctx.db.table('lead_assignments').count(), 0, `${scenario} replay`);
+  }
+});
+
+it('retains DNC, refusal, closed lead/conversation, sales duty, active account and DISABLED policy boundaries', async () => {
+  for (const scenario of ['dnc', 'suppressed', 'refusal', 'WON', 'LOST', 'closed-conversation', 'duty', 'paused', 'cooldown', 'disabled-account', 'removed', 'dealer-policy', 'account-policy'] as const) {
+    const w = setup();
+    const lead = seedLead(w.ctx, { dealer_id: w.dealerId, platform_user_id: w.input.platform_user_id,
+      ...(scenario === 'WON' || scenario === 'LOST' ? { stage: scenario } : {}), suppressed: scenario === 'suppressed' });
+    if (scenario === 'dnc') seedSuppression(w.ctx, w.input.platform_user_id);
+    if (scenario === 'duty') w.ctx.db.table('xhs_accounts').update(w.accountId, { duties: [] });
+    if (scenario === 'paused' || scenario === 'cooldown') w.ctx.db.table('xhs_accounts').update(w.accountId, { status: scenario });
+    if (scenario === 'disabled-account') w.ctx.db.table('xhs_accounts').update(w.accountId, { status: 'disabled' });
+    if (scenario === 'removed') w.ctx.db.table('xhs_accounts').update(w.accountId, { removed_at: w.ctx.clock.iso() });
+    if (scenario === 'dealer-policy') setDealerSetting(w, { outreach_approval_policy: 'DISABLED' });
+    if (scenario === 'account-policy') w.ctx.db.table('xhs_accounts').update(w.accountId, { outreach_approval_policy: 'DISABLED' });
+    if (scenario === 'closed-conversation') w.ctx.db.table('conversations').insert({ id: 'closed-conv', lead_id: lead.id, account_id: w.accountId,
+      status: 'closed', slots: {}, ai_turns: 0, needs_human: false, handoff_reason: null, last_message_at: w.ctx.clock.iso(),
+      created_at: w.ctx.clock.iso(), updated_at: w.ctx.clock.iso() });
+    const call = processInboundMessage(w.ctx, { ...w.input, ...(scenario === 'refusal' ? { content: '别再联系我了，不感兴趣' } : {}) });
+    if (scenario === 'removed') await assert.rejects(call);
+    else await call;
+    assert.equal(getActiveAssignment(w.ctx, lead.id), undefined, scenario);
+    assert.equal(w.sim.sentMessages().length, 0, scenario);
+  }
+});
+
+it('rolls ownership, audits and all inbound state back on late failure, then claims and sends once on replay', async () => {
+  const w = setup();
+  const before = w.ctx.db.table('audit_events').count();
+  const decision = w.ctx.audit.decision.bind(w.ctx.audit);
+  let fail = true;
+  w.ctx.audit.decision = input => {
+    if (fail && input.decision_type === 'conversation_reply') {
+      assert.equal(w.ctx.db.table('lead_assignments').count(), 1, 'failure occurs after ownership creation');
+      throw new Error('injected late failure');
+    }
+    return decision(input);
+  };
+  await assert.rejects(processInboundMessage(w.ctx, w.input), /injected late failure/);
+  for (const table of ['leads', 'lead_assignments', 'lead_signals', 'conversations', 'conversation_messages'] as const)
+    assert.equal(w.ctx.db.table(table).count(), 0, table);
+  assert.equal(w.ctx.db.table('audit_events').count(), before);
+  assert.equal(w.sim.sentMessages().length, 0);
+  fail = false;
+  const replay = await processInboundMessage(w.ctx, w.input);
+  assert.equal(replay.duplicate, false);
+  assert.equal(replay.reply_draft?.status, 'sent');
+  assert.equal(w.ctx.db.table('lead_assignments').count(), 1);
+  assert.equal(w.sim.sentMessages().length, 1);
+});

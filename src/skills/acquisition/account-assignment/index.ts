@@ -538,7 +538,7 @@ export interface AssignLeadResult {
   reason: string;
 }
 
-export type AssignmentMode = 'ranked' | 'sticky' | 'reassign';
+export type AssignmentMode = 'ranked' | 'sticky' | 'reassign' | 'inbound';
 
 export function getActiveAssignment(ctx: AppContext, leadId: string): LeadAssignment | undefined {
   return ctx.db.table('lead_assignments').findOne({ lead_id: leadId, active: true });
@@ -901,6 +901,38 @@ function fallbackNote(ranking: Ranking, chosen: Evaluated): string {
   return chosen.account.dealer_id !== ranking.lc.lead.dealer_id && ranking.fallback_used
     ? `线索所属门店「${ranking.lc.dealer.name}」暂无可用账号，由集团内其他门店账号兜底；`
     : '';
+}
+
+/** Claim an unowned customer's fresh provider inbound for its receiver, inside synchronous ingestion. */
+export function assignInboundReceiver(ctx: AppContext, messageId: string): LeadAssignment | null {
+  return ctx.db.tx(() => {
+    const cutoff = ctx.automaticMessaging?.enabled ? ctx.automaticMessaging.cutover_at : null;
+    if (!cutoff || ctx.workerScope || !Number.isFinite(Date.parse(cutoff)) || Date.parse(cutoff) >= ctx.clock.now().getTime()) return null;
+    const message = ctx.db.table('conversation_messages').require(messageId);
+    if (message.direction !== 'inbound' || message.created_at <= cutoff || message.intents.includes('not_interested')) return null;
+    const providerEvidence = ctx.db.get(`SELECT id FROM audit_events WHERE action='conversation.message_received'
+      AND entity_id=? AND json_extract(details,'$.source')='provider'`, message.id);
+    if (!providerEvidence) return null;
+    const conversation = ctx.db.table('conversations').require(message.conversation_id);
+    if (conversation.status === 'closed' || conversation.memory?.latest_message_id !== message.id) return null;
+    const lead = requireLead(ctx, conversation.lead_id);
+    // Never release or replace an owner, including one whose account has become unavailable.
+    if (getActiveAssignment(ctx, lead.id) || guardLead(ctx, lead)) return null;
+    const account = ctx.db.table('xhs_accounts').require(conversation.account_id);
+    if (account.dealer_id !== lead.dealer_id || account.group_id !== lead.group_id || account.status !== 'active'
+      || account.removed_at || !account.duties?.includes('sales')) return null;
+    const dealer = requireDealer(ctx, lead.dealer_id);
+    if (dealer.settings.outreach_approval_policy === 'DISABLED' || effectiveOutreachPolicy(ctx, account.id).policy === 'DISABLED') return null;
+    const lc = buildLeadContext(ctx, lead);
+    const chosen = evaluateAccount(ctx, lc, account, 0, false);
+    if (!chosen.candidate.eligible) return null;
+    // The actual receiving identity decides this route; fleet ranking cannot send it to another account/store.
+    return createAssignment(ctx, { lc, evaluated: [chosen], fallback_used: false }, {
+      chosen, mode: 'inbound', confidence: 1, engine: 'rules',
+      reason: `客户主动私信「${account.nickname}」，由接收账号独占跟进`,
+      extra: { message_id: message.id, conversation_id: conversation.id, cutover_at: cutoff, source: 'provider' },
+    }, 'machine:automatic-messaging').assignment;
+  });
 }
 
 /**
