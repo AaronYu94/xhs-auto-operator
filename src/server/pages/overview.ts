@@ -88,10 +88,10 @@ function goalRows(ctx: AppContext, dealer: Dealer): string[][] {
     const progress = computeGoalProgress(ctx, g);
     const leadProgress = progress.lead_progress_known
       ? `${progress.qualified_leads}${progress.target_leads !== null ? ` / ${progress.target_leads}` : ''} 位合格线索`
-      : '线索产出归属待确认';
+      : `线索产出归属待确认${progress.target_leads !== null ? ` / 目标 ${progress.target_leads} 位合格线索` : ''}`;
     const contentProgress = progress.content_progress_known
       ? `${progress.posts_published}${progress.target_posts !== null ? ` / ${progress.target_posts}` : ''} 篇已发布`
-      : '内容产出归属待确认';
+      : `内容产出归属待确认${progress.target_posts !== null ? ` / 目标 ${progress.target_posts} 篇` : ''}`;
     const progressText = g.spec.type === 'lead_generation' ? leadProgress : g.spec.type === 'content_campaign' ? contentProgress
       : g.spec.type === 'reporting' ? '报告进度见任务详情' : `${leadProgress} · ${contentProgress}`;
     const models = goalScopeSummary(g.spec, dealer);
