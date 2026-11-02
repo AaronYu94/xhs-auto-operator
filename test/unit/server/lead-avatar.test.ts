@@ -15,7 +15,7 @@ const AVATAR = 'https://sns-avatar-qc.xhscdn.com/avatar/abc123?imageView2/2/w/54
 
 function render(ctx: TestContext, dealerId: string): string {
   const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
-  const rc = { query: new URLSearchParams({ dealer: dealerId }), req: { headers: {} }, operator: 'op' } as unknown as RequestContext;
+  const rc = { query: new URLSearchParams({ dealer: dealerId, view:'all' }), req: { headers: {} }, operator: 'op' } as unknown as RequestContext;
   return String(leadsPage(env, rc).html);
 }
 

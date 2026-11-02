@@ -15,10 +15,10 @@ test('scope identity is visible and forms/status toggles preserve task, dates, a
   const rc = { query, req: { headers: {} }, operator: 'op' } as unknown as RequestContext;
   const html = String(leadsPage(env, rc).html);
   assert.match(html, /当前范围/);
-  assert.match(html, /任务：/);
+  assert.match(html, /0 位客户/);
   assert.match(html, /入库日期：2026-09-12 至 2026-09-12/);
   assert.match(html, /name="closed" value="1"/);
-  assert.match(html, /<option value="run_scope_test" selected>/);
+  assert.match(html, /name="workflow_run_id" value="run_scope_test"/);
   assert.match(html, /name="brand" value="BMW"/);
   const link = (label: string) => new URL(html.match(new RegExp(`href="([^"]*)">${label}</a>`))![1].replaceAll('&amp;', '&'), 'http://test');
   const open = link('只看进行中');
@@ -26,7 +26,7 @@ test('scope identity is visible and forms/status toggles preserve task, dates, a
   assert.equal(open.searchParams.get('discovered_from'), '2026-09-12');
   assert.equal(open.searchParams.get('brand'), 'BMW');
   assert.equal(open.searchParams.get('search_term'), '本次搜索');
-  assert.match(html,/name="workflow_run_id" data-lead-task-filter/);
+  assert.match(html,/name="workflow_run_id"/);
   assert.match(html,/name="search_term"/);
   assert.equal(open.searchParams.has('closed'), false);
   assert.equal(open.searchParams.has('stage'), false);

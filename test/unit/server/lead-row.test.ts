@@ -23,7 +23,7 @@ function rows(ctx: TestContext, dealerId: string): string {
 
 function render(ctx: TestContext, dealerId: string): string {
   const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
-  const rc = { query: new URLSearchParams({ dealer: dealerId }), req: { headers: {} }, operator: 'op' } as unknown as RequestContext;
+  const rc = { query: new URLSearchParams({ dealer: dealerId, view:'all' }), req: { headers: {} }, operator: 'op' } as unknown as RequestContext;
   return String(leadsPage(env, rc).html);
 }
 

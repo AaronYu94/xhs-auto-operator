@@ -1,3 +1,4 @@
+import { leadTaskBatches } from '../lead-task-batches.ts';
 import { LEAD_ORIGINS_SQL, taskTitle } from '../lead-origins.ts';
 import { contactVersion } from '../../skills/operations/crm/contact.ts';
 import { messageQueueBucket } from '../message-queue.ts';
@@ -273,7 +274,7 @@ const ROW_COLUMNS = ['客户与意向', '搜索词与来源任务', '跟进与�
  * (`/media/xhs-image`, xhscdn only); when the platform never showed an avatar the circle keeps the first character of
  * the name, so an unknown face never looks like a stock photo.
  */
-function leadRow(c: LeadCardView, dealerId: string, nowMs: number, tz: string, returnTo = ''): string {
+function leadRow(c: LeadCardView, dealerId: string, nowMs: number, tz: string, returnTo = '', taskScoped = false): string {
   const hot = c.tier === 'high_intent' || c.tier === 'immediate';
   const status = rowStatus(c);
   const nextLabel = c.suppressed || ['LOST', 'WON'].includes(c.stage) ? '查看记录' : c.stage === 'APPOINTMENT' ? '查看预约' : ['REPLIED', 'SALES_QUALIFIED', 'CONTACT_ACQUIRED', 'VISITED', 'NEGOTIATING'].includes(c.stage) ? '跟进客户' : c.outreach_status === 'READY_FOR_REVIEW' ? '审核私信' : c.stage === 'OUTREACH_READY' && !c.outreach_status ? '核对记录' : !c.assigned_account ? '查看并分配' : '查看跟进';
@@ -287,15 +288,15 @@ function leadRow(c: LeadCardView, dealerId: string, nowMs: number, tz: string, r
   // a note's own text already IS the quote: repeating its title in the source column says nothing
   const title = c.source.post_title && !quote.includes(c.source.post_title) ? c.source.post_title : '';
   const post = title ? `${esc(sourceType)}《${esc(title)}》` : esc(sourceType);
-  const originLine = (o: LeadCardView['origins'][number]) => `<div class="lead-origin-match"><strong>${o.query_text ? `搜索词「${esc(o.query_text)}」` : '未记录搜索词'}</strong><div>${o.workflow_run_id ? `<a class="link" href="${esc(href('/leads', { ...Object.fromEntries(new URLSearchParams(returnTo.split('?')[1] ?? '')), dealer: dealerId, workflow_run_id: o.workflow_run_id, search_term: undefined, offset: undefined }))}">${esc(sayHuman(o.task_title))}</a><span class="tiny muted"> · ${esc(fmtTime(o.task_started_at, tz, true))}</span>` : '未记录任务'}</div></div>`;
+  const originLine = (o: LeadCardView['origins'][number]) => `<div class="lead-origin-match"><strong>${o.query_text ? `搜索词「${esc(o.query_text)}」` : '未记录搜索词'}</strong>${taskScoped ? '' : `<div>${o.workflow_run_id ? `<a class="link" href="${esc(href('/leads', { ...Object.fromEntries(new URLSearchParams(returnTo.split('?')[1] ?? '')), dealer: dealerId, workflow_run_id: o.workflow_run_id, goal_id:undefined, search_term: undefined, offset: undefined }))}">${esc(sayHuman(o.task_title))}</a><span class="tiny muted"> · ${esc(fmtTime(o.task_started_at, tz, true))}</span>` : '未记录任务'}</div>`}</div>`;
   return `<div class="lead-row${hot ? ' is-hot' : ''}">
   <div class="lead-customer">
     <div class="lead-identity">${avatar(c.username, c.avatar_url)}<a class="lead-open primary" aria-label="${esc(`查看${c.username}的线索`)}" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}">${esc(c.username)}</a><span class="small">${esc(followUpLabel(c))}</span></div>
-    <a class="lead-row-quote" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}">${esc(quote || '（还没有保存该范围的客户原话）')}</a>
+    <a class="lead-row-quote" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}">${esc(chips.join('；') || quote || '（还没有保存该范围的客户原话）')}</a>
     <div class="small muted">${facts.map(esc).join(' · ')}${c.has_phone ? ' · 已获手机' : ''}${c.has_wechat ? ' · 已获微信' : ''}</div>
     <details class="lead-reason-details"><summary>意向 ${esc(Math.round(c.score))} · ${esc(TIER[c.tier][0])} · 查看依据与完整原话</summary><p>${esc(c.original_signal)}</p><p>${esc([...chips, ...restChips].join('；') || '暂无更多依据')}</p></details>
   </div>
-  <div class="lead-col-origin">${c.origins[0] ? originLine(c.origins[0]) : '<strong>未记录搜索词</strong><div>未记录任务</div>'}${c.origins.length > 1 ? `<details><summary>更多匹配（${c.origins.length - 1}）</summary>${c.origins.slice(1).map(originLine).join('')}</details>` : ''}<div class="tiny muted">${post}${c.source.url ? ` · ${sourceLink(c.source.url, '原帖')}` : ''}</div></div>
+  <div class="lead-col-origin">${c.origins[0] ? originLine(c.origins[0]) : `<strong>未记录搜索词</strong>${taskScoped ? '' : '<div>未记录任务</div>'}`}${c.origins.length > 1 ? `<details><summary>更多匹配（${c.origins.length - 1}）</summary>${c.origins.slice(1).map(originLine).join('')}</details>` : ''}<div class="tiny muted">${post}${c.source.url ? ` · ${sourceLink(c.source.url, '原帖')}` : ''}</div></div>
   <div class="lead-followup"><strong class="is-${status.tone}">${esc(status.text)}</strong><span class="small muted">${esc(LEAD_STAGE[c.stage][0])}</span><span class="lead-account small muted">${c.assigned_account ? `${avatar(c.assigned_account.nickname,c.assigned_account.avatar_url,'avatar-sm')}${esc(c.assigned_account.nickname)}` : '未分配'}</span><a class="link small" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}${actionAnchor}">${nextLabel}</a></div>
 </div>`;
 }
@@ -304,20 +305,29 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
   const { ctx } = env.runtime;
   const { dealer, dealers } = resolveDealer(ctx, rc);
   if (!dealer) return renderPage(env, rc, { title: '线索', active: 'leads', dealer: null, dealers, h1: '线索', subtitle: '尚未配置门店', body: noDealerBody() });
+  const originalQuery = new URLSearchParams(rc.query);
+  const customerKeys = ['goal_id','q','tier','location','stage','contact','search_term','discovered_from','discovered_to','account_id','brand','model','from','to','data_mode','actor_type','source_type'];
+  const taskMode = rc.query.get('view') !== 'all' && (rc.query.has('workflow_run_id') || rc.query.get('view') === 'tasks' || !customerKeys.some(key => rc.query.has(key)));
+  const batches = taskMode ? leadTaskBatches(ctx,dealer.id,rc.query) : null;
+  const effective = new URLSearchParams(rc.query);
+  if (taskMode && !effective.has('workflow_run_id') && effective.get('collapsed') !== '1' && batches?.items[0]) effective.set('workflow_run_id',batches.items[0].id);
+  if (taskMode) effective.set('view','tasks');
+  rc = {...rc,query:effective};
   const q = inboxQueryFrom(rc, dealer.id);
   const counts = { total: 0 };
-  const cards = leadInbox(ctx, q, counts);
+  const cards = taskMode && !q.workflow_run_id ? [] : leadInbox(ctx, q, counts);
   const nowMs = ctx.clock.now().getTime();
   const f = q.filters;
   // Only filters that can actually split this store's leads are shown; the rest live under 更多筛选 (and always appear
   // when they carry a value, so a filter from a bookmarked URL can still be seen and cleared).
   const variants = filterVariants(ctx, dealer.id, q.open_only !== false);
   const tz = dealerTz(dealer);
-  const tasks = ctx.db.table('workflow_runs').query(`dealer_id=? AND (workflow='lead_discovery' OR id IN (SELECT workflow_run_id FROM workflow_signal_hits WHERE dealer_id=?) OR id=?)`, [dealer.id,dealer.id,q.workflow_run_id ?? ''], { orderBy: 'started_at DESC' });
-  const terms = ctx.db.all<{query_text:string}>(`SELECT DISTINCT o.query_text FROM (${LEAD_ORIGINS_SQL}) o JOIN leads l ON l.id=o.lead_id WHERE l.dealer_id=? AND o.query_text IS NOT NULL ${q.workflow_run_id ? 'AND o.workflow_run_id=?' : ''} ${q.goal_id ? 'AND o.workflow_run_id IN (SELECT id FROM workflow_runs WHERE dealer_id=? AND goal_id=?)' : ''} ORDER BY o.query_text`, dealer.id,...(q.workflow_run_id ? [q.workflow_run_id] : []),...(q.goal_id ? [dealer.id,q.goal_id] : [])).map(r => r.query_text);
+  const tasks = ctx.db.table('workflow_runs').query(`dealer_id=? AND (workflow='lead_discovery' OR id IN (SELECT workflow_run_id FROM workflow_signal_hits WHERE dealer_id=?) OR id=?)`, [dealer.id,dealer.id,q.workflow_run_id ?? ''], { orderBy: 'started_at DESC', limit: 50 });
+  if (q.workflow_run_id && !tasks.some(t => t.id === q.workflow_run_id)) tasks.unshift(ctx.db.table('workflow_runs').require(q.workflow_run_id));
+  const terms = ctx.db.all<{query_text:string}>(`SELECT DISTINCT o.query_text FROM (${LEAD_ORIGINS_SQL}) o JOIN leads l ON l.id=o.lead_id WHERE l.dealer_id=? AND o.query_text IS NOT NULL ${q.workflow_run_id ? 'AND o.workflow_run_id=?' : ''} ${q.goal_id ? 'AND o.workflow_run_id IN (SELECT id FROM workflow_runs WHERE dealer_id=? AND goal_id=?)' : ''} ORDER BY o.query_text LIMIT 100`, dealer.id,...(q.workflow_run_id ? [q.workflow_run_id] : []),...(q.goal_id ? [dealer.id,q.goal_id] : [])).map(r => r.query_text);
   if (q.search_term && !terms.includes(q.search_term)) terms.push(q.search_term);
   const bar = [
-    `<label>来源任务<select name="workflow_run_id" data-lead-task-filter aria-label="来源任务">${options(tasks.map(t => t.id), q.workflow_run_id, id => { const run = tasks.find(t => t.id === id)!; return `${taskTitle(ctx,run)} · ${fmtTime(run.started_at,tz,true)}`; }, '全部任务的线索池')}</select></label>`,
+    ...(taskMode ? [`<input type="hidden" name="workflow_run_id" value="${esc(q.workflow_run_id ?? '')}">`] : [`<label>来源任务<select name="workflow_run_id" data-lead-task-filter aria-label="来源任务">${options(tasks.map(t => t.id), q.workflow_run_id, id => { const run = tasks.find(t => t.id === id)!; return `${taskTitle(ctx,run)} · ${fmtTime(run.started_at,tz,true)}`; }, '全部任务的线索池')}</select></label>`]),
     `<label>搜索词<select name="search_term" aria-label="搜索词">${options(terms,q.search_term,x => x,'全部搜索词')}</select></label>`,
     `<input type="text" name="q" value="${esc(q.q ?? '')}" placeholder="用户 / 原话 / 车型" aria-label="搜索">`,
     `<select name="tier" aria-label="分层">${options(SCORE_TIERS, q.tier, (t) => TIER[t][0], '全部分层')}</select>`,
@@ -339,7 +349,7 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
   const openQuery = new URLSearchParams(rc.query);
   for (const key of ['closed', 'stage', 'offset']) openQuery.delete(key);
   const scopeParts: string[] = [];
-  if (q.workflow_run_id) {
+  if (q.workflow_run_id && (!taskMode || !batches?.items.some(t => t.id === q.workflow_run_id))) {
     const run = ctx.db.table('workflow_runs').require(q.workflow_run_id);
     scopeParts.push(`任务：${taskTitle(ctx,run)} · ${fmtTime(run.started_at,tz,true)}`);
   }
@@ -348,18 +358,19 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
   if (q.discovered_from || q.discovered_to) scopeParts.push(`入库日期：${q.discovered_from ?? '不限起始'} 至 ${q.discovered_to ?? '不限结束'}`);
   const scopeQuery = new URLSearchParams(rc.query);
   for (const key of ['workflow_run_id', 'search_term', 'goal_id', 'discovered_from', 'discovered_to', 'offset']) scopeQuery.delete(key);
+  scopeQuery.set('view','all');
   const scopeNotice = scopeParts.length ? `<div class="row small lead-scope" aria-label="当前线索范围"><strong>当前范围</strong><span>${esc(scopeParts.join(' · '))}</span><a class="link" href="${esc(href('/leads', Object.fromEntries(scopeQuery)))}">移除范围</a></div>` : '';
   const filters = `<form class="filters" method="get" action="/leads">
   <input type="hidden" name="dealer" value="${esc(dealer.id)}">
-  ${['goal_id', 'discovered_from', 'discovered_to', 'closed', 'account_id', 'brand', 'model', 'from', 'to', 'data_mode', 'actor_type', 'limit'].map(key => rc.query.get(key) ? `<input type="hidden" name="${key}" value="${esc(rc.query.get(key)!)}">` : '').join('')}
+  ${['view', 'task_q', 'task_state', 'task_offset', 'goal_id', 'discovered_from', 'discovered_to', 'closed', 'account_id', 'brand', 'model', 'from', 'to', 'data_mode', 'actor_type', 'limit'].map(key => rc.query.get(key) ? `<input type="hidden" name="${key}" value="${esc(rc.query.get(key)!)}">` : '').join('')}
   ${bar.join('\n  ')}
   <select name="contact" aria-label="联系方式">${options(['any', 'phone', 'wechat', 'none'] as const, q.contact, x => ({any:'已有联系方式',phone:'已获手机',wechat:'已获微信',none:'未留联系方式'}[x]), '全部留资状态')}</select>
   <button class="btn btn-ink btn-sm" type="submit">筛选</button>
-  <a class="btn btn-ghost btn-sm" href="${esc(href('/leads', { dealer: dealer.id }))}">清除</a>
+  <a class="btn btn-ghost btn-sm" href="${esc(href('/leads', { dealer: dealer.id, view: taskMode ? 'tasks' : 'all', workflow_run_id:q.workflow_run_id }))}">清除</a>
   ${
     q.open_only === false || f.stage
       ? `<a class="btn btn-ghost btn-sm" href="${esc(href('/leads', Object.fromEntries(openQuery)))}">只看进行中</a>`
-      : `<a class="btn btn-ghost btn-sm" href="${esc(href('/leads', { ...Object.fromEntries(rc.query), closed: '1' }))}">显示已流失 / 已成交（${esc(closedCount(ctx, dealer.id))}）</a>`
+      : `<a class="btn btn-ghost btn-sm" href="${esc(href('/leads', { ...Object.fromEntries(rc.query), closed: '1' }))}">显示已流失 / 已成交${taskMode ? '' : `（${esc(closedCount(ctx, dealer.id))}）`}</a>`
   }
   ${
     more.length
@@ -370,22 +381,31 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
   const prev = q.offset > 0 ? `<a class="btn btn-ghost btn-sm" href="${esc(href('/leads', { ...Object.fromEntries(rc.query), offset: Math.max(0, q.offset - q.limit) }))}">上一页</a>` : '';
   const next = q.offset + cards.length < counts.total ? `<a class="btn btn-ghost btn-sm" href="${esc(href('/leads', { ...Object.fromEntries(rc.query), offset: q.offset + q.limit }))}">下一页</a>` : '';
   // Filters, the extra filters and the legend used to sit on three separate lines above the list. They are one row.
-  const body = `${sectionHead(q.workflow_run_id || q.goal_id ? '任务线索' : '全部任务的线索池', {
+  const resultsBody = `${sectionHead(q.workflow_run_id || q.goal_id ? '任务线索' : '全部任务的线索池', {
     live: false,
     help: ['每条线索都留着他自己说过的原话、原帖链接，和判断的依据。', '关掉的线索不会删掉，点「显示已流失 / 已成交」还能看到。'],
     right: legend(ctx, dealer.id),
   })}
 ${scopeNotice}
-${filters}
-<p class="small muted lead-count-summary">${q.workflow_run_id || q.goal_id ? '当前任务范围' : '全部任务池'}${q.search_term ? ` · 搜索词「${esc(q.search_term)}」` : ''} · 筛选结果 ${counts.total} 位 · 本页 ${cards.length} 条</p>
-${cards.length ? `<div class="lead-list"><div class="lead-head">${ROW_COLUMNS.map((h) => `<span>${esc(h)}</span>`).join('')}</div>${cards.map((c) => leadRow(c, dealer.id, nowMs, tz, href('/leads', Object.fromEntries(rc.query)))).join('')}</div>` : emptyState('没有符合条件的线索。')}
+${taskMode ? `<details class="task-result-filters"${customerKeys.some(key => originalQuery.has(key)) ? ' open' : ''}><summary>筛选本次客户</summary>${filters}</details>` : filters}
+<p class="small muted lead-count-summary">${q.workflow_run_id || q.goal_id ? '当前任务范围（按当前开闭与筛选条件）' : '全部任务池'}${q.search_term ? ` · 搜索词「${esc(q.search_term)}」` : ''} · 筛选结果 ${counts.total} 位 · 本页 ${cards.length} 条</p>
+${cards.length ? `<div class="lead-list"><div class="lead-head">${(taskMode ? ['客户与意向','搜索词与出处','跟进与操作'] : ROW_COLUMNS).map((h) => `<span>${esc(h)}</span>`).join('')}</div>${cards.map((c) => leadRow(c, dealer.id, nowMs, tz, href('/leads', Object.fromEntries(rc.query)),taskMode)).join('')}</div>` : emptyState(taskMode && q.workflow_run_id ? '本次任务没有符合当前筛选的客户。可清除筛选，或显示已流失 / 已成交。' : '没有符合条件的线索。')}
 <div class="pager">${prev}${next}</div><style>.lead-list .lead-head,.lead-list .lead-row{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(140px,.55fr);gap:24px}.lead-list .lead-head span{display:block}.lead-list .lead-row{padding:18px 12px;align-items:start}.lead-list .lead-col-origin{display:block;min-width:0;overflow-wrap:anywhere}.lead-list .lead-identity{display:flex;align-items:center;gap:8px;margin-bottom:8px}.lead-list .lead-row-quote{display:block;white-space:normal;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;margin-bottom:6px}.lead-list .lead-followup{display:flex;flex-direction:column;gap:8px}.lead-list details{position:relative;z-index:2;margin-top:8px;font-size:var(--st-fs-meta)}.lead-list details p{white-space:pre-wrap;overflow-wrap:anywhere}.lead-list .lead-origin-match{line-height:1.7;margin-bottom:8px}.lead-list .lead-origin-match strong{font-size:var(--st-fs-body);color:var(--st-text)}.lead-account{display:flex;align-items:center;gap:6px}.lead-followup .is-stop{color:var(--st-bad)}.lead-followup .is-wait{color:var(--st-gold-ink)}.lead-customer{min-width:0}.lead-list .lead-open::after{display:none}.filters label{display:flex;flex-direction:column;gap:4px;font-size:var(--st-fs-meta)}.filters label select{max-width:360px;width:100%}@media(max-width:900px){.lead-list .lead-head{display:none}.lead-list .lead-row{grid-template-columns:minmax(0,1fr);gap:14px;padding:18px 0}.lead-list .lead-col-origin{display:block;grid-column:auto;grid-row:auto}.lead-list .lead-followup{padding-top:10px;border-top:1px solid var(--st-line)}.lead-list .lead-followup a{display:inline-flex;min-height:36px;align-items:center}.filters label{width:100%}.filters label select{max-width:none}}</style>`;
+  const allLink = href('/leads',{dealer:dealer.id,view:'all'});
+  const taskLink = (id?: string, collapsed = false) => href('/leads',{dealer:dealer.id,view:'tasks',task_q:originalQuery.get('task_q') || undefined,task_state:originalQuery.get('task_state') || undefined,task_offset:originalQuery.get('task_offset') || undefined,workflow_run_id:id,collapsed:collapsed ? '1' : undefined});
+  const selected = q.workflow_run_id;
+  const selectedOutside = selected && !batches?.items.some(t=>t.id===selected);
+  const nav = `<nav class="toolbar" aria-label="客户视图"><a class="link" href="${esc(taskLink())}"${taskMode ? ' aria-current="page"' : ''}>搜索任务</a><a class="link" href="${esc(allLink)}"${!taskMode ? ' aria-current="page"' : ''}>全部客户（含历史来源）</a><span class="spacer"></span><a class="btn btn-primary btn-sm" href="${esc(href('/operations',{dealer:dealer.id}))}#new-plan">新建寻客任务</a></nav>`;
+  const taskToolbar = batches ? `<form class="filters task-toolbar" method="get" action="/leads"><input type="hidden" name="dealer" value="${esc(dealer.id)}"><input type="hidden" name="view" value="tasks"><input name="task_q" value="${esc(batches.search)}" placeholder="搜索任务名称" aria-label="搜索任务名称"><select name="task_state" aria-label="任务执行状态">${options(['PENDING','RUNNING','SUCCEEDED','FAILED','CANCELLED'],batches.state,k=>({PENDING:'等待执行',RUNNING:'执行中',SUCCEEDED:'执行结束',FAILED:'执行失败',CANCELLED:'已取消'}[k] ?? k),'全部执行状态')}</select><button class="btn btn-ink btn-sm">查找任务</button><a class="link" href="${esc(href('/leads',{dealer:dealer.id,view:'tasks'}))}">重置</a><span class="small muted">${batches.total} 次任务</span></form>` : '';
+  const batchHtml = batches?.items.map(t => `<section class="lead-batch${selected===t.id ? ' is-selected' : ''}" aria-labelledby="batch-${esc(t.id)}"><div class="lead-batch-head"><time datetime="${esc(t.started_at)}">${esc(fmtTime(t.started_at,tz,true))}</time><div class="lead-batch-title"><h2 id="batch-${esc(t.id)}">${esc(t.title)}</h2><span class="small muted">${t.customer_count} 位客户 · ${esc(t.outcome_label)}${t.summary ? ' · '+esc(t.summary) : ''}</span></div><a class="btn btn-ghost btn-sm" aria-expanded="${selected===t.id}" href="${esc(selected===t.id ? taskLink(undefined,true) : taskLink(t.id))}">${selected===t.id ? '收起' : '查看本次客户'}</a></div>${selected===t.id ? `<div class="lead-batch-results">${t.customer_count===0 ? `<p class="small muted">本次任务未关联客户。${esc(t.problem ?? '')} <a class="link" href="${esc(t.next_action.href)}">${esc(t.next_action.label)}</a></p>` : ''}${resultsBody}</div>` : ''}</section>`).join('') ?? '';
+  const taskPager = batches ? `<nav class="pager" aria-label="任务分页">${batches.offset ? `<a class="btn btn-ghost btn-sm" href="${esc(href('/leads',{...Object.fromEntries(originalQuery),dealer:dealer.id,view:'tasks',workflow_run_id:undefined,task_offset:Math.max(0,batches.offset-batches.limit)}))}">上一页任务</a>` : ''}${batches.offset+batches.items.length<batches.total ? `<a class="btn btn-ghost btn-sm" href="${esc(href('/leads',{...Object.fromEntries(originalQuery),dealer:dealer.id,view:'tasks',workflow_run_id:undefined,task_offset:batches.offset+batches.limit}))}">下一页任务</a>` : ''}</nav>` : '';
+  const body = nav + (taskMode ? taskToolbar + (selectedOutside ? `<section class="lead-batch is-selected"><h2>当前指定任务</h2>${resultsBody}</section>` : '') + batchHtml + (!batches?.items.length ? `<p>没有符合条件的搜索任务。历史客户仍可在 <a class="link" href="${esc(allLink)}">全部客户</a> 查看。</p>` : '') + taskPager : resultsBody) + `<style>.lead-batch{border-bottom:1px solid var(--st-line);padding:22px 0}.lead-batch-head{display:flex;align-items:center;gap:24px}.lead-batch-head time{color:var(--st-muted);font-size:var(--st-fs-meta);width:120px;flex-shrink:0;font-variant-numeric:tabular-nums}.lead-batch-title{flex:1;min-width:0}.lead-batch-title h2{font-size:var(--st-fs-head);margin:0 0 6px;overflow-wrap:anywhere}.lead-batch.is-selected>.lead-batch-head h2{color:var(--st-accent)}.lead-batch-results{margin-top:20px}.lead-batch-results>.section-head{display:none}.lead-batch-results>.filters{padding-block:10px}.lead-batch-results .lead-row{padding:14px 12px}.lead-batch-results .lead-identity{margin-bottom:4px}.lead-batch-results .lead-row-quote{margin-bottom:4px}.lead-batch-results .lead-followup{gap:4px}.task-toolbar{margin-block:8px 0}.lead-batch-results .lead-origin-match{margin-bottom:4px}@media(max-width:900px){.lead-batch-head{flex-wrap:wrap;gap:12px}.lead-batch-head time{width:auto}.lead-batch-title{flex-basis:70%;order:-1}.lead-batch-head .btn{margin-left:auto;min-height:44px}.lead-batch-results .lead-row{padding:16px 0}.lead-batch-results .lead-col-origin:before{content:'搜索词与出处';display:block;color:var(--st-muted);font-size:var(--st-fs-meta);margin-bottom:4px}.lead-batch-results .lead-followup a{min-height:44px}}</style>`;
   return renderPage(env, rc, {
     title: '线索',
     active: 'leads',
     dealer,
     dealers,
-    h1: '线索',
+    h1: taskMode ? '搜索任务' : '全部客户',
     help: [
       '这里是系统在小红书上找到的、看起来正在买车的人，按有多少可能成交排好了队。',
       '每个人都留着他自己说过的原话和原帖链接，点进去能看到系统凭什么这么判断。',
