@@ -1,3 +1,4 @@
+import { conversationContext } from './conversation-context.ts';
 import { getTaskLeadResults } from '../lead-task-results.ts';
 import { MESSAGE_QUEUE_FILTERS, messageQueue, messageQueueBucket, type QueuedMessage } from '../message-queue.ts';
 import { isRecentCheck } from './connection-state.ts';
@@ -77,6 +78,7 @@ interface Person {
 const inReview = (p: Person): boolean => Boolean(p.queue?.some(m => m.bucket === 'review'));
 
 interface ThreadEntry {
+  id?: string;
   at: string;
   side: 'in' | 'out';
   text: string;
@@ -270,6 +272,7 @@ function threadEntries(ctx: AppContext, leadId: string, conversationId: string |
   if (conversationId) {
     for (const m of ctx.db.table('conversation_messages').findMany({ conversation_id: conversationId }, { orderBy: 'created_at ASC' })) {
       entries.push({
+        id: m.id,
         at: m.created_at,
         side: m.direction === 'inbound' ? 'in' : 'out',
         text: m.content,
@@ -342,7 +345,7 @@ function dayDivider(dateKey: string): string {
 }
 
 function bubble(e: ThreadEntry, p: Person, _accountAvatar: string | null, tz: string): string {
-  return `<div class="im-msg is-${e.side}"><div class="im-msg-body"><div class="cv-message-by">${esc(e.side === 'in' ? p.username : p.account)}</div><div class="im-bubble">${esc(e.text)}</div><div class="im-msg-meta"><time datetime="${esc(e.at)}">${esc(fmtTime(e.at, tz))}</time>${e.note ? ` · ${e.note}` : ''}</div></div></div>`;
+  return `<div${e.id ? ` id="message-${esc(e.id)}"` : ''} class="im-msg is-${e.side}"><div class="im-msg-body"><div class="cv-message-by">${esc(e.side === 'in' ? p.username : p.account)}</div><div class="im-bubble">${esc(e.text)}</div><div class="im-msg-meta"><time datetime="${esc(e.at)}">${esc(fmtTime(e.at, tz))}</time>${e.note ? ` · ${e.note}` : ''}</div></div></div>`;
 }
 
 function draftEditor(ctx: AppContext, draft: ConversationMessage, dealerId: string, accountId: string, open: boolean, tz: string): string {
@@ -382,6 +385,7 @@ function threadPane(ctx: AppContext, p: Person, dealerId: string, tz: string, no
   return `<section class="im-main" aria-label="与${esc(p.username)}的对话">
     <header class="im-head"><a class="im-back" href="${esc(backUrl)}">返回会话</a>${avatarHtml(p.username, p.avatar_url)}<div class="im-head-body"><h2 class="im-head-name">${esc(p.username)} ${leadStagePill(p.stage)} ${ctx.db.table('leads').get(p.lead_id)?.contact.phone ? pill('已获手机', 'green') : ''} ${ctx.db.table('leads').get(p.lead_id)?.contact.wechat ? pill('已获微信', 'green') : ''} ${p.suppressed ? pill('勿扰', 'red') : ''}</h2><div class="im-head-meta">联系账号：${esc(p.account)} · ${esc(ago(p.at, nowMs))}更新</div></div><a class="btn btn-ghost btn-sm cv-lead-link" href="${leadUrl}">查看线索</a></header>
     ${p.needs_human ? `<div class="im-handoff"><div><strong>需要销售跟进</strong><p>${esc(p.handoff_reason || '这条对话需要人工判断，请查看客户记录后跟进。')}</p></div><a href="${leadUrl}">处理线索 →</a></div>` : ''}
+    ${conversation ? conversationContext(ctx, conversation.id, dealerId, tz) : ''}
     ${conversation ? `<details class="cv-context"><summary>客户需求<span>需求与预约</span></summary><div class="cv-context-body">${slotsKv(conversation.slots)}${appointments.length ? `<div class="cv-appointments">${appointments.map(a => `<p>${appointmentStatusPill(a.status)} ${esc(a.vehicle_interest)} · ${esc(a.scheduled_for ? fmtTime(a.scheduled_for, tz) : a.time_text ?? '时间待定')}</p>`).join('')}</div>` : ''}<p class="cv-draft-hint">${conversation.ai_turns > 0 ? `已记录 ${conversation.ai_turns} 次回复` : '尚无已发出的 Rovi 回复'} · <a href="${leadUrl}">完整客户资料</a></p></div></details>` : ''}
     <div class="im-thread" data-scroll-bottom tabindex="0" role="region" aria-label="对话记录">${thread || (p.said ? `<div class="im-msg is-in"><div class="im-msg-body"><div class="cv-message-by">${esc(p.username)} · 在小红书公开留言</div><div class="im-bubble">${esc(p.said)}</div></div></div>` : '<div class="cv-thread-empty"><strong>还没有消息记录</strong><p>登记客户原话后，往来记录会保留在这里。</p></div>')}${p.waiting ? '<p class="cv-waiting">私信已发出，等待客户回复。收到回复后，请在下方登记原话。</p>' : ''}</div>
     <div class="cv-workbench">${!p.suppressed ? (p.outreach_rows ?? (p.outreach ? [p.outreach] : [])).map(o=>outreachEditor(ctx, {...p,outreach:o})).join('') : ''}<div class="cv-reply-queue">${!p.suppressed && drafts.length ? `<div class="cv-workbench-title"><span>待处理回复</span><span>${drafts.length} 份草稿</span></div>${drafts.map((d,i) => draftEditor(ctx,d,dealerId,p.account_id,i===drafts.length-1,tz)).join('')}` : ''}${archived.length ? `<details class="cv-retired"><summary>已停止使用的草稿 · ${archived.length} 份</summary><p>以下文字未发送，仅保留记录。</p>${archived.map(e => `<div><time>${esc(fmtTime(e.at, tz))}</time><p>${esc(e.text)}</p></div>`).join('')}</details>` : ''}</div>${composer(ctx, p, drafts.length === 0 && !p.outreach)}</div>

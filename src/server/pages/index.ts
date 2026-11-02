@@ -8,6 +8,7 @@ import { conversationDetailPage, conversationsPage } from './conversations.ts';
 import { intelPage } from './intel.ts';
 import { leadDetailPage, leadsPage } from './leads.ts';
 import { overviewPage } from './overview.ts';
+import { knowledgePage } from './knowledge.ts';
 import { setupPage } from './setup.ts';
 import { vehicleDetailPage, vehiclesPage } from './vehicles.ts';
 import type { PageEnv } from './shell.ts';
@@ -31,5 +32,6 @@ export function registerPages(router: Router, env: PageEnv): void {
   router.get('/intel', (rc) => intelPage(env, rc));
   router.get('/system', (rc) => systemPage(env, rc));
   router.get('/system/runs/:id', (rc) => runDetailPage(env, rc));
+  router.get('/knowledge', (rc) => knowledgePage(env, rc));
   router.get('/setup', (rc) => setupPage(env, rc));
 }

@@ -1,3 +1,4 @@
+import { KNOWLEDGE_CSS, KNOWLEDGE_JS } from './knowledge-assets.ts';
 import { GOAL_PREVIEW_JS } from './goal-preview-js.ts';
 import { SHADCN_CONSOLE_CSS, BUSINESS_SHELL_CSS } from './shadcn-console-css.ts';
 import { ROVI_CSS } from './rovi-css.ts';
@@ -924,7 +925,7 @@ details.hint[open] .hint-body,details.breakdown[open]>*:not(summary){animation:s
   .data td{display:block;border:0;padding:3px 0}
   .msg{max-width:92%}
 }
-` + WORKSPACE_CSS + CONVERSATION_CSS + CONTENT_MEDIA_CSS + ACCOUNT_ONBOARDING_CSS + WORKERS_CSS + SHADCN_CONSOLE_CSS + BUSINESS_SHELL_CSS + SHELL_CSS + ROVI_CSS;
+` + WORKSPACE_CSS + KNOWLEDGE_CSS + CONVERSATION_CSS + CONTENT_MEDIA_CSS + ACCOUNT_ONBOARDING_CSS + WORKERS_CSS + SHADCN_CONSOLE_CSS + BUSINESS_SHELL_CSS + SHELL_CSS + ROVI_CSS;
 
 export const CONSOLE_JS = `(() => {
   'use strict';
@@ -1286,7 +1287,7 @@ export const CONSOLE_JS = `(() => {
     finally { button.disabled = false; }
   });
 })();
-` + GOAL_PREVIEW_JS + WORKSPACE_JS + CONVERSATION_JS + CONTENT_MEDIA_JS + ACCOUNT_ONBOARDING_JS + WORKERS_JS;
+` + KNOWLEDGE_JS + GOAL_PREVIEW_JS + WORKSPACE_JS + CONVERSATION_JS + CONTENT_MEDIA_JS + ACCOUNT_ONBOARDING_JS + WORKERS_JS;
 
 /** Content hash appended to asset URLs: a changed stylesheet or script is never served from a stale browser cache. */
 export const ASSET_VERSION = createHash('sha256').update(CONSOLE_CSS).update(CONSOLE_JS).update(SITE_CSS).update(SITE_JS).digest('hex').slice(0, 10);

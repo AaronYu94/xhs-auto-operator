@@ -215,3 +215,8 @@ duty editing uses the same choices. Fork explains its configuration-only boundar
 source account at confirmation; it never copies login credentials, customers or learned historical evidence.
 Preparation, phone verification, retryable identity reads, duplicate identity and cancellation have distinct feedback.
 The dialog uses native focus containment, restores its opener on close and stops polling when closed.
+
+### 知识资料与会话上下文（2026-11-02）
+设置 → 知识资料维护品牌共享与本店私有的文本/Markdown 来源。列表按逻辑文档显示最新版本，详情保留适用范围、来源位置、有效期、审核人和完整版本历史。编辑保存为新草稿；审核发布、归档各是独立明确操作。保存草稿不撤回先前已发布版本。试查资料展示真实检索的可引用原文、来源及缺资料 / 适用信息待补充 / 冲突状态；过期、归档、草稿不作为有效回复依据。来源和正文视为非可信文本，Markdown 保留为原文，不执行 HTML。
+
+对话的「当前需求与跟进」展示持久化的当前需求、带原话定位的变更历史、待答与已答问题、保留的引用版本和人工跟进说明。ready（已备答未发出）、deferred（待继续跟进）仍计入待答；仅 answered 表示实际确认发送。历史引用不是对当前有效性的保证，发送前仍由业务层重新校验。「记录已处理 / 重新跟进」要求说明，调用带门店范围的审计接口，不改变问题是否答复，也不发送消息。

@@ -1299,3 +1299,20 @@ requires a nonempty actor/note and writes `conversation.handoff_resolved`/`conve
 Resolution changes follow-up ownership only: it never fabricates an answer, marks questions answered,
 revalidates an old draft, or sends a message. Pre-migration memory views expose existing slots and handoff;
 historical messages are not silently reprocessed or backfilled.
+
+### Knowledge and conversation-context console (layered brain Task 3)
+`/knowledge?dealer=...` is reachable under Settings. `GET/POST /api/dealers/:id/knowledge-library`
+list accessible revision history / save an immutable draft; `POST /:knowledgeId/publish` and
+`POST /:knowledgeId/archive` invoke the existing audited transitions. `POST /search` validates
+`KnowledgeQuery` and returns `{result: KnowledgeRetrieval}`. No HTTP handler duplicates retrieval,
+applicability, authority or storage rules. Bodies are bounded and validated; review identity comes from
+`rc.actor`, never client input. The existing authenticated session / same-origin CSRF pipeline applies.
+UTF-8 text/Markdown import runs locally, retains literal text, then uses the same draft-save route.
+
+`POST /api/conversations/:id/handoff/resolve?dealer=...` and `/reopen?dealer=...` require a nonblank
+`note` and both lead/account dealer ownership before calling the audited memory exports. The existing
+conversation detail API adds `memory`. Context UI reads those exports and stored grounding, counts all
+question statuses except `answered` as outstanding, and links history to retained message IDs and source
+revisions. Handoff actions never mark questions delivered or send a message. No runtime dependency,
+production fixture, scheduler or automatic outbound behavior is added. Local simulation fixture:
+`scripts/knowledge-demo-fixture.ts`, guarded CLI requiring an explicit `/tmp` database and opt-in.

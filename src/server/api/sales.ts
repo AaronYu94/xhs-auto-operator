@@ -34,6 +34,9 @@ import {
 } from '../../skills/operations/account-sessions/index.ts';
 import { getAccountsOverview } from '../../skills/operations/analytics/index.ts';
 import {
+  getConversationMemory,
+  resolveConversationHandoff,
+  reopenConversationHandoff,
   approveReply,
   sendReply,
   ingestJuguangLeads,
@@ -340,11 +343,23 @@ export function registerSalesRoutes(router: Router, runtime: ServerRuntime, opti
     const conversation = requireRow(ctx.db.table('conversations').get(rc.params.id), 'conversation', rc.params.id);
     return json({
       conversation,
+      memory: getConversationMemory(ctx, conversation.id),
       messages: ctx.db.table('conversation_messages').findMany({ conversation_id: conversation.id }, { orderBy: 'created_at ASC' }),
       lead: ctx.db.table('leads').get(conversation.lead_id) ?? null,
       account: ctx.db.table('xhs_accounts').get(conversation.account_id) ?? null,
       appointments: ctx.db.table('appointments').findMany({ lead_id: conversation.lead_id }, { orderBy: 'created_at DESC' }),
     });
+  });
+
+  // Handoff ownership is scoped explicitly; resolving never marks an answer delivered.
+  for (const action of ['resolve', 'reopen'] as const) router.post(`/api/conversations/:id/handoff/${action}`, async rc => {
+    const dealerId = dealerFromQuery(rc, ctx);
+    const conversation = requireRow(ctx.db.table('conversations').get(rc.params.id), 'conversation', rc.params.id);
+    const lead = ctx.db.table('leads').require(conversation.lead_id);
+    const owner = ctx.db.table('xhs_accounts').require(conversation.account_id);
+    if (lead.dealer_id !== dealerId || owner.dealer_id !== dealerId) throw new AppError('not_found', '当前门店未找到这条对话', 404);
+    const { note } = await readBody(rc, v.object({ note: v.string({ min: 1, max: 1000 }) }));
+    return json({ memory: (action === 'resolve' ? resolveConversationHandoff : reopenConversationHandoff)(ctx, conversation.id, rc.actor, note) });
   });
 
   router.post('/api/conversations/inbound', async (rc) => {

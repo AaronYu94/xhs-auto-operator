@@ -256,6 +256,6 @@ ${setupSteps(status, dealer.id)}
       'Rovi 对外说的每一句话都从这里和「车型」页取数据，这里填错了，外面就会说错。',
     ],
     subtitle: dealer.name,
-    body: `<nav class="sub-links" aria-label="设置分区"><a class="is-on" href="${esc(href('/setup', { dealer: dealer.id }))}">门店信息</a><a href="${esc(href('/workers', { dealer: dealer.id }))}">执行分工</a></nav>${body}`,
+    body: `<nav class="sub-links" aria-label="设置分区"><a class="is-on" href="${esc(href('/setup', { dealer: dealer.id }))}">门店信息</a><a href="${esc(href('/workers', { dealer: dealer.id }))}">执行分工</a><a href="${esc(href('/knowledge', { dealer: dealer.id }))}">知识资料</a></nav>${body}`,
   });
 }
