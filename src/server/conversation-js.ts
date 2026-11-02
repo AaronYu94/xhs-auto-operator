@@ -86,12 +86,26 @@ export const CONVERSATION_JS = String.raw`
       window.dispatchEvent(new CustomEvent('steer:batch-reviewed'));
       try {
         const response=await fetch(location.href,{credentials:'same-origin'});
-        if(response.ok){const fresh=new DOMParser().parseFromString(await response.text(),'text/html');
-          const tabs=page.querySelector('.im-tabs');const newTabs=fresh.querySelector('.im-tabs');if(tabs&&newTabs)tabs.replaceWith(newTabs);
-          page.querySelectorAll('[data-conversation-person]').forEach(row=>{const still=[...fresh.querySelectorAll('[data-conversation-person]')].some(x=>x.getAttribute('href')===row.getAttribute('href'));if(!still)row.remove();});
-          const count=page.querySelector('[data-conversation-count]');const newCount=fresh.querySelector('[data-conversation-count]');if(count&&newCount)count.textContent=newCount.textContent;
+        if(!response.ok) throw new Error('refresh failed');
+        const fresh=new DOMParser().parseFromString(await response.text(),'text/html');
+        const freshPage=fresh.querySelector('.cv');
+        if(!freshPage) throw new Error('missing conversation');
+        // Keep the batch result ledger, and replace every operational projection from the same fresh page.
+        for(const selector of ['.im-list-head','.im-tabs','.im-people','.cv-list-footer','.im > .im-main']) {
+          const current=page.querySelector(selector);const replacement=freshPage.querySelector(selector);
+          if(current && replacement) current.replaceWith(replacement);
         }
-      } catch {} executeBatch.hidden=true;batchAction=null;
+        const im=page.querySelector('.im');const freshIm=freshPage.querySelector('.im');
+        if(im && freshIm) im.className=freshIm.className;
+        for(const key of ['next','review']) {if(freshPage.dataset[key])page.dataset[key]=freshPage.dataset[key];else delete page.dataset[key];}
+        page.querySelectorAll('.cv-outreach textarea,.cv-draft textarea').forEach(fit);
+        page.querySelectorAll('[data-reply-draft]').forEach(draft=>{originals.set(draft,draft.querySelector('textarea').value);sync(draft);});
+        const all=page.querySelector('[data-batch-all]');if(all)all.checked=false;
+      } catch {
+        batchFeedback.append(document.createTextNode(' 最新会话状态未能刷新，请点「刷新列表」核对后再操作。'));
+        page.querySelectorAll('[data-outreach-action],[data-conversation-action]').forEach(button=>button.disabled=true);
+      }
+      executeBatch.hidden=true;batchAction=null;
     } catch(error) {batchFeedback.textContent='未确认全部结果，请刷新列表核对后再审核。'+error.message;executeBatch.hidden=true;batchAction=null;}
     finally {controls.forEach(x=>x.disabled=Boolean(x.closest('[data-completed]'))); batchFeedback.hidden=false;batchFeedback.focus();const n=page.querySelector('[data-batch-count]');if(n)n.textContent='已选 '+selectedBatch().length+' 条';}
   });
@@ -111,13 +125,12 @@ export const CONVERSATION_JS = String.raw`
     if (note) note.textContent = accountSelect.selectedOptions[0]?.dataset.inboundConsequence || '';
   });
   const search = page.querySelector('#conversation-search');
-  const rows = [...page.querySelectorAll('[data-conversation-person]')];
   function filter() {
     clearBatch();
     const query = search.value.trim().toLocaleLowerCase();
     page.querySelectorAll('[data-batch-item]').forEach(row=>row.hidden=!row.dataset.search.toLocaleLowerCase().includes(query));
     let count = 0;
-    for (const row of rows.filter(x=>x.isConnected)) { row.hidden = !row.dataset.search.toLocaleLowerCase().includes(query); if (!row.hidden) count++; }
+    for (const row of page.querySelectorAll('[data-conversation-person]')) { row.hidden = !row.dataset.search.toLocaleLowerCase().includes(query); if (!row.hidden) count++; }
     page.querySelector('#conversation-no-match').hidden = count > 0 || !query;
     page.querySelector('[data-conversation-count]').textContent = count + ' 个会话';
     const headingCount = page.querySelector('[data-conversation-header-count]');

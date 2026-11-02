@@ -540,5 +540,11 @@ it('account-filtered threads keep sent history, inbound account and outreach res
     const mixed=render(ctx,dealer,{lead:person.leadId,filter:'all'});
     const editor=mixed.match(new RegExp('<section[^>]*data-outreach="'+next.id+'"[\\s\\S]*?</section>'))![0];
     assert.match(editor,/由「甲负责账号」发送/);assert.match(editor,/确认已由「甲负责账号」发出/);assert.doesNotMatch(editor,/乙负责账号/);
+    ctx.db.table('outreach').update(next.id,{status:'READY_FOR_REVIEW',message:'待审核的甲账号私信'});
+    const review=render(ctx,dealer,{lead:person.leadId,filter:'review'});
+    const batch=review.match(/<details class="cv-batch">([\s\S]*?)<\/details>/)![1];
+    assert.match(batch,/甲负责账号/);assert.match(batch,/待审核的甲账号私信/);
+    assert.doesNotMatch(batch,/乙负责账号/);
+
   } finally {ctx.db.close();}
 });
