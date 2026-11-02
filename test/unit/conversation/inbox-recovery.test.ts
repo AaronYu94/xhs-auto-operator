@@ -117,12 +117,15 @@ it('migration scopes legacy raw IDs without inventing a successful poll checkpoi
   const ctx = createAppContext({ db: legacy, clock: s.ctx.clock });
   loadDealerFixture(ctx);
   ctx.db.table('leads').insert(old.lead);
-  ctx.db.table('conversations').insert(old.conversation);
-  const { provider_account_id: _scope, ...message } = old.message;
+  const { memory: _memory, ...conversation } = old.conversation;
+  const conversationColumns = Object.keys(conversation);
+  ctx.db.run(`INSERT INTO conversations (${conversationColumns.join(',')}) VALUES (${conversationColumns.map(() => '?').join(',')})`,
+    ...Object.values(conversation).map(value => typeof value === 'object' && value !== null ? JSON.stringify(value) : typeof value === 'boolean' ? Number(value) : value));
+  const { provider_account_id: _scope, grounding: _grounding, ...message } = old.message;
   const columns = Object.keys(message);
   ctx.db.run(`INSERT INTO conversation_messages (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`,
     ...Object.values(message).map(value => typeof value === 'object' && value !== null ? JSON.stringify(value) : value));
-  assert.deepEqual(ctx.db.migrate(), [23]);
+  assert.deepEqual(ctx.db.migrate(), [23, 24]);
   assert.deepEqual(ctx.db.migrate(), []);
   const replay = await processInboundMessage(ctx, input);
   assert.equal(replay.duplicate, true);

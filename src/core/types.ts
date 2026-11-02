@@ -334,6 +334,10 @@ export interface AssignmentCandidate {
 }
 
 export interface ConversationSlots {
+  brand?: string;
+  model_year?: number;
+  home_charging?: boolean;
+  usage?: string;
   model?: string;
   trim?: string;
   budget_min?: number;
@@ -1168,7 +1172,53 @@ export interface Outreach {
   updated_at: string;
 }
 
+export interface ConversationQuestion {
+  id: string;
+  message_id: string;
+  text: string;
+  kind: string;
+  status: 'open' | 'ready' | 'answered' | 'missing' | 'clarify' | 'conflict' | 'deferred';
+  context: ConversationSlots;
+  response: string | null;
+  facts: FactRef[];
+  draft_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConversationMemory {
+  version: number;
+  current: ConversationSlots;
+  latest_message_id: string | null;
+  latest_message_at: string | null;
+  history: { message_id: string; at: string; before: ConversationSlots; after: ConversationSlots }[];
+  questions: ConversationQuestion[];
+  handoff: { status: 'none' | 'open' | 'resolved'; summary: string; updated_at: string; actor: string | null; note: string | null };
+  updated_at: string;
+}
+
+export interface ConversationRetrievalEvidence {
+  question_id: string;
+  text: string;
+  topic?: string;
+  status: 'answered' | 'missing' | 'conflict' | 'clarify';
+  facts: FactRef[];
+  documents: { id: string; document_id: string; version: number; title: string; source: string; source_locator: string }[];
+  missing: string[];
+  conflicts: string[];
+}
+
+export interface ConversationReplyGrounding {
+  memory_version: number;
+  source_message_id: string;
+  context: ConversationSlots;
+  question_ids: string[];
+  retrievals: ConversationRetrievalEvidence[];
+}
+
 export interface Conversation {
+  /** Durable customer context; null on pre-memory conversations. */
+  memory?: ConversationMemory | null;
   id: string;
   lead_id: string;
   account_id: string;
@@ -1183,6 +1233,7 @@ export interface Conversation {
 }
 
 export interface ConversationMessage {
+  grounding?: ConversationReplyGrounding | null;
   id: string;
   conversation_id: string;
   direction: MessageDirection;

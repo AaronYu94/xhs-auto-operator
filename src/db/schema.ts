@@ -81,8 +81,8 @@ export const TABLE_META: Record<TableName, { json: readonly string[]; bool: read
   lead_scores: { json: ['components'], bool: [] },
   lead_assignments: { json: ['candidates'], bool: ['active'] },
   outreach: { json: ['personalization', 'fact_refs', 'guard_results'], bool: [] },
-  conversations: { json: ['slots'], bool: ['needs_human'] },
-  conversation_messages: { json: ['intents', 'extracted', 'fact_refs'], bool: [] },
+  conversations: { json: ['slots', 'memory'], bool: ['needs_human'] },
+  conversation_messages: { json: ['intents', 'extracted', 'fact_refs', 'grounding'], bool: [] },
   appointments: { json: [], bool: [] },
   conversions: { json: [], bool: [] },
   lead_stage_transitions: { json: [], bool: [] },
@@ -1051,5 +1051,9 @@ UPDATE conversation_messages SET provider_account_id = (
 DROP INDEX uq_message_provider;
 CREATE UNIQUE INDEX uq_message_provider_account ON conversation_messages(provider_account_id,provider_message_id)
  WHERE provider_message_id IS NOT NULL;
+` },
+  { version: 24, name: 'conversation_memory', sql: `
+ALTER TABLE conversations ADD COLUMN memory TEXT DEFAULT NULL;
+ALTER TABLE conversation_messages ADD COLUMN grounding TEXT DEFAULT NULL;
 ` },
 ];

@@ -27,6 +27,7 @@ import {
   rawSlice,
   type MappedText,
   type TextHit,
+  type TrimInfo,
 } from '../../../domain/automotive-lexicon.ts';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -516,6 +517,7 @@ export interface ExtractSlotsOptions {
   previous?: ConversationSlots;
   /** dealer-carried canonical models: preferred as the primary model when several are mentioned */
   carried_models?: readonly string[];
+  carried_trims?: readonly TrimInfo[];
 }
 
 /** Extract conversation slots from one inbound message and merge them over `previous`. */
@@ -535,7 +537,10 @@ export function extractSlots(text: string, opts: ExtractSlotsOptions): Conversat
   const competing = new Set(slots.competing_models ?? []);
   if (models.length > 0) {
     let primary: ModelSpan | undefined;
-    if (intents.has('model_comparison')) {
+    const correction = [...mt.norm.matchAll(/改看|改选|改成|换成|换看|换选|现在看/g)].at(-1);
+    const correctedModel = correction ? models.find(m => m.start >= correction.index! + correction[0].length) : undefined;
+    if (correctedModel) primary = correctedModel;
+    else if (intents.has('model_comparison')) {
       if (models.length >= 2) {
         primary = models.find((m) => carried.has(m.model.toLowerCase())) ?? models.find((m) => m.model === prev.model) ?? models[0];
         for (const m of models) if (m.model !== primary.model) competing.add(m.model);
@@ -546,21 +551,35 @@ export function extractSlots(text: string, opts: ExtractSlotsOptions): Conversat
       primary = models.find((m) => carried.has(m.model.toLowerCase())) ?? models[0];
     }
     if (primary) {
-      if (primary.model !== prev.model) delete slots.trim;
+      if (primary.model !== prev.model) {
+        delete slots.trim;
+        delete slots.model_year;
+      }
       slots.model = primary.model;
+      slots.brand = primary.brand;
     }
   }
-  const trims = findTrims(text, slots.model);
-  const trim = trims[0] ?? (slots.model ? undefined : findTrims(text)[0]);
+  const trims = findTrims(text, slots.model, opts.carried_trims);
+  const trim = trims[0] ?? (slots.model ? undefined : findTrims(text, undefined, opts.carried_trims)[0]);
   if (trim) {
     slots.trim = trim.trim;
     if (!slots.model) slots.model = trim.model;
+    slots.brand ??= findModels(slots.model)[0]?.brand;
   }
   if (slots.model) competing.delete(slots.model);
   if (competing.size > 0) slots.competing_models = [...competing];
 
+  const year = /(?:^|[^0-9])(20[0-9]{2})\s*(?:款|年款)/.exec(text);
+  if (year) slots.model_year = Number(year[1]);
+  if (/(?:现在|其实|改为|改成|后来).{0,5}(?:能|可以).{0,4}(?:装|安).{0,4}(?:充电桩|家充)/.test(text)) slots.home_charging = true;
+  else if (/(?:不能|没法|无法|不方便|没有条件|不可以|不具备).{0,6}(?:装|安|充电)|(?:没有|没|无).{0,3}(?:家充|充电桩)/.test(text)) slots.home_charging = false;
+  else if (/(?:家里|家中|小区).{0,8}(?:能|可以|可|有).{0,4}(?:装|充电桩)|有家充/.test(text)) slots.home_charging = true;
+  const usage = /(?:主要|平时|用途|用车).{0,4}(通勤|家用|跑长途|接送孩子|市区代步)/.exec(text);
+  if (usage) slots.usage = usage[1];
+
   // budget, location, timeframe
-  const budget = parseBudgetMapped(mt);
+  const correction = /(?:预算|总价)[^。！？\n]{0,35}?(?:改成|改为|调整为|变成|而是|不是[^，,。！？]{0,12}[，,]是|不是[^，,。！？]{0,12}是)\s*([^。！？\n]+)/.exec(text);
+  const budget = parseBudgetMapped(correction ? mapText(`预算${correction[1]}`) : mt);
   if (budget) {
     delete slots.budget_min;
     delete slots.budget_max;

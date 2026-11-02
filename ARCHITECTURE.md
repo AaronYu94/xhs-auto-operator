@@ -1254,3 +1254,48 @@ FactRefs use the revision row ID; verifier rechecks publication, scope, validity
 Because verifyClaims takes dealer/text only, conversation callers must additionally rerun scoped retrieval
 against current customer context before review/send; a prose-only reference cannot prove conversational
 model/year/trim/region applicability by itself.
+
+### Durable conversation memory (layered brain Task 2)
+
+Migration 24 adds nullable JSON `conversations.memory` and `conversation_messages.grounding`.
+Conversation exports `getConversationMemory(ctx, conversationId): ConversationMemory`,
+`resolveConversationHandoff(ctx, conversationId, actor, note): ConversationMemory` and
+`reopenConversationHandoff(ctx, conversationId, actor, note): ConversationMemory`, plus the
+`ConversationMemory`, `ConversationQuestion`, `ConversationReplyGrounding` and
+`ConversationRetrievalEvidence` types. Server callers must apply their existing dealer authorization
+before using a conversation ID. All writes and audit events are synchronous and transactional.
+
+Memory contains `version`, `current: ConversationSlots`, latest inbound message ID/time,
+`history: {message_id, at, before, after}[]`, `questions`, `handoff` and `updated_at`.
+Current slots add brand/year/home-charging/use to existing model/trim/budget/location/competitors.
+Model changes clear old trim/year; explicit correction phrases select the replacement model/budget.
+Each question keeps original message ID/text/context, response, FactRefs, draft ID and timestamps.
+Statuses are `open` (not yet planned), `ready` (answer in an unsent draft), `answered` (confirmed delivery
+retaining that exact answer), `missing`, `clarify`, `conflict`, or `deferred` (not included, superseded
+unsent draft, historical recovery or answer removed by human editing). Outstanding questions are never
+deleted because another question was answered or contact was captured. Older recovery cannot rewind
+current slots/version or propose stale appointments/replies; its questions remain deferred historical work.
+Equal timestamps use ingestion order; duplicate provider IDs are ignored before any memory mutation.
+
+Draft grounding stores `memory_version`, `source_message_id`, `context`, included answer `question_ids`
+and `retrievals`. Each retrieval retains question text/topic, result status, exact FactRefs, document
+revision IDs/version/source/locator, missing fields and conflicts. Structured price/stock/finance still
+come from `answerFact`; managed prose cannot back those facts. Explicit year mismatches in structured
+answers are deferred for human verification. Legacy vehicle FAQ fallback requires exact current
+brand/model/trim/year and cannot bypass managed conflict or clarification.
+
+Approval, explicit send (again after awaiting capabilities), and ordinary manual-send registration
+reject a stale memory binding. They rerun `retrieveKnowledge` using CURRENT brand/model/year/trim/region
+and compare result status, document revision IDs and exact quote evidence. Knowledge revision, expiry,
+archive or a changed evidence set invalidates the old draft even if its prose contains no numbers.
+Historical unknown-send reconciliation retains its prior durable attempt handling and bypasses only the
+new freshness guard; ownership/suppression/account/fact/compliance guards remain. No attempts or old
+drafts are deleted to implement freshness. Inbound processing and polling never send.
+
+Handoff has explicit `none|open|resolved` status, summary, timestamp, actor and note. Missing/conflicting
+or ambiguous evidence produces a customer follow-up draft and a human summary of questions, applicable
+context and needed verification. New drafts never implicitly clear an open handoff. Resolve/reopen
+requires a nonempty actor/note and writes `conversation.handoff_resolved`/`conversation.handoff_reopened`.
+Resolution changes follow-up ownership only: it never fabricates an answer, marks questions answered,
+revalidates an old draft, or sends a message. Pre-migration memory views expose existing slots and handoff;
+historical messages are not silently reprocessed or backfilled.

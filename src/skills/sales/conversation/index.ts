@@ -1,3 +1,7 @@
+import { rememberInbound, saveMemory, handoffMemory, markQuestionsAnswered } from './memory.ts';
+import { answerQuestions, replyGrounding, requireFreshReply } from './grounding.ts';
+export { getConversationMemory, resolveConversationHandoff, reopenConversationHandoff } from './memory.ts';
+export type { ConversationMemory, ConversationQuestion, ConversationReplyGrounding, ConversationRetrievalEvidence } from './memory.ts';
 import { requireAccountSendIdle } from '../send-lock.ts';
 import { updateLeadContact } from '../../operations/crm/contact.ts';
 import { requireAccountDuty } from '../../../operator/account-duties.ts';
@@ -29,6 +33,8 @@ import type {
   Conversation,
   ConversationIntent,
   ConversationMessage,
+  ConversationMemory,
+  ConversationReplyGrounding,
   ConversationSlots,
   Dealer,
   Evidence,
@@ -232,6 +238,8 @@ function greetingFor(account: XhsAccount, persona: AccountPersona): string {
 }
 
 export interface ReplyPlan {
+  grounding?: ConversationReplyGrounding;
+  handoff?: string | null;
   text: string;
   facts: FactRef[];
   /** fact kinds included in the reply */
@@ -241,6 +249,7 @@ export interface ReplyPlan {
 }
 
 interface ComposeInput {
+  memory?: ConversationMemory;
   dealer: Dealer;
   account: XhsAccount;
   persona: AccountPersona;
@@ -259,8 +268,8 @@ interface ComposeInput {
  * in an ongoing conversation).
  */
 export function composeReply(ctx: AppContext, p: ComposeInput): ReplyPlan | null {
-  const model = p.slots.model ?? p.lead.intent.model;
-  const trim = p.slots.model ? p.slots.trim : (p.slots.trim ?? p.lead.intent.trim);
+  const model = p.memory ? p.slots.model : (p.slots.model ?? p.lead.intent.model);
+  const trim = p.memory ? p.slots.trim : (p.slots.model ? p.slots.trim : (p.slots.trim ?? p.lead.intent.trim));
   const colour = colourOfMessage(p.content, p.lead);
   const segments: { kind: string; text: string; facts: FactRef[] }[] = [];
   const seenText = new Set<string>();
@@ -271,7 +280,9 @@ export function composeReply(ctx: AppContext, p: ComposeInput): ReplyPlan | null
     segments.push({ kind, text, facts });
   };
 
-  for (const [intent, kind] of FACT_KIND_BY_INTENT) {
+  const grounded = p.memory ? answerQuestions(ctx, p.dealer.id, p.memory, colour) : null;
+  if (grounded) for (const segment of grounded.segments) push(segment.kind, segment.text, segment.facts);
+  for (const [intent, kind] of p.memory ? [] : FACT_KIND_BY_INTENT) {
     if (!p.intents.includes(intent)) continue;
     const question = {
       kind,
@@ -290,7 +301,7 @@ export function composeReply(ctx: AppContext, p: ComposeInput): ReplyPlan | null
 
   // 车型库 (RAG): a question the fact kinds do not cover — charging, warranty, space, servicing — may still have an
   // answer on the matched vehicle card. That text was verified against the store's own data when it was written.
-  if (segments.length === 0) {
+  if (segments.length === 0 && !p.memory) {
     const card = matchVehicle(ctx, p.dealer.id, { model: model ?? undefined, trim: trim ?? undefined, text: p.content });
     const faq = card ? vehicleFaqAnswer(card, p.content) : null;
     if (card && faq) push('vehicle_faq', faq.faq.answer, card.fact_refs.filter((r) => r.kind === 'vehicle'));
@@ -326,7 +337,7 @@ export function composeReply(ctx: AppContext, p: ComposeInput): ReplyPlan | null
   if (segments.length === 0 && closings.length === 0) {
     if (!p.first_inbound) return null;
     const text = applyVoicePronoun(`${greeting}请问您想了解哪款车型？预算和计划购车时间方便说一下吗？我按门店资料帮您核实～`, getAccountVoice(ctx, p.account.id));
-    return { text, facts: [], answered: [], skipped: [] };
+    return { text, facts: [], answered: [], skipped: [], ...(p.memory ? { grounding: replyGrounding(p.memory, [], []) } : {}) };
   }
 
   const included: typeof segments = [];
@@ -351,7 +362,15 @@ export function composeReply(ctx: AppContext, p: ComposeInput): ReplyPlan | null
   const text = applyVoicePronoun(`${greeting}${included.map((s) => s.text).join('')}${closing.join('')}`, getAccountVoice(ctx, p.account.id));
   const facts = new Map<string, FactRef>();
   for (const s of included) for (const f of s.facts) facts.set(`${f.kind}:${f.id}:${f.claim}`, f);
-  return { text, facts: [...facts.values()], answered: [...new Set(included.map((s) => s.kind))], skipped: [...new Set(skipped)] };
+  const includedIds: string[] = [];
+  if (p.memory && grounded) for (const question of p.memory.questions.filter(q => q.message_id === p.memory!.latest_message_id)) {
+    const parts = grounded.segments.filter(s => s.question_id === question.id);
+    if (parts.length && parts.every(part => included.some(s => s.text === part.text))) {
+      if (question.status === 'ready') includedIds.push(question.id);
+    } else if (question.status === 'ready') question.status = 'deferred';
+  }
+  return { text, facts: [...facts.values()], answered: [...new Set(included.map((s) => s.kind))], skipped: [...new Set(skipped)],
+    ...(p.memory && grounded ? { grounding: replyGrounding(p.memory, grounded.retrievals, includedIds), handoff: grounded.handoff ?? (skipped.length ? '回复长度有限，仍需人工核实并逐项答复未包含的问题。' : null) } : {}) };
 }
 
 export interface ReplyCheck {
@@ -386,6 +405,7 @@ function finalizeSent(ctx: AppContext, message: ConversationMessage, providerMes
   return ctx.db.tx(() => {
     const conv = ctx.db.table('conversations').require(message.conversation_id);
     const updated = ctx.db.table('conversation_messages').update(message.id, { status: 'sent', provider_message_id: providerMessageId, provider_account_id: conv.account_id });
+    markQuestionsAnswered(ctx, updated);
     ctx.db.table('conversations').update(conv.id, { ai_turns: conv.ai_turns + 1, last_message_at: later(conv.last_message_at, ctx.clock.iso()) });
     ctx.audit.event({
       actor,
@@ -418,8 +438,9 @@ function requireReplyKnown(ctx: AppContext, id: string): void {
 
 export async function sendReply(ctx: AppContext, messageId: string, actor: string): Promise<ConversationMessage> {
   const who = requireText(actor, 'actor');
-  const original = pendingDraft(ctx, messageId);
   requireReplyKnown(ctx, messageId);
+  const original = pendingDraft(ctx, messageId);
+  requireFreshReply(ctx, original.message, original.lead.dealer_id);
   const approval = replyDeliveryEvidence(ctx, messageId);
   if (approval?.action !== 'reply.approved' || approval.details.content !== original.message.content || approval.details.account_id !== original.account.id)
     throw new PolicyError('reply_not_approved', '请先审核这条回复');
@@ -428,6 +449,7 @@ export async function sendReply(ctx: AppContext, messageId: string, actor: strin
   if (JSON.stringify(current) !== JSON.stringify(original) || JSON.stringify(replyDeliveryEvidence(ctx, messageId)) !== JSON.stringify(approval))
     throw new PolicyError('reply_changed', '回复或负责账号已发生变化，请刷新后重新确认');
   requireReplyKnown(ctx, messageId);
+  requireFreshReply(ctx, current.message, current.lead.dealer_id);
   guardReply(ctx, { lead: current.lead, account: current.account, text: current.message.content, facts: current.message.fact_refs });
   requireAccountDuty(ctx, current.account.id, 'sales');
   if (report.capabilities.send_messages.status !== 'AVAILABLE') {
@@ -550,7 +572,7 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
   // 2. conversation + inbound message
   const existingConv = conversations.findOne({ lead_id: lead.id, account_id: account.id });
   const firstInbound = !existingConv || messages.count({ conversation_id: existingConv.id, direction: 'inbound' }) === 0;
-  const nluOpts = { now: new Date(receivedAt), tz, carried_models: profile.models };
+  const nluOpts = { now: new Date(receivedAt), tz, carried_models: profile.models, carried_trims: profile.trims };
   const analysis = analyzeConversationMessage(content, { ...nluOpts, previous: existingConv?.slots ?? {} });
   const extracted = extractSlots(content, nluOpts);
   const intents = analysis.intents;
@@ -589,7 +611,6 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
         created_at: receivedAt,
       });
       conversation = conversations.update(conversation.id, {
-        slots: analysis.slots,
         last_message_at: later(conversation.last_message_at, receivedAt),
       });
       ctx.audit.event({
@@ -617,7 +638,10 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
   }
   const { message } = persisted;
   let conversation = persisted.conversation;
+  const remembered = rememberInbound(ctx, conversation, message, analysis.slots);
+  conversation = conversations.require(conversation.id);
   const setHandoff = (reason: string) => {
+    handoffMemory(ctx, conversation.id, reason);
     conversation = conversations.update(conversation.id, { needs_human: true, handoff_reason: reason, status: 'handed_off' });
     actions.push(`handoff:${reason}`);
   };
@@ -663,7 +687,7 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
   const contact = detectContactInfo(content);
   // Extraction is evidence, not authority to choose among conflicting/corrected numbers.
   if ((contact.phone || contact.wechat) && (/不是|改成|改为|留错|填错|撤回|别人的|他人的/.test(content) || contactPhoneCandidates(content).length > 1)) {
-    setHandoff('联系方式需核对，请核实原话后更正客户记录');
+    if (!remembered.stale) setHandoff('联系方式需核对，请核实原话后更正客户记录');
     recordDecision({ reply: null, reason: 'contact_needs_review', extracted_contact: contact }, 0.9);
     refreshNextAction(ctx, lead.id);
     return finish(ctx, conversation.id, message, lead.id, intents, null, actions, false);
@@ -696,6 +720,13 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
       advance(ctx, lead, 'CONTACT_ACQUIRED', '客户在私信中主动留下联系方式', actor, actions);
       actions.push('contact_acquired');
     }
+  }
+
+  if (remembered.stale) {
+    actions.push('older_message_recorded');
+    recordDecision({ reply: null, reason: 'older_message_context_unchanged' }, 1);
+    refreshNextAction(ctx, lead.id);
+    return finish(ctx, conversation.id, message, lead.id, intents, null, actions, false);
   }
 
   // 6. appointment intent
@@ -742,7 +773,8 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
     account,
     persona,
     lead,
-    slots: analysis.slots,
+    slots: remembered.memory.current,
+    memory: remembered.memory,
     intents,
     content,
     appointment,
@@ -757,6 +789,8 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
   }
   const check = checkReply(ctx, dealer.id, plan.text, plan.facts);
   if (!check.passed) {
+    for (const question of remembered.memory.questions) if (question.status === 'ready') question.status = 'deferred';
+    saveMemory(ctx, conversation.id, remembered.memory);
     setHandoff(HANDOFF_REASONS.verification_failed);
     recordDecision({ reply: null, discarded_draft: plan.text, fact_refs: plan.facts, verification: check, needs_human: true }, 0.5);
     refreshNextAction(ctx, lead.id);
@@ -769,6 +803,7 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
     content: plan.text,
     intents,
     extracted: {},
+    grounding: plan.grounding ?? null,
     status: 'draft',
     fact_refs: plan.facts,
     provider_message_id: null,
@@ -776,7 +811,12 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
     engine: 'rules',
     created_at: later(ctx.clock.iso(), receivedAt),
   });
-  if (conversation.needs_human) conversation = conversations.update(conversation.id, { needs_human: false, handoff_reason: null, status: 'open' });
+  if (plan.grounding) {
+    for (const question of remembered.memory.questions) if (plan.grounding.question_ids.includes(question.id)) question.draft_id = draft.id;
+    saveMemory(ctx, conversation.id, remembered.memory);
+  }
+  if (plan.handoff) setHandoff(plan.handoff);
+  // An open human handoff remains open until an explicit operator resolution.
   actions.push('reply_drafted');
 
   // Generating a reply never sends, including legacy AUTO configurations.
@@ -841,8 +881,9 @@ function pendingDraft(ctx: AppContext, messageId: string): { message: Conversati
 /** Review only; authority is bound to the exact saved content. */
 export async function approveReply(ctx: AppContext, messageId: string, actor: string, editedText?: string): Promise<ConversationMessage> {
   const who = requireText(actor, 'actor');
-  const { message, lead, account } = pendingDraft(ctx, messageId);
   requireReplyKnown(ctx, messageId);
+  const { message, lead, account } = pendingDraft(ctx, messageId);
+  requireFreshReply(ctx, message, lead.dealer_id);
   const text = editedText !== undefined ? requireText(editedText, 'edited_text') : message.content;
   guardReply(ctx, { lead, account, text, facts: message.fact_refs });
   return ctx.db.tx(() => {
@@ -859,10 +900,15 @@ export function markReplySentManually(ctx: AppContext, messageId: string, actor:
   const who = requireText(actor, 'actor');
   requireReplyMutable(ctx, messageId);
   const { message, conversation, lead, account } = pendingDraft(ctx, messageId);
+  const delivery = replyDeliveryEvidence(ctx, messageId);
+  // Historical unknown delivery is reconciled as historical fact, even if customer context moved on.
+  // Never let stale-draft rejection strand a durable unknown attempt.
+  if (!(delivery?.action === 'reply.send_failed' && delivery.details.status === 'REQUIRES_REVIEW')) requireFreshReply(ctx, message, lead.dealer_id);
   guardReply(ctx, { lead, account, text: message.content, facts: message.fact_refs });
   return ctx.db.tx(() => {
     const at = ctx.clock.iso();
     const updated = ctx.db.table('conversation_messages').update(message.id, { status: 'sent_manually', sent_by: who });
+    markQuestionsAnswered(ctx, updated);
     ctx.db.table('conversations').update(conversation.id, {
       ai_turns: conversation.ai_turns + 1,
       last_message_at: later(conversation.last_message_at, at),

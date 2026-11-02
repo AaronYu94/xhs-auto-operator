@@ -136,3 +136,30 @@ its extracted slots remain evidence. CRM rejection history remains authoritative
 Regression coverage: `test/unit/conversation/inbox-recovery.test.ts` covers late processing failure rollback and
 recovery, overlap/equal timestamps, account collisions and identity conflicts, legacy migration, wrong-account
 rows, no automatic sending, operator corrections, and newer-contact preservation during recovery.
+
+## Durable customer memory and grounded question outcomes (migration 24)
+`getConversationMemory(ctx, conversationId)` exposes current slots, sourced preference history, all
+questions and explicit handoff status. `resolveConversationHandoff(ctx, conversationId, actor, note)`
+and `reopenConversationHandoff(...)` persist and audit ownership of human follow-up. Both require
+nonempty actor/note; callers must scope conversation IDs to their authorized dealer. Resolution never
+marks a question answered, authorizes a stale draft or sends anything.
+
+Questions keep original message ID/text/context and timestamps. `ready` means a sourced answer is in
+an unsent draft; `answered` requires confirmed/manual delivery retaining the response; `missing`,
+`clarify`, `conflict`, `open` and `deferred` remain outstanding. New inbound defers earlier unsent
+answers rather than deleting questions. Model correction clears trim/year; budget and charging
+corrections replace current preferences. Customer contact does not end question handling. Late recovery
+retains historical questions without rewinding current context or drafting an obsolete response.
+
+Each new draft binds its source inbound and memory version in `grounding`; retrieval snapshots preserve
+exact passages and document revisions/source locators. Managed knowledge uses `retrieveKnowledge`
+with current brand/model/year/trim/region. Price/stock/financial facts use `answerFact`. Managed conflict
+and clarification cannot fall back to vehicle FAQs. Missing or contradictory evidence creates an
+honest follow-up and actionable human summary. Unknown question wording remains explicit work.
+
+Approval/send reruns current-context retrieval and compares IDs and exact quotes, in addition to the
+existing verifier. Later inbound or changed/expired evidence makes a draft stale. Unknown delivery
+attempts remain protected and reconcilable; freshness never removes an attempt or automatically retries.
+Tests: `test/unit/conversation/memory.test.ts`, existing conversation/recovery suites and
+`test/integration/conversation-memory.test.ts` cover correction, multiple questions, contact follow-up,
+scoped evidence, stale drafts, restart persistence and historical unknown-result reconciliation.
