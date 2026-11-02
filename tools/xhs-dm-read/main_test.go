@@ -158,3 +158,27 @@ func TestOldCacheAndReplayBeyondBatch(t *testing.T) {
 		t.Fatal("cached peer outside selected batch dropped")
 	}
 }
+
+func TestHistoryRequiresDOMTextCoverage(t *testing.T) {
+	h := historySnapshot{Complete: true, MaxStoreID: 1, Messages: map[string]historyMessage{"m": {ID: "m", SenderID: peer, ReceiverID: own, StoreID: 1, ContentType: 1, Content: "reply"}}}
+	seen := map[string]domMessage{}
+	if historyDOMComplete(h, seen, peer, own) {
+		t.Fatal("network-only message accepted")
+	}
+	seen["m"] = domMessage{"m", "reply", "unknown"}
+	if historyDOMComplete(h, seen, peer, own) {
+		t.Fatal("unknown direction accepted")
+	}
+	seen["m"] = domMessage{"m", "other", "incoming"}
+	if historyDOMComplete(h, seen, peer, own) {
+		t.Fatal("text mismatch accepted")
+	}
+	seen["m"] = domMessage{"m", "reply", "incoming"}
+	if !historyDOMComplete(h, seen, peer, own) {
+		t.Fatal("complete verified DOM rejected")
+	}
+	h.Complete = false
+	if historyDOMComplete(h, seen, peer, own) {
+		t.Fatal("incomplete range accepted")
+	}
+}

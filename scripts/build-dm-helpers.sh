@@ -15,6 +15,7 @@ for helper in xhs-dm-send xhs-dm-read; do
   dir="$build/$helper"
   mkdir -p "$dir"
   cp "$root/tools/$helper/"*.go "$dir/"
+  cp "$root/tools/xhs-dm-common/"*.go "$dir/"
   sed "s#^module .*#module $helper#" "$src/go.mod" > "$dir/go.mod"
   cp "$src/go.sum" "$dir/go.sum"
   (

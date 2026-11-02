@@ -1,4 +1,5 @@
-// Read-only DOM inbox transport. Opening a conversation can mark it read.
+// Read-only inbox transport: DOM text, with normal browser response metadata
+// proving history coverage. Opening a conversation can mark it read.
 // Never accesses framework stores, sends messages, or persists session cookies.
 package main
 
@@ -185,14 +186,18 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, cpath, peer str
 			reason = "browser operation failed while scanning peer"
 		}
 	}()
+	monitor, err := StartHistoryMonitor(page, state.SenderUID, []string{peer})
+	if err != nil {
+		reason = "history monitor unavailable"
+		return
+	}
+	defer monitor.Stop()
 	page.MustNavigate("https://www.xiaohongshu.com/chat?openUid=" + url.QueryEscape(peer)).MustWaitLoad()
 	if !pause(ctx, 3*time.Second) {
 		reason = "conversation timeout"
 		return
 	}
-	prior := ""
-	stable := 0
-	complete := false
+	seen := map[string]domMessage{}
 	for attempt := 0; attempt < 100; attempt++ {
 		s, e := readSnapshot(page)
 		if e != nil {
@@ -217,31 +222,55 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, cpath, peer str
 				return
 			}
 		}
-		signatureBytes, _ := json.Marshal(s.Messages)
-		signature := string(signatureBytes)
-		if s.Top && !s.Busy && signature == prior {
-			stable++
-		} else {
-			stable = 0
+		for _, msg := range s.Messages {
+			seen[msg.ID] = msg
 		}
-		if stable >= 3 {
-			reason = "incomplete conversation history: stable DOM is not a verified terminal boundary"
+		if historyDOMComplete(monitor.Snapshot(peer), seen, peer, state.SenderUID) && !s.Busy {
+			status = "ok"
 			return
 		}
-		prior = signature
 		_, e = page.Eval(`() => { const el=document.querySelector('.xhs-im-msg-list-wrap'); if(!el) throw Error('no history'); el.scrollTop=0; el.dispatchEvent(new Event('scroll')); }`)
 		if e != nil || !pause(ctx, time.Second) {
 			reason = "incomplete conversation history: timeout"
 			return
 		}
 	}
-	if !complete {
-		reason = "incomplete conversation history: stable oldest boundary not reached"
-		return
-	}
-	status = "ok"
+	reason = "incomplete conversation history: server range or DOM coverage missing"
 	return
 }
+func historyDOMComplete(h historySnapshot, seen map[string]domMessage, peer, own string) bool {
+	if !h.Complete {
+		return false
+	}
+	for id, msg := range h.Messages {
+		if msg.StoreID <= h.StartStoreID || msg.StoreID > h.MaxStoreID || msg.ContentType != 1 || msg.Revoked {
+			continue
+		}
+		dom, ok := seen[id]
+		if !ok || dom.Content != msg.Content {
+			return false
+		}
+		if msg.SenderID == peer && msg.ReceiverID == own {
+			if dom.Direction != "incoming" {
+				return false
+			}
+		} else if msg.SenderID == own && msg.ReceiverID == peer {
+			if dom.Direction != "outgoing" {
+				return false
+			}
+		} else {
+			return false
+		}
+	}
+	for id, dom := range seen {
+		msg, ok := h.Messages[id]
+		if !ok || msg.ContentType != 1 || msg.Content != dom.Content {
+			return false
+		}
+	}
+	return true
+}
+
 func normalizedPeers(input []string) []string {
 	unique := map[string]bool{}
 	for _, p := range input {
