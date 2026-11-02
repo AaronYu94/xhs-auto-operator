@@ -271,7 +271,11 @@ describe('crm: computeNextAction', () => {
     assert.equal(next({ stage: 'ASSIGNED' }), '生成个性化私信');
     assert.equal(next({ stage: 'REPLIED' }), '处理客户回复');
     assert.equal(next({ stage: 'SALES_QUALIFIED' }), '发送留资卡/名片获取联系方式');
-    assert.equal(next({ stage: 'CONTACT_ACQUIRED' }), '电话邀约到店');
+    assert.equal(next({ stage: 'CONTACT_ACQUIRED', contact: { phone: '13800138000' } }), '电话邀约到店');
+    assert.equal(next({ stage: 'CONTACT_ACQUIRED', contact: { wechat: 'customer_wx' } }), '微信跟进，邀约到店');
+    assert.equal(next({ stage: 'CONTACT_ACQUIRED', contact: { phone: '13800138000', wechat: 'customer_wx' } }), '电话邀约到店');
+    assert.equal(next({ stage: 'CONTACT_ACQUIRED', contact: { phone: ' ', wechat: 'customer_wx' } }), '微信跟进，邀约到店');
+    assert.equal(next({ stage: 'CONTACT_ACQUIRED', contact: {} }), '核实联系方式后邀约到店');
     assert.equal(next({ stage: 'VISITED' }), '跟进报价与谈判');
     assert.equal(next({ stage: 'NEGOTIATING' }), '推进成交');
     assert.equal(next({ stage: 'WON' }), '已成交');

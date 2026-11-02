@@ -91,7 +91,7 @@ Funnel rules, all checked by an exhaustive 14×14 test:
        - otherwise `等待回复（N天后跟进）`, counted from the last sent touch and the dealer's `follow_up_after_days`
        - `已到跟进时间：准备跟进私信` once due
        - a pause message after `max_unanswered_touches`
-     - REPLIED `处理客户回复` · SALES_QUALIFIED `发送留资卡/名片获取联系方式` · CONTACT_ACQUIRED `电话邀约到店`
+     - REPLIED `处理客户回复` · SALES_QUALIFIED `发送留资卡/名片获取联系方式` · CONTACT_ACQUIRED 有电话时 `电话邀约到店`，仅微信时 `微信跟进，邀约到店`，无有效联系方式时 `核实联系方式后邀约到店`
      - APPOINTMENT `确认到店：<M月D日（周X）HH:MM | time_text | 时间待定>` in the dealer's timezone (`客户未到店：重新邀约` after a no-show)
      - VISITED `跟进报价与谈判` · NEGOTIATING `推进成交`
 

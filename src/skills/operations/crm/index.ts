@@ -672,7 +672,7 @@ export function computeNextAction(ctx: AppContext, lead: Lead): string {
     case 'SALES_QUALIFIED':
       return '发送留资卡/名片获取联系方式';
     case 'CONTACT_ACQUIRED':
-      return '电话邀约到店';
+      return lead.contact.phone?.trim() ? '电话邀约到店' : lead.contact.wechat?.trim() ? '微信跟进，邀约到店' : '核实联系方式后邀约到店';
     case 'APPOINTMENT':
       return appointmentAction(ctx, lead);
     case 'VISITED':

@@ -577,3 +577,39 @@ for (const status of ['UNAVAILABLE', 'REQUIRES_AUTH', 'REQUIRES_REVIEW']) it(`sh
   assert.doesNotMatch(html, /发送结果待确认|XHS_DM_SENDER|127\.0\.0\.1:18060/);
   assert.match(html, status === 'REQUIRES_AUTH' ? /重新扫码登录/ : status === 'REQUIRES_REVIEW' ? /人工确认/ : /当前无法通过系统发送/);
 });
+
+it('provider reply details show customer DM evidence and WeChat follow-up without rewriting stored provenance', async () => {
+  const { processInboundMessage } = await import('../../../src/skills/sales/conversation/index.ts');
+  const ctx = createTestContext();
+  try {
+    const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+    const account = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId })[0];
+    const result = await processInboundMessage(ctx, {
+      account_id: account.id, platform_user_id: 'customer-inbox-source', username: '客户',
+      content: '我的微信是 test_wx_2026。', received_at: ctx.clock.iso(), provider_message_id: 'real-shaped-inbound-id', source: 'provider',
+    });
+    const stored = ctx.db.table('leads').require(result.lead.id);
+    const signals = ctx.db.table('lead_signals').findMany({ lead_id: stored.id });
+    assert.equal(stored.data_mode, 'manual', 'legacy fallback is retained');
+    assert.equal(stored.contact.wechat, 'test_wx_2026');
+    // A stale persisted recommendation must not override the current contact fields on the read path.
+    ctx.db.table('leads').update(stored.id, { next_action: '电话邀约到店' });
+    const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
+    const rc = { query: new URLSearchParams({ dealer: dealerId }), params: { id: stored.id }, req: { headers: {} } } as unknown as RequestContext;
+    const html = String(leadDetailPage(env, rc).html);
+    const header = html.slice(html.indexOf('<div class="lead-top">'), html.indexOf('<div class="primary lead-client-name">'));
+    assert.match(header, /客户私信/);
+    assert.doesNotMatch(header, /人工录入/);
+    assert.match(html, /微信跟进，邀约到店/);
+    assert.doesNotMatch(html, /电话邀约到店/);
+    assert.equal(ctx.db.table('leads').require(stored.id).data_mode, 'manual');
+    assert.equal(ctx.db.table('leads').require(stored.id).next_action, '电话邀约到店', 'render is read-only');
+    assert.deepEqual(ctx.db.table('lead_signals').findMany({ lead_id: stored.id }), signals);
+
+    ctx.db.table('conversation_messages').update(result.message.id, { provider_message_id: null, provider_account_id: null });
+    const manualHtml = String(leadDetailPage(env, rc).html);
+    const manualHeader = manualHtml.slice(manualHtml.indexOf('<div class="lead-top">'), manualHtml.indexOf('<div class="primary lead-client-name">'));
+    assert.match(manualHeader, /人工录入/, 'manual replies must not be presented as verified platform reads');
+    assert.doesNotMatch(manualHeader, /客户私信/);
+  } finally { ctx.db.close(); }
+});

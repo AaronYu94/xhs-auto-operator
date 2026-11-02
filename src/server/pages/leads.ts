@@ -584,9 +584,15 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
 
   const unresolvedSend = detail.outreach.find(o => messageQueueBucket(o.status, Boolean(o.blocked_reason?.includes(DM_SEND_UNKNOWN_MARK))) === 'needs_human' && o.blocked_reason?.includes(DM_SEND_UNKNOWN_MARK));
   const sendNextAction = unresolvedSend ? unresolvedSend.blocked_reason === DM_SEND_IN_PROGRESS_MARK ? '私信正在提交，请等待结果；不要另发一条。' : '先到小红书核实这条私信是否已发出，勿重发；核实后人工登记或确认未发出后取消。' : null;
+  // Historical reply leads defaulted to manual mode. Show verified inbox evidence without rewriting provenance.
+  const providerReply = lead.data_mode === 'manual' && detail.card.source.type === 'reply'
+    && detail.conversations.some(({ conversation, messages }) => messages.some(message =>
+      message.direction === 'inbound' && message.status === 'received' && Boolean(message.provider_message_id)
+      && message.provider_account_id === conversation.account_id));
+  const sourceBadge = providerReply ? pill('客户私信', 'neutral') : lead.data_mode === 'live' ? '' : dataModePill(lead.data_mode);
   const currentStatus = rowStatus(detail.card);
   const header = `<div class="panel stack">
-  <div class="lead-top"><strong class="lead-recommendation">${esc(unresolvedSend ? unresolvedSend.blocked_reason === DM_SEND_IN_PROGRESS_MARK ? '正在提交，等待结果' : '发送结果待核实，勿重发' : followUpLabel(detail.card))}</strong> ${pill(unresolvedSend ? '请勿重发' : currentStatus.text, currentStatus.tone === 'stop' ? 'red' : currentStatus.tone === 'wait' ? 'amber' : 'neutral')} ${lead.data_mode === 'live' ? '' : dataModePill(lead.data_mode)} ${lead.suppressed ? pill('勿扰', 'red', lead.suppression_reason ?? '') : ''}
+  <div class="lead-top"><strong class="lead-recommendation">${esc(unresolvedSend ? unresolvedSend.blocked_reason === DM_SEND_IN_PROGRESS_MARK ? '正在提交，等待结果' : '发送结果待核实，勿重发' : followUpLabel(detail.card))}</strong> ${pill(unresolvedSend ? '请勿重发' : currentStatus.text, currentStatus.tone === 'stop' ? 'red' : currentStatus.tone === 'wait' ? 'amber' : 'neutral')} ${sourceBadge} ${lead.suppressed ? pill('勿扰', 'red', lead.suppression_reason ?? '') : ''}
     <span class="lead-owner">${detail.assignment ? `负责账号：${esc(accountName.get(detail.assignment.account_id) ?? detail.assignment.account_id)}` : '<span class="muted">未分配</span>'}</span></div>
   <div class="primary lead-client-name">${esc(lead.username)} ${sourceLink(lead.profile_url, '查看主页')}</div>
   <div class="small"><b>下一步：</b>${esc(sendNextAction ?? (lead.stage === 'OUTREACH_READY' && !detail.outreach.some(o => ['READY_FOR_REVIEW', 'APPROVED', 'FAILED', 'BLOCKED'].includes(o.status)) ? '未找到当前有效私信草稿，请核对跟进记录，或重新起草。' : sayHuman(detail.card.next_action)))}</div>${detail.conversation?.needs_human ? `<div class="notice"><strong>需要人工跟进</strong><p>${esc(detail.conversation.handoff_reason || '请查看客户对话，确认需要人工处理的问题。')}</p><a href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id }))}">查看客户对话</a></div>` : ''}
