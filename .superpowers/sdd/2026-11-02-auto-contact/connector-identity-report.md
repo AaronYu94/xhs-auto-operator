@@ -33,3 +33,17 @@ SHA-256: `3124d25be02e2bfb67f911dfb8a6daeda694fb34a2b412611afb38dce457515c`
 ## Limits and handoff
 
 No production, SSH, computer-use, cookie/session access, or send was performed. Unit fixtures establish parser/flow behavior, not production availability. Parent owns independent review, unique selected-slot binary deployment and repeated authenticated live identity/capability acceptance, followed by the user's real-message workflow acceptance. Sidebar markup and current-user state availability on the actual selected account must be checked live; site DOM changes fail closed. Other account processes/binaries must remain untouched.
+
+## Follow-up: production acceptance still failing
+
+Parent reported that the exact artifact above was deployed to selected slot3, but app capabilities at 22:59:27 still returned `account basic identity unavailable`. The first implementation therefore does **not** establish production resolution. No speculative parser extensions were made in response.
+
+Prepared read-only diagnostic source: `tools/rednote-compat/diagnose-identity/main.go`. Parent must inspect before executing in the existing selected instance environment. Requires explicit `COOKIES_PATH` and `--expected-uid <independently-verified-24-hex-own-UID>`. It uses the same browser factory, existing fingerprint seed and proxy. It refuses missing seed rather than generating or saving one. No cookie/session save, outbound message, DOM interaction, screenshot or HTML dump is performed.
+
+The helper samples explore at 2/8 seconds, then navigates only the exact own-sidebar path matching the independently supplied UID and samples profile at 2/8 seconds. Only allowlisted origins, sanitized URL paths without queries, sidebar counts, bounded key shapes for userInfo/userPageData/basicInfo plain/value/_value, and selected UID/nickname/guest primitives are emitted. Library logs and raw error/panic text are suppressed.
+
+Diagnostic artifact: `/var/folders/fp/bd4n46r90fs5qzwb14vwn7m00000gn/T/xhs-identity-fix-i17rrkc6/diagnose-identity-linux-amd64`
+
+SHA-256: `f51a56b0755f3f88b2d12b76f7f448472a2cedeb9c28cf2fa1d7db63f9f33005`
+
+Build in the same isolated source (source copied into `cmd/diagnose-identity/main.go`): `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o ../diagnose-identity-linux-amd64 ./cmd/diagnose-identity` passed. `node --test test/unit/providers/identity-diagnostic.test.ts`: 2 passed, verifying selected fields and exclusion of token/query/unrelated values and foreign-origin refusal. Actual production shape evidence is pending from parent.
