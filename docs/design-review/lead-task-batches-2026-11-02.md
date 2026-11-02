@@ -22,4 +22,11 @@ Design evidence uses simulation fixtures. Screenshot-based finish review does no
 
 ## Release
 
-Production deployment and original-branch integration are recorded below after verification.
+Deployed product commit `9413a02034aead3270fc62c04936b3479257f97f` to https://yuke-ai.com on 2026-11-02 17:53 UTC. Clean source manifest: 643 files verified; remote frontend/build gates passed. Production readiness: ready, live provider, schema 21 with no pending migrations; SQLite quick/FK checks passed.
+
+Database backup: `/var/lib/xhs-operator/backups/pre-9413a02-20261102-175352.db`.
+Rollback code: `/opt/xhs-operator/rollback/pre-9413a02-20261102-175352`.
+
+Post-deploy Computer Use confirmed 36 task batches, latest selected task with 15 customers, collapse to task-only register, and switch to the 惠州 task with 13 customers. Returned page to default latest-task view. Production screenshots remain local ignored evidence, not committed customer data.
+
+Documentation commits follow the deployed product commit and do not change runtime code. Fast-forward integration targets original project branch `codex/workers-v1`; preserve existing untracked files.
