@@ -13,3 +13,41 @@ describe('versioned knowledge library',()=>{
   it('retains revisions, checks edit version and invalidates superseded refs',()=>{const {ctx,hz}=setup();const d=save(ctx,hz,input,'a');publish(ctx,hz,d.id,'a');assert.throws(()=>save(ctx,hz,{...input,document_id:d.document_id},'a'));const next=save(ctx,hz,{...input,document_id:d.document_id,expected_version:1,content:'以新版官方手册为准。'},'a');publish(ctx,hz,next.id,'b');assert.equal(list(ctx,hz).length,2);assert.equal(list(ctx,hz).find(x=>x.id===d.id)?.status,'archived');assert.equal(verifyClaims(ctx,hz,d.content,[{kind:'knowledge',id:d.id,claim:d.content}]).passed,false);assert.throws(()=>publish(ctx,hz,d.id,'a'));archive(ctx,hz,next.id,'b');assert.equal(retrieve(ctx,hz,{text:'质保'}).status,'missing');});
   it('fails closed for expiry, conflicting sources, forged claims and document money',()=>{const {ctx,hz}=setup();const d=save(ctx,hz,input,'a');publish(ctx,hz,d.id,'a');assert.equal(verifyClaims(ctx,hz,'编造内容',[{kind:'knowledge',id:d.id,claim:'编造内容'}]).passed,false);const other=save(ctx,hz,{...input,content:'电池不适用此质保。'},'a');publish(ctx,hz,other.id,'a');assert.equal(retrieve(ctx,hz,{text:'电池质保'}).status,'conflict');assert.equal(verifyClaims(ctx,hz,d.content,[{kind:'knowledge',id:d.id,claim:d.content}]).passed,false);archive(ctx,hz,other.id,'a');const expired=save(ctx,hz,{...input,valid_until:'2025-01-01'},'a');publish(ctx,hz,expired.id,'a');assert.equal(getKnowledge(ctx,hz).some(x=>x.id===expired.id),false);const price=save(ctx,hz,{...input,topic:'finance_process',content:'优惠8000元'},'a');publish(ctx,hz,price.id,'a');assert.equal(verifyClaims(ctx,hz,price.content,[{kind:'knowledge',id:price.id,claim:price.content}]).passed,false);assert.equal(retrieve(ctx,hz,{text:'what is the and of'}).status,'missing');});
 });
+
+it('normalizes topic identity and checks all applicable evidence in a relevant topic', () => {
+  const { ctx, hz } = setup();
+  const a = save(ctx, hz, { ...input, topic: ' Warranty ', title: 'Battery coverage', content: 'Battery protection is included.' }, 'a');
+  const b = save(ctx, hz, { ...input, topic: 'warranty', title: 'Exclusions', content: 'Protection is excluded.' }, 'a');
+  publish(ctx, hz, a.id, 'a');
+  publish(ctx, hz, b.id, 'a');
+  assert.equal(a.topic, 'warranty');
+  const result = retrieve(ctx, hz, { text: 'Battery' });
+  assert.equal(result.status, 'conflict');
+  assert.equal(result.documents.length, 2);
+  assert.equal(verifyClaims(ctx, hz, a.content, [{ kind: 'knowledge', id: a.id, claim: a.content }]).passed, false);
+});
+
+it('routes English and Chinese live operational questions to structured facts', () => {
+  const { ctx, hz } = setup();
+  const d = save(ctx, hz, { ...input, topic: 'finance_process', title: 'Current price and stock', content: 'Current price is 300000 yuan. Cars are available today. 可以明天预约。' }, 'a');
+  publish(ctx, hz, d.id, 'a');
+  for (const text of ['What is the current price?', 'How much does it cost?', 'Is this car in stock?', 'Are cars available today?', 'Can I book an appointment tomorrow?', '现在价格多少？', '今天还有车吗？', '明天能预约吗？']) {
+    const r = retrieve(ctx, hz, { text });
+    assert.equal(r.status, 'missing', text);
+    assert.deepEqual(r.missing, ['structured_facts'], text);
+  }
+});
+
+it('returns a relevant verbatim passage rather than an entire multiparagraph document', () => {
+  const { ctx, hz } = setup();
+  const passage = 'Battery care: keep the charging connector clean.';
+  const unrelated = 'Paint care: wash with clean water. '.repeat(30);
+  const d = save(ctx, hz, { ...input, topic: 'care', content: unrelated + '\n\n' + passage + '\n\n' + 'Tyre care: inspect before travel.' }, 'a');
+  publish(ctx, hz, d.id, 'a');
+  const r = retrieve(ctx, hz, { text: 'charging connector' });
+  assert.equal(r.status, 'answered');
+  assert.equal(r.text, passage);
+  assert.equal(r.facts[0].claim, passage);
+  assert.equal(r.documents[0].source_locator, input.source_locator);
+  assert.equal(verifyClaims(ctx, hz, r.text, r.facts).passed, true);
+});

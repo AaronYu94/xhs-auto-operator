@@ -30,3 +30,24 @@ explicit topic identifiers, not inference from arbitrary text. Legacy verifyClai
 context: Task 2 must rerun retrieveKnowledge against current memory and compare returned document IDs
 before review/send, especially for nonnumeric prose. Source authority is operator-reviewed brand/store
 classification; no external source authenticity verification is claimed. No UI, network or outbound actions.
+
+## Review round 1
+
+Fixed topic identity with matchKey normalization on save, read, query matching and conflict grouping,
+including preexisting mixed-case metadata. Relevance now selects normalized topics before checking every
+applicable active source in each selected topic; a contradiction cannot hide by using different words.
+English and Chinese free-text current price, stock and scheduling questions return missing with
+structured_facts instead of document answers. Retrieval now returns one ranked verbatim paragraph (or
+sentence for long paragraphs) per document as FactRef.claim; complete immutable source content and
+source_locator remain on documents. Expanded core interfaces/content record formatting.
+
+Regression sequence:
+- node --test test/unit/brain/knowledge-library.test.ts — initial new regressions failed as expected
+  for topic normalization, English operational intent and full-document output; after fixes 9 passed.
+- node --test test/unit/brain/*.test.ts — tests 87, suites 19, pass 87, fail 0, cancelled 0, skipped 0.
+- npm run typecheck — tsc --noEmit -p tsconfig.json, exit 0.
+
+Added regressions cover contradictory Warranty/warranty topics, a contradictory document without the
+query term, English and Chinese free-text price/stock/appointment questions, and precise paragraph
+selection excluding unrelated long source content. Quote-to-source verifier roundtrip passes. No schema
+or architecture changes; existing context safety boundary remains as documented above.
