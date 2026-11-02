@@ -109,3 +109,16 @@ snapshots conflict; unchanged current processed rows produce no write/audit. Unk
 and in-progress sends cannot be batch reviewed or cancelled. Test: `test/integration/outreach-batch.test.ts`.
 
 Before provider submission, outreach and conversation replies share `requireAccountSendIdle` inside the synchronous durable reservation transaction. A pending reply reservation survives runtime restart and prevents outreach on that account until reconciliation; no process-local mutex is relied on.
+
+## Explicit automatic follow-up exception (2026-11-02)
+The user's explicit request removes routine per-message human review only in opt-in automatic mode,
+superseding the mandatory-review/generation-never-sends statements above for this mode. See
+`ARCHITECTURE.md` “Explicit automatic customer follow-up” for the binding APIs and complete safety contract.
+Default disabled mode preserves existing explicit review/send. `DISABLED`, all non-review guards, actual
+receipt requirements, durable send exclusion and unknown-outcome human reconciliation remain mandatory.
+Machine authorization uses `automatic.authorized` with `human_approved:false`, never human approval events.
+Fresh preparation/inbound dispatch occurs after synchronous transactions; inbox batches finish before dispatch.
+The fixed persisted activation epoch excludes historical drafts/source signals/inbound. `automaticMessageEligibility`
+is read-only; automatic eligible work is follow-up work rather than a human approval queue. Helpful replies can
+politely invite voluntary contact once through 留资卡; customer contact/refusal stops invitations while later
+questions continue. Missing/conflicting sources and non-question handoff reasons still require a human.

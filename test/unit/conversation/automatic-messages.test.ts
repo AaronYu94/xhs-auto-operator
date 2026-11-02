@@ -1,0 +1,347 @@
+import assert from 'node:assert/strict';
+import { it } from 'node:test';
+import { createAppContext } from '../../../src/app/context.ts';
+import { silentLogger } from '../../../src/core/logger.ts';
+import { loadConfig } from '../../../src/app/config.ts';
+import type { XhsProvider } from '../../../src/providers/xhs/types.ts';
+import { automaticMessageEligibility, dispatchAutomaticMessages, initializeAutomaticMessaging } from '../../../src/skills/sales/automatic-messages.ts';
+import { pollInbox, processInboundMessage, sendAutomaticReply } from '../../../src/skills/sales/conversation/index.ts';
+import { prepareOutreach, sendAutomaticOutreach } from '../../../src/skills/sales/outreach/index.ts';
+import { createWorld, seedSignalLead, setDealerSetting, type World } from '../outreach/helpers.ts';
+import { seedSuppression } from '../../helpers/fixtures.ts';
+
+const WANG = 'xhs-hz-sales-wang';
+function setup(enabled = true, available = true) {
+  const w = createWorld({ send_messages: available, receive_messages: true });
+  const accountId = w.account(WANG);
+  w.ctx.db.table('xhs_accounts').update(accountId, { duties: ['sales'] });
+  setDealerSetting(w, { min_outreach_interval_minutes: 0, daily_outreach_limit: 100, max_ai_conversation_turns: 30 });
+  w.ctx.automaticMessaging = { enabled, cutover_at: '2026-09-12T01:59:59.000Z' };
+  return { ...w, accountId };
+}
+function wrap(w: World, overrides: Partial<XhsProvider>): void {
+  const proxy = Object.create(w.ctx.xhs) as XhsProvider;
+  Object.assign(proxy, overrides);
+  w.ctx.xhs = proxy;
+}
+function inbound(w: ReturnType<typeof setup>, user: string, content: string, defer = false, received_at?: string) {
+  return processInboundMessage(w.ctx, { account_id: w.accountId, platform_user_id: user, source: 'provider', content, provider_message_id: `${user}-${w.ctx.db.table('conversation_messages').count({})}`, ...(received_at ? { received_at } : {}) }, { deferAutomaticDispatch: defer });
+}
+function sent(w: World) { return w.sim.sentMessages(); }
+
+it('requires explicit config opt-in and a fixed persisted epoch', () => {
+  assert.equal(loadConfig({}).automatic_messaging?.enabled, false);
+  assert.throws(() => loadConfig({ AUTOMATIC_MESSAGING_ENABLED: 'true' }), /CUTOVER/);
+  const w = setup();
+  initializeAutomaticMessaging(w.ctx);
+  const restarted = createAppContext({ db: w.ctx.db, clock: w.ctx.clock, automaticMessaging: w.ctx.automaticMessaging });
+  initializeAutomaticMessaging(restarted);
+  assert.equal(w.ctx.db.get<{ n: number }>("SELECT count(*) AS n FROM audit_events WHERE action='automatic.activated'")?.n, 1);
+  restarted.automaticMessaging = { enabled: true, cutover_at: '2026-09-12T01:00:00.000Z' };
+  assert.throws(() => initializeAutomaticMessaging(restarted), /不一致/);
+});
+
+it('sends initial outreach then grounded multi-turn replies and captures only actual customer contact', async () => {
+  const w = setup();
+  const lead = seedSignalLead(w, { user: 'auto-journey', owner: WANG });
+  const initial = await prepareOutreach(w.ctx, lead.id);
+  assert.equal(initial.status, 'SENT');
+  assert.ok(initial.provider_message_id);
+  assert.equal(initial.approved_by, null, 'machine authority never impersonates a human');
+  assert.equal(w.ctx.db.get("SELECT id FROM audit_events WHERE entity_id=? AND action='outreach.approved'", initial.id), undefined);
+  w.ctx.clock.advance({ minutes: 10 });
+  const answer = await inbound(w, 'auto-journey', '35L现在什么价？');
+  assert.equal(answer.reply_draft?.status, 'sent');
+  assert.match(answer.reply_draft!.content, /指导价/);
+  assert.match(answer.reply_draft!.content, /如果您愿意，可通过留资卡提供联系方式/);
+  assert.deepEqual(w.ctx.db.table('leads').require(lead.id).contact, {});
+  w.ctx.clock.advance({ minutes: 10 });
+  const captured = await inbound(w, 'auto-journey', '电话13800138000，微信buyer_123');
+  assert.equal(captured.lead.contact.phone, '13800138000');
+  assert.equal(captured.lead.contact.wechat, 'buyer_123');
+  assert.equal(captured.lead.contact.source_message_id, captured.message.id);
+  assert.doesNotMatch(captured.reply_draft!.content, /如果您愿意/);
+  w.ctx.clock.advance({ minutes: 10 });
+  const follow = await inbound(w, 'auto-journey', '35L白外红内还有现车吗？');
+  assert.equal(follow.reply_draft?.status, 'sent');
+  assert.match(follow.reply_draft!.content, /现车/);
+  assert.doesNotMatch(follow.reply_draft!.content, /如果您愿意/);
+  const count = sent(w).length;
+  await dispatchAutomaticMessages(w.ctx, w.accountId);
+  assert.equal(sent(w).length, count);
+  assert.equal(w.ctx.db.get<{ n: number }>("SELECT count(*) AS n FROM audit_events WHERE action='automatic.authorized'")?.n, count);
+});
+
+it('preserves default review behavior, explicit DISABLED, ownership and sales duty', async () => {
+  const w = setup(false);
+  const lead = seedSignalLead(w, { user: 'manual-mode', owner: WANG });
+  const old = await prepareOutreach(w.ctx, lead.id);
+  assert.equal(old.status, 'READY_FOR_REVIEW');
+  assert.equal(sent(w).length, 0);
+  w.ctx.automaticMessaging!.enabled = true;
+  w.ctx.db.table('xhs_accounts').update(w.accountId, { outreach_approval_policy: 'DISABLED' });
+  assert.match(automaticMessageEligibility(w.ctx, { kind: 'outreach', id: old.id }).reason, /DISABLED/);
+  await dispatchAutomaticMessages(w.ctx, w.accountId);
+  assert.equal(sent(w).length, 0);
+  w.ctx.db.table('xhs_accounts').update(w.accountId, { outreach_approval_policy: 'REVIEW_REQUIRED', duties: [] });
+  assert.match(automaticMessageEligibility(w.ctx, { kind: 'outreach', id: old.id }).reason, /销售职责/);
+  w.ctx.db.table('xhs_accounts').update(w.accountId, { duties: ['sales'] });
+  w.ctx.db.table('lead_assignments').update(old.assignment_id!, { active: false });
+  assert.match(automaticMessageEligibility(w.ctx, { kind: 'outreach', id: old.id }).reason, /负责账号/);
+});
+
+it('excludes pending backlog, old source signals and historical provider inbound at cutover', async () => {
+  const w = setup(false);
+  const lead = seedSignalLead(w, { user: 'backlog', owner: WANG });
+  const draft = await prepareOutreach(w.ctx, lead.id);
+  w.ctx.clock.advance({ seconds: 1 });
+  w.ctx.automaticMessaging = { enabled: true, cutover_at: w.ctx.clock.iso() };
+  w.ctx.clock.advance({ seconds: 1 });
+  assert.equal(automaticMessageEligibility(w.ctx, { kind: 'outreach', id: draft.id }).status, 'excluded');
+  const oldInbound = await inbound(w, 'backlog', '35L现在什么价？', false, '2026-09-12T01:00:00.000Z');
+  assert.ok(oldInbound.reply_draft);
+  assert.equal(automaticMessageEligibility(w.ctx, { kind: 'reply', id: oldInbound.reply_draft.id }).status, 'excluded');
+  await dispatchAutomaticMessages(w.ctx, w.accountId);
+  assert.equal(sent(w).length, 0);
+});
+
+it('ingests the whole provider batch before sending only its latest context; overlap never repeats', async () => {
+  const w = setup();
+  seedSignalLead(w, { user: 'batch', owner: WANG });
+  wrap(w, { listInboundMessages: async () => ({ ok: true, data: [
+    { account_id: w.accountId, from_user_id: 'batch', from_nickname: '客户', provider_message_id: 'batch-1', content: '35L现在什么价？', sent_at: w.ctx.clock.iso() },
+    { account_id: w.accountId, from_user_id: 'batch', from_nickname: '客户', provider_message_id: 'batch-2', content: '35L白外红内有现车吗？', sent_at: w.ctx.clock.iso() },
+  ] }) });
+  const result = await pollInbox(w.ctx, w.accountId);
+  assert.equal(result.processed, 2);
+  assert.equal(sent(w).length, 1);
+  assert.match(sent(w)[0]!.text, /现车/);
+  assert.equal((await pollInbox(w.ctx, w.accountId)).processed, 0);
+  assert.equal(sent(w).length, 1);
+});
+
+it('resumes confirmed retryable/not-submitted work after restart, while unavailable capability never fabricates delivery', async () => {
+  const w = setup(true, false);
+  seedSignalLead(w, { user: 'resume', owner: WANG });
+  const result = await inbound(w, 'resume', '35L现在什么价？');
+  assert.equal(result.reply_draft?.status, 'draft');
+  assert.equal(sent(w).length, 0);
+  assert.ok(w.ctx.db.get("SELECT id FROM audit_events WHERE action='reply.send_unavailable' AND entity_id=?", result.reply_draft!.id));
+  const restarted = createAppContext({ db: w.ctx.db, clock: w.ctx.clock, xhs: w.sim, automaticMessaging: w.ctx.automaticMessaging });
+  let attempts = 0;
+  const proxy = Object.create(w.sim) as XhsProvider;
+  proxy.capabilities = async id => { const report = await w.sim.capabilities(id); report.capabilities.send_messages = { capability: 'send_messages', status: 'AVAILABLE', reason: 'test available' }; return report; };
+  proxy.sendMessage = async () => ++attempts === 1 ? { ok: false, status: 'UNAVAILABLE', reason: 'not submitted', retryable: true } : { ok: true, data: { provider_message_id: 'restart-receipt' } };
+  restarted.xhs = proxy;
+  await dispatchAutomaticMessages(restarted, w.accountId);
+  await dispatchAutomaticMessages(restarted, w.accountId);
+  assert.equal(attempts, 2);
+  assert.equal(w.ctx.db.table('conversation_messages').require(result.reply_draft!.id).provider_message_id, 'restart-receipt');
+  await dispatchAutomaticMessages(restarted, w.accountId);
+  assert.equal(attempts, 2);
+});
+
+it('never retries thrown, receipt-free or explicitly unknown submissions, including after restart', async () => {
+  for (const outcome of ['throw', 'no-receipt', 'unknown']) {
+    const w = setup();
+    seedSignalLead(w, { user: outcome, owner: WANG });
+    let attempts = 0;
+    wrap(w, { sendMessage: async () => { attempts++; if (outcome === 'throw') throw new Error('interrupted'); return outcome === 'no-receipt' ? { ok: true, data: { provider_message_id: '' } } : { ok: false, status: 'REQUIRES_REVIEW', reason: 'unknown', retryable: false }; } });
+    const r = await inbound(w, outcome, '35L现在什么价？');
+    const restarted = createAppContext({ db: w.ctx.db, clock: w.ctx.clock, xhs: w.ctx.xhs, automaticMessaging: w.ctx.automaticMessaging });
+    await dispatchAutomaticMessages(restarted, w.accountId);
+    assert.equal(attempts, 1);
+    assert.equal(r.reply_draft?.status, 'draft');
+    assert.equal(automaticMessageEligibility(restarted, { kind: 'reply', id: r.reply_draft!.id }).status, 'handed_off');
+  }
+});
+
+it('durably excludes overlapping dispatch and explicit sends on the same account', async () => {
+  const w = setup();
+  seedSignalLead(w, { user: 'race', owner: WANG });
+  const r = await inbound(w, 'race', '35L现在什么价？', true);
+  let release!: () => void;
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  let entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  let attempts = 0;
+  wrap(w, { sendMessage: async () => { attempts++; entered(); await pause; return { ok: true, data: { provider_message_id: 'race-receipt' } }; } });
+  const first = dispatchAutomaticMessages(w.ctx, w.accountId);
+  await started;
+  await dispatchAutomaticMessages(w.ctx, w.accountId);
+  await assert.rejects(sendAutomaticReply(w.ctx, r.reply_draft!.id));
+  const restarted = createAppContext({ db: w.ctx.db, clock: w.ctx.clock, xhs: w.ctx.xhs, automaticMessaging: w.ctx.automaticMessaging });
+  await dispatchAutomaticMessages(restarted, w.accountId);
+  release();
+  await first;
+  assert.equal(attempts, 1);
+});
+
+it('retains DNC/rate guards and never repeats a contact invitation after refusal', async () => {
+  const w = setup();
+  const lead = seedSignalLead(w, { user: 'refusal', owner: WANG });
+  const first = await inbound(w, 'refusal', '35L现在什么价？');
+  assert.equal(first.reply_draft?.status, 'sent');
+  w.ctx.clock.advance({ minutes: 10 });
+  await inbound(w, 'refusal', '不方便留电话，还是在这里聊');
+  w.ctx.clock.advance({ minutes: 10 });
+  const later = await inbound(w, 'refusal', '35L还有现车吗？');
+  assert.doesNotMatch(later.reply_draft!.content, /如果您愿意/);
+  assert.equal(later.reply_draft?.status, 'sent');
+  seedSuppression(w.ctx, lead.platform_user_id);
+  const count = sent(w).length;
+  await inbound(w, 'refusal', '35L现在什么价？');
+  assert.equal(sent(w).length, count);
+});
+
+it('hands off complaints, bargaining, missing knowledge and ambiguous contact; safe clarification can send', async () => {
+  for (const [user, content] of [['complaint', '我要投诉你们'], ['bargain', '还能再便宜点吗'], ['missing', '质保有哪些特殊要求？'], ['ambiguous', '电话13800138000或者13900139000']] as const) {
+    const w = setup();
+    seedSignalLead(w, { user, owner: WANG });
+    const r = await inbound(w, user, content);
+    assert.equal(r.conversation.needs_human, true, content);
+    assert.equal(sent(w).length, 0, content);
+  }
+  const w = setup();
+  seedSignalLead(w, { user: 'clarification', owner: WANG });
+  const r = await inbound(w, 'clarification', '不看i3了，新的车型还没确定，价格多少？');
+  assert.equal(r.reply_draft?.status, 'sent');
+  assert.match(r.reply_draft!.content, /确认/);
+});
+
+it('rechecks latest inbound and DISABLED after awaiting capability, before any submission', async () => {
+  for (const change of ['inbound', 'disabled']) {
+    const w = setup();
+    seedSignalLead(w, { user: 'cap-race', owner: WANG });
+    const first = await inbound(w, 'cap-race', '35L现在什么价？', true);
+    let changed = false;
+    wrap(w, { capabilities: async accountId => {
+      const report = await w.sim.capabilities(accountId);
+      if (!changed) {
+        changed = true;
+        if (change === 'inbound') await inbound(w, 'cap-race', '35L还有白外红内吗？', true);
+        else w.ctx.db.table('xhs_accounts').update(w.accountId, { outreach_approval_policy: 'DISABLED' });
+      }
+      return report;
+    } });
+    await dispatchAutomaticMessages(w.ctx, w.accountId);
+    assert.equal(sent(w).length, 0);
+    assert.equal(w.ctx.db.table('conversation_messages').require(first.reply_draft!.id).status, 'draft');
+  }
+});
+
+it('enforces shared outreach/reply rate and daily budget, including delayed reply delivery times', async () => {
+  const w = setup();
+  seedSignalLead(w, { user: 'budget', owner: WANG });
+  setDealerSetting(w, { daily_outreach_limit: 1, min_outreach_interval_minutes: 5 });
+  const first = await inbound(w, 'budget', '35L现在什么价？');
+  const second = await inbound(w, 'budget', '35L还有现车吗？');
+  assert.equal(first.reply_draft?.status, 'sent');
+  assert.equal(second.reply_draft?.status, 'draft');
+  assert.match(automaticMessageEligibility(w.ctx, { kind: 'reply', id: second.reply_draft!.id }).reason, /上限/);
+  const another = seedSignalLead(w, { user: 'outreach-budget', owner: WANG });
+  await prepareOutreach(w.ctx, another.id);
+  assert.equal(sent(w).length, 1);
+  w.ctx.clock.advance({ days: 1 });
+  await dispatchAutomaticMessages(w.ctx, w.accountId);
+  assert.equal(sent(w).length, 2);
+});
+
+it('does not retry an unknown outreach, and safe outreach retries retain machine evidence without human approval', async () => {
+  const w = setup();
+  const lead = seedSignalLead(w, { user: 'outreach-retry', owner: WANG });
+  let attempts = 0;
+  wrap(w, { sendMessage: async () => ++attempts === 1 ? { ok: false, status: 'UNAVAILABLE', retryable: true, reason: 'not submitted' } : { ok: true, data: { provider_message_id: 'outreach-retry-receipt' } } });
+  const pending = await prepareOutreach(w.ctx, lead.id);
+  assert.equal(pending.status, 'APPROVED');
+  assert.equal(pending.approved_by, null);
+  const restarted = createAppContext({ db: w.ctx.db, clock: w.ctx.clock, xhs: w.ctx.xhs, automaticMessaging: w.ctx.automaticMessaging });
+  await dispatchAutomaticMessages(restarted, w.accountId);
+  assert.equal(attempts, 2);
+  assert.equal(w.ctx.db.table('outreach').require(pending.id).status, 'SENT');
+  const u = setup();
+  const other = seedSignalLead(u, { user: 'outreach-unknown', owner: WANG });
+  let unknownAttempts = 0;
+  wrap(u, { sendMessage: async () => { unknownAttempts++; throw new Error('unknown'); } });
+  const unknown = await prepareOutreach(u.ctx, other.id);
+  await dispatchAutomaticMessages(u.ctx, u.accountId);
+  await assert.rejects(sendAutomaticOutreach(u.ctx, unknown.id));
+  assert.equal(unknownAttempts, 1);
+});
+
+import { archiveKnowledgeDocument, publishKnowledgeDocument, saveKnowledgeDocument } from '../../../src/skills/operations/dealer-brain/index.ts';
+function publishWarranty(w: World, content: string) {
+  const doc = saveKnowledgeDocument(w.ctx, w.dealerId, { scope: 'brand', brand: 'BMW', model: 'i3', topic: 'warranty', title: '质保', content, source: '官方手册', source_locator: 'manual#warranty' }, 'operator:test');
+  publishKnowledgeDocument(w.ctx, w.dealerId, doc.id, 'operator:test');
+  return doc;
+}
+
+it('refuses stale managed evidence during capability await and hands off real source conflicts', async () => {
+  const w = setup();
+  seedSignalLead(w, { user: 'stale-source', owner: WANG });
+  const source = publishWarranty(w, '保修按当前官方手册执行。');
+  const r = await inbound(w, 'stale-source', '宝马i3质保怎么样？', true);
+  assert.ok(r.reply_draft);
+  let changed = false;
+  wrap(w, { capabilities: async accountId => {
+    const report = await w.sim.capabilities(accountId);
+    if (!changed) { changed = true; archiveKnowledgeDocument(w.ctx, w.dealerId, source.id, 'operator:test'); }
+    return report;
+  } });
+  await dispatchAutomaticMessages(w.ctx, w.accountId);
+  assert.equal(sent(w).length, 0);
+  assert.match(automaticMessageEligibility(w.ctx, { kind: 'reply', id: r.reply_draft.id }).reason, /知识已更新或过期/);
+  const c = setup();
+  seedSignalLead(c, { user: 'conflict-source', owner: WANG });
+  publishWarranty(c, '电池保修按当前配置手册执行。');
+  publishWarranty(c, '本配置电池保修不适用。');
+  const conflict = await inbound(c, 'conflict-source', '宝马i3质保怎么样？');
+  assert.equal(conflict.conversation.needs_human, true);
+  assert.match(conflict.reply_draft!.content, /资料有冲突/);
+  assert.equal(sent(c).length, 0);
+});
+
+import { backup } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+it('reopens a persisted SQLite file and retries only known non-submission without duplicating receipts', async () => {
+  const w = setup();
+  seedSignalLead(w, { user: 'file-restart', owner: WANG });
+  let attempts = 0;
+  wrap(w, { sendMessage: async () => ++attempts === 1 ? { ok: false, status: 'UNAVAILABLE', retryable: true, reason: 'known non-submission' } : { ok: true, data: { provider_message_id: 'file-receipt' } } });
+  const r = await inbound(w, 'file-restart', '35L现在什么价？');
+  const dir = mkdtempSync(join(tmpdir(), 'automatic-messages-'));
+  const file = join(dir, 'test.db');
+  await backup(w.ctx.db.raw, file);
+  w.ctx.db.close();
+  const restarted = createAppContext({ dbPath: file, clock: w.ctx.clock, xhs: w.ctx.xhs, automaticMessaging: w.ctx.automaticMessaging });
+  try {
+    await dispatchAutomaticMessages(restarted, w.accountId);
+    await dispatchAutomaticMessages(restarted, w.accountId);
+    assert.equal(attempts, 2);
+    assert.equal(restarted.db.table('conversation_messages').require(r.reply_draft!.id).provider_message_id, 'file-receipt');
+    assert.equal(restarted.db.get<{ n: number }>("SELECT count(*) AS n FROM audit_events WHERE action='automatic.activated'")?.n, 1);
+  } finally { restarted.db.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+import { createRuntime } from '../../../src/app/bootstrap.ts';
+it('drains through the independent 60-second runtime loop with the general scheduler disabled', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const w = setup();
+  for (const account of w.ctx.db.table('xhs_accounts').findMany({})) if (account.id !== w.accountId) w.ctx.db.table('xhs_accounts').update(account.id, { duties: [] });
+  seedSignalLead(w, { user: 'runtime-loop', owner: WANG });
+  await inbound(w, 'runtime-loop', '35L现在什么价？', true);
+  const config = loadConfig({ APP_ENV: 'test', DATABASE_PATH: ':memory:', SCHEDULER_ENABLED: 'false', AUTOMATIC_MESSAGING_ENABLED: 'true', AUTOMATIC_MESSAGING_CUTOVER_AT: w.ctx.automaticMessaging!.cutover_at! });
+  const runtime = await createRuntime(config, { db: w.ctx.db, clock: w.ctx.clock, xhs: w.ctx.xhs, logger: silentLogger });
+  try {
+    assert.equal(runtime.config.scheduler.enabled, false);
+    assert.equal(sent(w).length, 0);
+    t.mock.timers.tick(60_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(sent(w).length, 1);
+    t.mock.timers.tick(60_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(sent(w).length, 1);
+  } finally { await runtime.close(); }
+});

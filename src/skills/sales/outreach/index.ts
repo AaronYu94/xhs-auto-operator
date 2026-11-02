@@ -1,3 +1,4 @@
+import { AUTOMATIC_ACTOR, dispatchAutomaticMessages, requireAutomaticMessage } from '../automatic-messages.ts';
 import { requireAccountSendIdle } from '../send-lock.ts';
 import { createHash } from 'node:crypto';
 import { DM_SEND_IN_PROGRESS_MARK, DM_SEND_UNKNOWN_MARK } from '../../../providers/xhs/dm-send.ts';
@@ -234,7 +235,10 @@ export async function prepareOutreach(ctx: AppContext, leadId: string, opts: Pre
   const pending = ctx.db
     .table('outreach')
     .findOne({ lead_id: lead.id, account_id: account.id, kind, status: [...PENDING_STATUSES] }, { orderBy: 'created_at DESC' });
-  if (pending) return pending;
+  if (pending) {
+    if (ctx.automaticMessaging?.enabled) await dispatchAutomaticMessages(ctx, account.id);
+    return requireOutreach(ctx, pending.id);
+  }
 
   const dealer = getDealer(ctx, account.dealer_id);
   const persona = personaOf(ctx, account.id);
@@ -349,7 +353,8 @@ export async function prepareOutreach(ctx: AppContext, leadId: string, opts: Pre
   });
 
   refreshNextAction(ctx, lead.id);
-  return row;
+  if (ctx.automaticMessaging?.enabled) await dispatchAutomaticMessages(ctx, account.id);
+  return requireOutreach(ctx, row.id);
 }
 
 /**
@@ -430,13 +435,22 @@ export async function approveOutreach(ctx: AppContext, outreachId: string, actor
  * outcomes and retryable failures stay APPROVED with the reason; non-retryable failures become FAILED.
  */
 export async function sendOutreach(ctx: AppContext, outreachId: string): Promise<Outreach> {
+  return deliverOutreach(ctx, outreachId, false);
+}
+
+export async function sendAutomaticOutreach(ctx: AppContext, outreachId: string): Promise<Outreach> {
+  requireAutomaticMessage(ctx, { kind: 'outreach', id: outreachId });
+  return deliverOutreach(ctx, outreachId, true);
+}
+
+async function deliverOutreach(ctx: AppContext, outreachId: string, automatic: boolean): Promise<Outreach> {
   const o = requireOutreach(ctx, outreachId);
   requireKnownOutcome(o);
   if (o.status === 'SENT' || o.status === 'SENT_MANUALLY') return o;
-  if (o.status !== 'APPROVED')
+  if (!automatic && o.status !== 'APPROVED')
     throw new PolicyError('outreach_not_approved', `状态为${o.status}的私信不能发送，需先审核通过`, { outreach_id: o.id, status: o.status });
 
-  if (!o.approved_by || o.approved_by === AUTO_APPROVER || !o.approved_at)
+  if (!automatic && (!o.approved_by || o.approved_by === AUTO_APPROVER || !o.approved_at))
     throw new PolicyError('outreach_not_approved', '这条私信尚未经人工审核，请先重新审核');
 
   requireAccountDuty(ctx, o.account_id, 'sales');
@@ -449,11 +463,13 @@ export async function sendOutreach(ctx: AppContext, outreachId: string): Promise
     message: o.message,
     fact_refs: o.fact_refs,
     kind: o.kind,
-    human_approved: true,
+    human_approved: !automatic,
+    automatic_authorized: automatic,
     capability: capability.status,
     outreach_id: o.id,
   });
-  const actor = o.approved_by === AUTO_APPROVER ? OUTREACH_ACTOR : 'system';
+  const actor = automatic ? AUTOMATIC_ACTOR : 'system';
+  if (automatic && capability.status === 'AVAILABLE') requireAutomaticMessage(ctx, { kind: 'outreach', id: o.id });
 
   if (hasBlocking(guards) || hasReview(guards)) {
     const blocked = hasBlocking(guards);
@@ -464,7 +480,7 @@ export async function sendOutreach(ctx: AppContext, outreachId: string): Promise
         status: blocked ? 'BLOCKED' : 'APPROVED',
         blocked_reason: blocked ? blockingReason(guards) : null,
       });
-      recordGuardDecision(ctx, updated, guards, true, { phase: 'send' });
+      recordGuardDecision(ctx, updated, guards, !automatic, { phase: 'send' });
       ctx.audit.event({
         actor,
         action: blocked ? 'outreach.blocked' : 'outreach.awaiting_manual_send',
@@ -485,7 +501,11 @@ export async function sendOutreach(ctx: AppContext, outreachId: string): Promise
   ctx.db.tx(() => {
     requireUnchanged(ctx, o);
     requireAccountSendIdle(ctx, o.account_id);
-    ctx.db.table('outreach').update(o.id, { blocked_reason: DM_SEND_IN_PROGRESS_MARK });
+    if (automatic) {
+      requireAutomaticMessage(ctx, { kind: 'outreach', id: o.id });
+      ctx.audit.event({ actor, action: 'automatic.authorized', entity_type: 'outreach', entity_id: o.id, details: { account_id: o.account_id, content: o.message, cutover_at: ctx.automaticMessaging!.cutover_at, human_approved: false } });
+    }
+    ctx.db.table('outreach').update(o.id, { status: 'APPROVED', blocked_reason: DM_SEND_IN_PROGRESS_MARK });
     ctx.audit.event({ actor, action: 'outreach.send_started', entity_type: 'outreach', entity_id: o.id, details: { account_id: o.account_id } });
   });
   let result: Awaited<ReturnType<AppContext['xhs']['sendMessage']>>;

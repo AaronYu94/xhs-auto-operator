@@ -1335,3 +1335,59 @@ question statuses except `answered` as outstanding, and links history to retaine
 revisions. Handoff actions never mark questions delivered or send a message. No runtime dependency,
 production fixture, scheduler or automatic outbound behavior is added. Local simulation fixture:
 `scripts/knowledge-demo-fixture.ts`, guarded CLI requiring an explicit `/tmp` database and opt-in.
+
+## Explicit automatic customer follow-up (2026-11-02)
+
+The user's explicit removal of per-message review supersedes the mandatory-human-review clauses above
+**only while this mode is enabled**. Default behavior remains human review plus explicit send. Dealer/account
+`DISABLED` is always blocking. Worker V1 restrictions and content publication policies are unchanged.
+
+`AppConfig.automatic_messaging?` and `AppContext.automaticMessaging?` expose
+`{ enabled: boolean; cutover_at: string | null }`. Environment: `AUTOMATIC_MESSAGING_ENABLED=false` by default;
+enabling requires `AUTOMATIC_MESSAGING_CUTOVER_AT`, a fixed timezone-qualified ISO timestamp no later than
+startup. `initializeAutomaticMessaging(ctx)` persists `automatic.activated` in the existing audit table and
+refuses a different epoch on restart. No schema change or new runtime dependency is needed. Keep this value
+in persisted deployment configuration; re-enabling does not reset it. Drafts created at/before the epoch,
+first-touch source signals created/observed at/before it, and inbound received at/before it are excluded.
+Historical excluded work retains manual handling and never becomes automatic solely because it was polled.
+
+`src/skills/sales/automatic-messages.ts` exports:
+- `automaticMessageEligibility(ctx, {kind: 'outreach'|'reply', id})`: read-only
+  `{automatic,status,reason,account_id}`, where status is `eligible|waiting|handed_off|sent|disabled|excluded|unavailable`.
+  `automatic:false` means default/manual or historical excluded work. `waiting` covers rate/health/reservation;
+  `unavailable` means no submission and automatic capability recheck later. UI must not count automatic
+  eligible/waiting work as a request for human approval.
+- `dispatchAutomaticMessages(ctx, accountId, limit=10)`: bounded snapshot (at most 250 inspected rows), at most 25 sequential submissions;
+  returns eligibility/result entries. Only the current source/memory-bound reply is a dispatch candidate.
+- `sendAutomaticReply` / `sendAutomaticOutreach`: guarded machine entry points reusing the same delivery
+  implementations and durable account reservation as explicit sends. They never call human approval APIs.
+
+Machine permission is `automatic.authorized`, actor `machine:automatic-messaging`, binding exact content,
+account and cutover with `human_approved:false`, inside the reservation transaction. It is never a fake human
+review or `reply.approved`/`outreach.approved`; machine-created outreach keeps `approved_by/approved_at` null.
+`automatic.dispatch_result` records attempted dispatch outcomes. Send guards retain ownership, store identity,
+DNC/refusal, sales duty, health, facts/current source freshness, platform rules, duplicate and previous-contact
+checks, shared account budgets/minimum intervals, capability, durable reservation and unknown-outcome exclusion.
+Automatic first touches must also satisfy `auto_send_min_score`. Account policy review is replaced only by
+this explicit machine authority; `DISABLED` never passes. Eligibility is reread after capability awaits and
+immediately before reservation. A provider-confirmed receipt is required for `SENT`/`sent` and answered questions.
+
+Confirmed retryable failures and unavailable/not-submitted capability remain pending across restart. Thrown,
+receipt-free, in-progress or `REQUIRES_REVIEW` outcomes never auto-retry; any unresolved unknown outcome pauses
+that account's automatic sends. Human reconciliation remains available through existing APIs. Ingestion stays
+synchronous/transactional. `processInboundMessage` dispatches after commit; additive third argument
+`{deferAutomaticDispatch?:boolean}` lets `pollInbox` ingest the complete batch, commit its checkpoint and then
+dispatch only latest context. A partially failed batch never dispatches. Outreach preparation dispatches after
+its commit. The independent inbox runtime loop drains fresh outreach even if receiving is unavailable; enabled
+mode defaults that loop to 60 seconds and never enables the general scheduler/discovery.
+
+Grounded helpful replies may invite voluntary contact once through a platform 留资卡, mentioning phone/WeChat
+without sharing account contact or bypassing platform rules. Actual sent invitation history, current contact
+fields and retained customer refusal prevent repeated invitations. Only actual customer inbound extraction
+updates contact/provenance; captured contact does not end subsequent question handling. Missing/conflicting
+knowledge, complaints, bargaining, ambiguous contact and existing human reasons hand off. A safe clarification
+question may send without fabricating an answer or resolving the handoff.
+
+Simulation verification: `test/unit/conversation/automatic-messages.test.ts` covers receipt-based first touch,
+multi-turn contact capture, cutoff/backlog, batch overlap/latest context, restart, retries/unknown, races,
+DISABLED/ownership/duty, unavailable capability, DNC, shared budget, refusal and handoff boundaries.

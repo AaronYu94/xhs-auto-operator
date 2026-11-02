@@ -178,3 +178,16 @@ Handoff `reasons` preserves non-question triggers. Its summary includes all unre
 context and next actions, including unsent prepared answers. Resolve/reopen refreshes the worklist without
 marking questions answered. Evidence consumers locate grounding by question ID, separately from delivery
 `question_ids`/`draft_id`; unresolved evidence must never be added to answer eligibility just for display.
+
+## Explicit automatic follow-up exception (2026-11-02)
+The user's explicit request removes routine per-message human review only in opt-in automatic mode,
+superseding the mandatory-review/generation-never-sends statements above for this mode. See
+`ARCHITECTURE.md` “Explicit automatic customer follow-up” for the binding APIs and complete safety contract.
+Default disabled mode preserves existing explicit review/send. `DISABLED`, all non-review guards, actual
+receipt requirements, durable send exclusion and unknown-outcome human reconciliation remain mandatory.
+Machine authorization uses `automatic.authorized` with `human_approved:false`, never human approval events.
+Fresh preparation/inbound dispatch occurs after synchronous transactions; inbox batches finish before dispatch.
+The fixed persisted activation epoch excludes historical drafts/source signals/inbound. `automaticMessageEligibility`
+is read-only; automatic eligible work is follow-up work rather than a human approval queue. Helpful replies can
+politely invite voluntary contact once through 留资卡; customer contact/refusal stops invitations while later
+questions continue. Missing/conflicting sources and non-question handoff reasons still require a human.

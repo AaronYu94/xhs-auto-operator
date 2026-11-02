@@ -28,6 +28,7 @@ export const NO_PROVIDER_IN_PRODUCTION_WARNING =
   '生产环境未配置小红书接入（XHS_PROVIDER=none）：公开内容搜索不可用，只能人工导入真实数据';
 
 export interface AppConfig {
+  automatic_messaging?: { enabled: boolean; cutover_at: string | null };
   app_env: AppEnv;
   host: string;
   port: number;
@@ -194,6 +195,14 @@ export function loadConfig(env: Env): AppConfig {
 
   const dm_poll_interval_ms = blankToNull(env.XHS_DM_POLL_INTERVAL_MS) === null ? null : int('XHS_DM_POLL_INTERVAL_MS', 60_000, 1_000, 86_400_000);
 
+  // Explicit automatic customer follow-up; no inferred activation time.
+  const automaticEnabled = bool('AUTOMATIC_MESSAGING_ENABLED', false);
+  const cutoverRaw = blankToNull(env.AUTOMATIC_MESSAGING_CUTOVER_AT);
+  const validCutover = cutoverRaw !== null && Number.isFinite(Date.parse(cutoverRaw)) && /T.*(?:Z|[+-]\d{2}:\d{2})$/.test(cutoverRaw);
+  if (automaticEnabled && !validCutover) problems.push('AUTOMATIC_MESSAGING_CUTOVER_AT: enabled mode requires a fixed ISO timestamp with timezone');
+  if (cutoverRaw && !validCutover) problems.push('AUTOMATIC_MESSAGING_CUTOVER_AT: invalid ISO timestamp');
+  const automatic_messaging = { enabled: automaticEnabled, cutover_at: validCutover ? new Date(cutoverRaw!).toISOString() : null };
+
   // ── 聚光 lead webhook ────────────────────────────────────────────────────────
   const webhook_token = env.JUGUANG_WEBHOOK_TOKEN !== undefined && env.JUGUANG_WEBHOOK_TOKEN.length > 0 ? env.JUGUANG_WEBHOOK_TOKEN : null;
   if (webhook_token !== null && webhook_token.length < MIN_WEBHOOK_TOKEN_LENGTH) {
@@ -203,6 +212,7 @@ export function loadConfig(env: Env): AppConfig {
 
   if (problems.length > 0) throw new ConfigError(problems);
   return {
+    automatic_messaging,
     app_env,
     host,
     port,

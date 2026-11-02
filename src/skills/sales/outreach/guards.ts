@@ -28,6 +28,8 @@ export interface SendGuardInput {
   kind: OutreachKind;
   /** a human (or the AUTO policy) approved this exact text */
   human_approved?: boolean;
+  /** Explicit runtime machine authority, never a human reviewer. */
+  automatic_authorized?: boolean;
   /** send_messages capability for the sending account */
   capability: CapabilityStatus;
   /** the outreach row being checked (excluded from duplicate / history comparisons) */
@@ -190,6 +192,8 @@ export function runSendGuards(ctx: AppContext, input: SendGuardInput): GuardResu
 
   // 9. approval policy
   if (policy.policy === 'DISABLED') results.push(fail('approval_policy', true, '该账号私信策略为 DISABLED，禁止发送'));
+  else if (input.automatic_authorized && ctx.automaticMessaging?.enabled && lead.score >= policy.auto_send_min_score) results.push(pass('approval_policy', '已启用自动跟进，机器授权'));
+  else if (input.automatic_authorized) results.push(fail('approval_policy', false, '线索分数未达到自动触达要求'));
   else if (input.human_approved) results.push(pass('approval_policy', '已审核通过'));
   else results.push(fail('approval_policy', false, '所有私信均需人工审核后明确确认发送'));
 

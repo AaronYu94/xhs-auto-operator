@@ -1,3 +1,4 @@
+import { AUTOMATIC_ACTOR, dispatchAutomaticMessages, requireAutomaticMessage } from '../automatic-messages.ts';
 import { rememberInbound, saveMemory, handoffMemory, markQuestionsAnswered, summarizeHandoff, getConversationMemory } from './memory.ts';
 import { answerQuestions, replyGrounding, requireFreshReply } from './grounding.ts';
 export { getConversationMemory, resolveConversationHandoff, reopenConversationHandoff } from './memory.ts';
@@ -354,6 +355,13 @@ export function composeReply(ctx: AppContext, p: ComposeInput): ReplyPlan | null
     if (lengthOf([...included, seg], [...closings, ...reserve]) <= DM_MAX_LENGTH) included.push(seg);
     else skipped.push(seg.kind);
   }
+  if (ctx.automaticMessaging?.enabled && p.memory && included.length > 0 && !grounded?.handoff && !p.lead.contact.phone && !p.lead.contact.wechat && !p.contact_acquired) {
+    const history = ctx.db.all<{ direction: string; content: string; status: string }>(`SELECT m.direction,m.content,m.status FROM conversation_messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.lead_id=?`, p.lead.id);
+    const invited = history.some(m => m.direction === 'outbound' && ['sent','sent_manually'].includes(m.status) && m.content.includes('如果您愿意，可通过留资卡'));
+    const refused = history.some(m => m.direction === 'inbound' && /(?:不想|不愿|不方便|不留|不给|不要|不需要|暂不|拒绝).{0,12}(?:联系|留资|微信|电话|号码)|(?:微信|电话|号码|留资).{0,10}(?:不想|不愿|不方便|不给|不留|不要|拒绝)/.test(m.content));
+    const invitation = '如果您愿意，可通过留资卡提供联系方式（微信或电话），方便顾问继续解答；也可以继续在这里聊。';
+    if (!invited && !refused && lengthOf(included, [...closings, invitation]) <= DM_MAX_LENGTH) closings.push(invitation);
+  }
   const closing = [...closings];
   if (skipped.length > 0) {
     const labels = [...new Set(skipped.map((k) => FACT_KIND_LABELS[k] ?? k))].join('、');
@@ -441,14 +449,30 @@ function requireReplyKnown(ctx: AppContext, id: string): void {
 }
 
 export async function sendReply(ctx: AppContext, messageId: string, actor: string): Promise<ConversationMessage> {
+  return deliverReply(ctx, messageId, actor, false);
+}
+
+export async function sendAutomaticReply(ctx: AppContext, messageId: string): Promise<ConversationMessage> {
+  requireAutomaticMessage(ctx, { kind: 'reply', id: messageId });
+  return deliverReply(ctx, messageId, AUTOMATIC_ACTOR, true);
+}
+
+async function deliverReply(ctx: AppContext, messageId: string, actor: string, automatic: boolean): Promise<ConversationMessage> {
   const who = requireText(actor, 'actor');
   requireReplyKnown(ctx, messageId);
   const original = pendingDraft(ctx, messageId);
   requireFreshReply(ctx, original.message, original.lead.dealer_id);
   const approval = replyDeliveryEvidence(ctx, messageId);
-  if (approval?.action !== 'reply.approved' || approval.details.content !== original.message.content || approval.details.account_id !== original.account.id)
+  if (!automatic && (approval?.action !== 'reply.approved' || approval.details.content !== original.message.content || approval.details.account_id !== original.account.id))
     throw new PolicyError('reply_not_approved', '请先审核这条回复');
-  const report = await ctx.xhs.capabilities(original.account.id);
+  let report: Awaited<ReturnType<AppContext['xhs']['capabilities']>>;
+  try { report = await ctx.xhs.capabilities(original.account.id); }
+  catch (error) {
+    if (!automatic) throw error;
+    ctx.audit.event({ actor: who, action: 'reply.send_unavailable', entity_type: 'conversation_message', entity_id: messageId,
+      details: { status: 'UNAVAILABLE', reason: '发送能力检查暂不可用', checked_at: ctx.clock.iso(), submitted: false } });
+    return ctx.db.table('conversation_messages').require(messageId);
+  }
   const current = pendingDraft(ctx, messageId);
   if (JSON.stringify(current) !== JSON.stringify(original) || JSON.stringify(replyDeliveryEvidence(ctx, messageId)) !== JSON.stringify(approval))
     throw new PolicyError('reply_changed', '回复或负责账号已发生变化，请刷新后重新确认');
@@ -456,6 +480,7 @@ export async function sendReply(ctx: AppContext, messageId: string, actor: strin
   requireFreshReply(ctx, current.message, current.lead.dealer_id);
   guardReply(ctx, { lead: current.lead, account: current.account, text: current.message.content, facts: current.message.fact_refs });
   requireAccountDuty(ctx, current.account.id, 'sales');
+  if (automatic) requireAutomaticMessage(ctx, { kind: 'reply', id: messageId });
   if (report.capabilities.send_messages.status !== 'AVAILABLE') {
     const capability = report.capabilities.send_messages;
     ctx.audit.event({ actor: who, action: 'reply.send_unavailable', entity_type: 'conversation_message', entity_id: messageId,
@@ -465,6 +490,10 @@ export async function sendReply(ctx: AppContext, messageId: string, actor: strin
   ctx.db.tx(() => {
     requireReplyKnown(ctx, messageId);
     requireAccountSendIdle(ctx, current.account.id);
+    if (automatic) {
+      requireAutomaticMessage(ctx, { kind: 'reply', id: messageId });
+      ctx.audit.event({ actor: who, action: 'automatic.authorized', entity_type: 'conversation_message', entity_id: messageId, details: { account_id: current.account.id, content: current.message.content, cutover_at: ctx.automaticMessaging!.cutover_at, human_approved: false } });
+    }
     ctx.audit.event({ actor: who, action: 'reply.send_started', entity_type: 'conversation_message', entity_id: messageId, details: { account_id: current.account.id } });
   });
   let result: Awaited<ReturnType<AppContext['xhs']['sendMessage']>>;
@@ -509,10 +538,15 @@ function findInboundDuplicate(ctx: AppContext, accountId: string, providerMessag
   return ctx.db.table('conversation_messages').require(row.id);
 }
 
-export async function processInboundMessage(ctx: AppContext, rawInput: InboundMessageInput): Promise<InboundResult> {
+export async function processInboundMessage(ctx: AppContext, rawInput: InboundMessageInput, options: { deferAutomaticDispatch?: boolean } = {}): Promise<InboundResult> {
   // All ingestion is synchronous. Roll back evidence, contact, qualification, drafts and audits together
   // so a late failure cannot leave an inbound row which would poison duplicate recovery.
-  return ctx.db.tx(() => processInboundMessageSync(ctx, rawInput));
+  const result = ctx.db.tx(() => processInboundMessageSync(ctx, rawInput));
+  if (!options.deferAutomaticDispatch && !result.duplicate && ctx.automaticMessaging?.enabled) {
+    await dispatchAutomaticMessages(ctx, rawInput.account_id);
+    return finish(ctx, result.conversation.id, result.message, result.lead.id, result.intents, result.reply_draft, result.actions, result.duplicate);
+  }
+  return result;
 }
 
 function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInput): InboundResult {
@@ -847,8 +881,8 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
   // An open human handoff remains open until an explicit operator resolution.
   actions.push('reply_drafted');
 
-  // Generating a reply never sends, including legacy AUTO configurations.
-  const autoSend = { attempted: false, reason: '等待人工审核并确认发送' };
+  // This synchronous generation phase never sends; optional dispatch happens after the commit.
+  const autoSend = { attempted: false, reason: ctx.automaticMessaging?.enabled ? '入站提交后由自动调度器检查发送' : '等待人工审核并确认发送' };
   recordDecision(
     {
       draft_message_id: draft.id,
@@ -986,7 +1020,7 @@ export async function pollInbox(ctx: AppContext, accountId: string): Promise<{ s
         received_at: m.sent_at,
         provider_message_id: m.provider_message_id,
         source: 'provider',
-      });
+      }, { deferAutomaticDispatch: true });
       if (!out.duplicate) processed++;
       const at = Date.parse(sentAt) > ctx.clock.now().getTime() ? ctx.clock.iso() : sentAt;
       completedAt = completedAt ? later(completedAt, at) : at;
@@ -1007,6 +1041,7 @@ export async function pollInbox(ctx: AppContext, accountId: string): Promise<{ s
     entity_id: account.id,
     details: { fetched: res.data.length, processed, failures },
   });
+  if (failures.length === 0 && ctx.automaticMessaging?.enabled) await dispatchAutomaticMessages(ctx, account.id);
   const reason = failures.length > 0 ? `处理${processed}条新私信，${failures.length}条失败：${failures.join('；')}` : `处理${processed}条新私信`;
   return { status: 'AVAILABLE', processed, reason };
 }

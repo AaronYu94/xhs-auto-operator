@@ -1,3 +1,4 @@
+import { dispatchAutomaticMessages, initializeAutomaticMessaging } from '../skills/sales/automatic-messages.ts';
 import { pollInbox } from '../skills/sales/conversation/index.ts';
 import { recoverCreations, closeCreations } from '../operator/content-creation.ts';
 import { OpenRouterLlmProvider } from '../providers/llm/openrouter.ts';
@@ -113,7 +114,8 @@ export async function createRuntime(config: AppConfig, opts: CreateRuntimeOption
     const llm = opts.llm ?? createLlmProvider(config.llm_env);
     const decision = opts.decision ?? createDecisionProvider(config.decision_env);
     const skills = registerAllSkills(new SkillRegistry());
-    const ctx = createAppContext({ db, clock, xhs, llm, decision, skills, log });
+    const ctx = createAppContext({ db, clock, xhs, llm, decision, skills, log, automaticMessaging: config.automatic_messaging });
+    initializeAutomaticMessaging(ctx);
     if (config.app_env !== 'test') ctx.contentImages = createContentImages(config.data_dir);
     ctx.sceneImages = createSceneImages(config.data_dir, config.image_env ?? {});
 
@@ -137,7 +139,7 @@ export async function createRuntime(config: AppConfig, opts: CreateRuntimeOption
     };
     const dealerCount = ensureSchedules();
 
-    // This read/ingest loop is independent of scheduler workflows and never invokes sendMessage.
+    // Ingest the full account batch before bounded dispatch; no send occurs inside ingestion transactions.
     let inboxTimer: ReturnType<typeof setInterval> | null = null;
     let inboxTick: Promise<void> | null = null;
     const pollKnownCustomers = (): void => {
@@ -152,14 +154,15 @@ export async function createRuntime(config: AppConfig, opts: CreateRuntimeOption
           try {
             const result = await pollInbox(ctx, account.id);
             if (result.status !== 'AVAILABLE') log.warn('inbox.poll_status', { account_id: accountId, status: result.status });
+            if (result.status !== 'AVAILABLE') await dispatchAutomaticMessages(ctx, account.id);
           } catch {
             log.warn('inbox.poll_failed', { account_id: accountId, status: 'FAILED' });
           }
         }
       })().catch(() => log.warn('inbox.poll_failed', { status: 'FAILED' })).finally(() => { inboxTick = null; });
     };
-    const inboxInterval = config.dm_poll_interval_ms;
-    if (config.xhs.kind === 'mcp' && config.xhs.mcp.dm_reader && inboxInterval !== null && inboxInterval !== undefined) {
+    const inboxInterval = config.dm_poll_interval_ms ?? (ctx.automaticMessaging?.enabled ? 60_000 : null);
+    if ((ctx.automaticMessaging?.enabled || (config.xhs.kind === 'mcp' && config.xhs.mcp.dm_reader)) && inboxInterval !== null && inboxInterval !== undefined) {
       if (!Number.isSafeInteger(inboxInterval) || inboxInterval < 1_000 || inboxInterval > 86_400_000) throw new Error('Invalid inbox polling interval');
       inboxTimer = setInterval(pollKnownCustomers, inboxInterval);
       inboxTimer.unref();

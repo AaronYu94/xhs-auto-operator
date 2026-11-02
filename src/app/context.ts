@@ -18,6 +18,8 @@ import { SkillRegistry } from '../skills/registry.ts';
  */
 export interface AppContext {
   db: Db;
+  /** Fixed activation epoch; absent/disabled preserves explicit human review. */
+  automaticMessaging?: { enabled: boolean; cutover_at: string | null };
   contentImages?: ContentImages;
   sceneImages?: SceneImages;
   creationLlm?: LlmProvider;
@@ -36,6 +38,7 @@ export interface AppContext {
 }
 
 export interface CreateContextOptions {
+  automaticMessaging?: AppContext['automaticMessaging'];
   dbPath?: string;
   db?: Db;
   clock?: Clock;
@@ -51,6 +54,7 @@ export function createAppContext(opts: CreateContextOptions = {}): AppContext {
   const db = opts.db ?? Db.open(opts.dbPath ?? ':memory:', { clock });
   return {
     db,
+    automaticMessaging: opts.automaticMessaging ?? { enabled: false, cutover_at: null },
     clock,
     audit: new AuditLog(db),
     xhs: opts.xhs ?? new UnavailableXhsProvider(clock),
