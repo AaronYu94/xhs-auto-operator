@@ -1,0 +1,75 @@
+{
+  "title": "重新设计线索页",
+  "question": "这三种布局都保留任务归属与搜索词证据。展开预览比较浏览方式，再选择最适合日常工作的方案。",
+  "options": [
+    {
+      "id": "batches",
+      "label": "按任务批次浏览",
+      "kicker": "THE ROLL",
+      "thesis": "首页先看每次搜索任务，展开任务才看到客户。",
+      "palette": [
+        "#ffffff",
+        "#f7f7f9",
+        "#1b1a22",
+        "#5a4fe3"
+      ],
+      "materials": [
+        "现有驭客界面语言",
+        "任务与来源优先"
+      ],
+      "viewport": "任务列表占据主区域，展开的任务内是一张紧凑客户表。",
+      "risk": "跨任务比较客户需要展开多个批次。",
+      "html": ".impeccable/mocks/decision/batches.html",
+      "htmlFrame": "1440x900",
+      "comp": ".impeccable/mocks/decision/batches.png"
+    },
+    {
+      "id": "queries",
+      "label": "按搜索词分组",
+      "kicker": "",
+      "thesis": "选择任务后，把客户放在各自的搜索词下面。",
+      "palette": [
+        "#ffffff",
+        "#f7f7f9",
+        "#1b1a22",
+        "#5a4fe3"
+      ],
+      "materials": [
+        "现有驭客界面语言",
+        "任务与来源优先"
+      ],
+      "viewport": "左侧选择任务，右侧按搜索词分组，未记录来源单独列明。",
+      "risk": "一个客户命中多个搜索词时，需要明确重复标识。",
+      "html": ".impeccable/mocks/decision/queries.html",
+      "htmlFrame": "1440x900",
+      "comp": ".impeccable/mocks/decision/queries.png"
+    },
+    {
+      "id": "inspector",
+      "label": "客户列表与来源详情",
+      "kicker": "",
+      "thesis": "保持客户列表紧凑，选中客户后在右侧看完整来源链。",
+      "palette": [
+        "#ffffff",
+        "#f7f7f9",
+        "#1b1a22",
+        "#5a4fe3"
+      ],
+      "materials": [
+        "现有驭客界面语言",
+        "任务与来源优先"
+      ],
+      "viewport": "任务选择在左侧，客户列表居中，来源和跟进详情固定在右侧。",
+      "risk": "窄屏需要在列表与详情之间切换。",
+      "html": ".impeccable/mocks/decision/inspector.html",
+      "htmlFrame": "1440x900",
+      "comp": ".impeccable/mocks/decision/inspector.png"
+    }
+  ],
+  "reroll": true,
+  "steer": true,
+  "buildPath": {
+    "value": "code",
+    "toggle": true
+  }
+}

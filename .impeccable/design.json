@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-10-27T17:27:07.206427+00:00",
+  "generatedAt": "2026-11-02T17:50:47Z",
   "title": "Design System: 驭客 Steer — production workspace",
   "extensions": {
     "shadows": [
@@ -79,6 +79,20 @@
       "description": "Production workspace primitive; business behavior remains in the console.",
       "html": "<section class=\"ds-inspector\"><header>账号详情</header><p>选择账号后查看真实资料与操作。</p></section>",
       "css": ".ds-inspector{font-family:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",\"PingFang SC\",\"Hiragino Sans GB\",\"Microsoft YaHei\",\"Noto Sans SC\",\"Segoe UI\",sans-serif;font-size:12px;border-left:1px solid var(--st-line,#e9e9ed);padding-left:20px;color:var(--st-text,#252529);background:var(--st-surface,#fff)}.ds-inspector header{font-size:11px;color:var(--st-muted,#686872)}"
+    },
+    {
+      "name": "Inline grouped register",
+      "kind": "custom",
+      "description": "Shared scope appears once above aligned need, source and next-action regions. Compact rows stack at the workspace breakpoint. Neutral labels below are a component specimen, not customer data; route-specific behavior remains in its surface brief.",
+      "html": "<section class=\"ds-group\"><header class=\"ds-group-head\"><h2>分组名称</h2><a class=\"ds-group-toggle\" href=\"#ds-group-results\" aria-expanded=\"true\">查看本组记录</a></header><div id=\"ds-group-results\" class=\"ds-group-row\"><div><strong>客户与需求</strong><details><summary>查看完整依据</summary><p>已保存的原话与判断依据。</p></details></div><div>搜索词与出处</div><a class=\"ds-group-action\" href=\"#ds-group-results\">查看记录</a></div></section>",
+      "css": ".ds-group{font-family:var(--st-font);font-size:var(--st-fs-body);color:var(--st-text);border-bottom:1px solid var(--st-line);padding:22px 0}.ds-group-head{display:flex;align-items:center;justify-content:space-between;gap:24px}.ds-group-head h2{font-size:var(--st-fs-head);margin:0}.ds-group a{color:var(--st-accent);text-underline-offset:3px}.ds-group a:hover{text-decoration-thickness:2px}.ds-group a:active{filter:brightness(.94)}.ds-group a:focus-visible,.ds-group summary:focus-visible{outline:2px solid var(--st-accent);outline-offset:3px}.ds-group-row{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(140px,.55fr);gap:24px;margin-top:20px;padding:14px 12px;border-top:1px solid var(--st-line)}.ds-group-row>div{min-width:0;overflow-wrap:anywhere}.ds-group details{margin-top:8px;font-size:var(--st-fs-meta)}.ds-group summary{cursor:pointer}.ds-group details p{line-height:1.7}@media(max-width:900px){.ds-group-head{flex-wrap:wrap;gap:12px}.ds-group-row{grid-template-columns:minmax(0,1fr);gap:14px;padding:16px 0}.ds-group-action,.ds-group-toggle{display:inline-flex;min-height:44px;align-items:center}}"
+    },
+    {
+      "name": "Local view navigation",
+      "kind": "nav",
+      "description": "An underlined, semibold accent link identifies the current local view in addition to aria-current. This does not replace the neutral sidebar navigation style.",
+      "html": "<nav class=\"ds-view-nav\" aria-label=\"视图\"><a href=\"#current\" aria-current=\"page\">当前视图</a><a href=\"#other\">其他视图</a></nav>",
+      "css": ".ds-view-nav{display:flex;align-items:center;gap:24px;font-family:var(--st-font);font-size:var(--st-fs-body)}.ds-view-nav a{color:var(--st-text);text-decoration:none}.ds-view-nav a[aria-current=\"page\"]{font-weight:600;color:var(--st-accent);text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:8px}.ds-view-nav a:hover{text-decoration:underline;text-underline-offset:8px}.ds-view-nav a:active{filter:brightness(.94)}.ds-view-nav a:focus-visible{outline:2px solid var(--st-accent);outline-offset:3px}"
     }
   ],
   "narrative": {
