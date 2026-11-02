@@ -1,23 +1,17 @@
-// xhs-dm-read: read the direct-message inbox of ONE managed account from its own logged-in session.
-//
-// Xiaohongshu has no DM API a store can call (the official IM API is open only to approved 客服服务商), but the
-// account's own web session can open its own inbox at /chat — the same surface tools/xhs-dm-send already opens to
-// deliver and read back one reviewed message. This tool only ever READS.
-//
-// Guarantees this tool keeps:
-//   - It never types, never clicks a send control, and never writes the session's cookies back.
-//   - -probe only loads the conversation LIST and reports its structure. It opens no conversation, so nothing the
-//     account has not already seen is marked as read.
-//
-// Usage: COOKIES_PATH=<instance dir>/cookies.json xhs-dm-read -probe [-shot <dir>]
-// Output contains exactly one of PROBE_OK / PROBE_FAILED / REQUIRES_AUTH.
+// Read-only DOM inbox transport. Opening a conversation can mark it read.
+// Never accesses framework stores, sends messages, or persists session cookies.
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"flag"
-	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -28,260 +22,337 @@ import (
 	"github.com/xpzouying/xiaohongshu-mcp/cookies"
 )
 
-const inboxURL = "https://www.xiaohongshu.com/chat"
+type message struct {
+	AccountID       string `json:"account_id"`
+	ID              string `json:"provider_message_id"`
+	From            string `json:"from_user_id"`
+	Nickname        string `json:"from_nickname"`
+	Content         string `json:"content"`
+	SentAt          string `json:"sent_at"`
+	TimestampSource string `json:"timestamp_source"`
+}
+type result struct {
+	Version   int       `json:"version"`
+	AccountID string    `json:"account_id"`
+	SenderUID string    `json:"sender_user_id"`
+	Status    string    `json:"status"`
+	Messages  []message `json:"messages"`
+	Reason    string    `json:"reason,omitempty"`
+}
+type cache struct {
+	Version   int       `json:"version"`
+	AccountID string    `json:"account_id"`
+	SenderUID string    `json:"sender_user_id"`
+	Messages  []message `json:"messages"`
+}
+type domMessage struct{ ID, Content, Direction string }
+type snapshot struct {
+	Login                  bool
+	Own                    []string
+	Peer, Nickname, Header string
+	Messages               []domMessage
+	Top                    bool
+	Busy                   bool
+}
+
+var uidPattern = regexp.MustCompile(`^[0-9a-f]{24}$`)
+
+type peers []string
+
+func (p *peers) String() string { return strings.Join(*p, ",") }
+func (p *peers) Set(s string) error {
+	if !uidPattern.MatchString(s) {
+		return errors.New("invalid peer UID")
+	}
+	*p = append(*p, s)
+	return nil
+}
 
 func main() {
+	logrus.SetOutput(os.Stderr)
 	logrus.SetLevel(logrus.ErrorLevel)
-	probe := flag.Bool("probe", false, "report the structure of the conversation list; opens no conversation")
-	shotDir := flag.String("shot", "", "directory for screenshots (optional)")
+	account := flag.String("account-id", "", "configured account ID")
+	sender := flag.String("sender-uid", "", "actual logged-in user UID")
+	sinceArg := flag.String("since", "", "inclusive UTC RFC3339 observation watermark")
+	timeout := flag.Duration("timeout", 60*time.Second, "overall timeout")
 	headless := flag.Bool("headless", true, "run headless")
+	var targets peers
+	flag.Var(&targets, "peer-uid", "restrict to a test peer (repeatable)")
 	flag.Parse()
-	if !*probe {
-		fmt.Println("PROBE_FAILED: only -probe is implemented; reading is added once the list structure is known")
-		os.Exit(2)
-	}
-
-	path := cookies.GetCookiesFilePath()
-	if _, err := os.Stat(path); err != nil {
-		fmt.Println("REQUIRES_AUTH: no session file for this account; log it in first")
-		os.Exit(1)
-	}
-	store := cookies.NewLoadCookie(path)
-	b := browser.NewBrowser(*headless, browser.WithFingerprintSeed(configs.ResolveFingerprintSeed(store)))
-	defer b.Close()
-	runProbe(b, *shotDir)
-}
-
-func runProbe(b interface{ NewPage() *rod.Page }, shotDir string) {
+	out := result{Version: 1, AccountID: *account, SenderUID: *sender, Status: "unavailable", Messages: []message{}}
 	defer func() {
-		if r := recover(); r != nil {
-			fmt.Printf("PROBE_FAILED: %v\n", r)
+		if recover() != nil {
+			out.Status = "unavailable"
+			out.Reason = "browser operation failed"
+			out.Messages = []message{}
 		}
+		_ = json.NewEncoder(os.Stdout).Encode(out)
 	}()
-	page := b.NewPage()
+	if len(targets) == 0 && os.Getenv("XHS_DM_TEST_PEER_UID") != "" {
+		if err := targets.Set(os.Getenv("XHS_DM_TEST_PEER_UID")); err != nil {
+			out.Reason = err.Error()
+			return
+		}
+	}
+	since, err := time.Parse(time.RFC3339Nano, *sinceArg)
+	if err != nil || !strings.HasSuffix(*sinceArg, "Z") || *account == "" || !uidPattern.MatchString(*sender) || *timeout <= 0 {
+		out.Reason = "account-id, sender-uid, UTC since and positive timeout required"
+		return
+	}
+	cookiePath := cookies.GetCookiesFilePath()
+	if _, err = os.Stat(cookiePath); err != nil {
+		out.Status = "requires_auth"
+		out.Reason = "session file unavailable"
+		return
+	}
+	cpath := filepath.Join(filepath.Dir(cookiePath), ".dm-inbox-observed.json")
+	state, err := loadCache(cpath, *account, *sender)
+	if err != nil {
+		out.Reason = err.Error()
+		return
+	}
+	b := browser.NewBrowser(*headless, browser.WithFingerprintSeed(configs.ResolveFingerprintSeed(cookies.NewLoadCookie(cookiePath))))
+	defer b.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	page := b.NewPage().Context(ctx)
 	defer page.Close()
 	page.MustSetViewport(1440, 900, 1, false)
-	page.Timeout(60 * time.Second).MustNavigate(inboxURL).MustWaitLoad()
-	time.Sleep(5 * time.Second)
-
-	info := page.MustInfo()
-	fmt.Printf("final_url=%s\n", info.URL)
-	fmt.Printf("title=%s\n", info.Title)
-	shot(page, shotDir, "1-inbox")
-
-	// A logged-out session is sent to a login surface: that is REQUIRES_AUTH, never "an empty inbox".
-	loginJS := `() => {
-	  const q = (s) => document.querySelector(s);
-	  const modal = q('.login-container') || q('[class*=login-modal]') || q('.qrcode-img') || q('[class*=login-box]');
-	  return JSON.stringify({ login_modal: !!modal, path: location.pathname });
-	}`
-	if res, err := page.Eval(loginJS); err == nil {
-		fmt.Printf("[login] %s\n", res.Value.Str())
-	}
-
-	// Structure only. Repeated siblings that each carry an avatar are the conversation rows; we report their class
-	// path and the shape of what is inside (which child holds a name, a preview, a time, an unread badge), with every
-	// piece of text cut to a few characters: enough to tell a name from a timestamp, not enough to read a message.
-	structJS := `() => {
-	  const cut = (t) => { t = (t || '').trim().replace(/\s+/g, ' '); return t.length > 6 ? t.slice(0, 6) + '…' : t; };
-	  const cls = (el) => (el.getAttribute('class') || '').trim().split(/\s+/).slice(0, 3).join('.');
-	  const path = (el) => { const out = []; for (let n = el; n && n !== document.body && out.length < 6; n = n.parentElement) out.unshift(n.tagName.toLowerCase() + (cls(n) ? '.' + cls(n) : '')); return out.join(' > '); };
-	  const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-	  // containers whose visible children mostly contain an <img>: the list of people
-	  const lists = [];
-	  for (const el of document.querySelectorAll('div, ul, section')) {
-	    const kids = [...el.children].filter(visible);
-	    if (kids.length < 2) continue;
-	    const withImg = kids.filter((k) => k.querySelector('img'));
-	    if (withImg.length >= Math.max(2, Math.ceil(kids.length * 0.7))) {
-	      const r = el.getBoundingClientRect();
-	      lists.push({ path: path(el), rows: kids.length, x: Math.round(r.x), w: Math.round(r.width), el });
-	    }
-	  }
-	  // keep the innermost candidates on the left side of the page (the inbox column)
-	  const inner = lists.filter((l) => !lists.some((o) => o !== l && l.el.contains(o.el) && o.rows >= 2));
-	  const report = inner.slice(0, 4).map((l) => {
-	    const rows = [...l.el.children].filter(visible).slice(0, 3).map((row) => {
-	      const leaves = [];
-	      for (const n of row.querySelectorAll('*')) {
-	        if (n.children.length === 0 && (n.textContent || '').trim()) leaves.push({ cls: cls(n), text: cut(n.textContent) });
-	        if (leaves.length >= 8) break;
-	      }
-	      const badge = row.querySelector('[class*=unread], [class*=badge], [class*=count], [class*=dot], [class*=red]');
-	      return { row_cls: cls(row), leaves, badge: badge ? { cls: cls(badge), text: cut(badge.textContent) } : null, href: row.getAttribute('href') || (row.querySelector('a') || {}).getAttribute?.('href') || null };
-	    });
-	    return { path: l.path, rows: l.rows, x: l.x, w: l.w, sample: rows };
-	  });
-	  // anything that looks like an unread total (tab badges, the sidebar dot)
-	  const totals = [...document.querySelectorAll('[class*=unread], [class*=badge]')].filter(visible).slice(0, 8).map((n) => ({ cls: cls(n), text: cut(n.textContent) }));
-	  return JSON.stringify({ lists: report, unread_markers: totals }, null, 1);
-	}`
-	res, err := page.Eval(structJS)
-	if err != nil {
-		fmt.Printf("PROBE_FAILED: could not read the page structure: %v\n", err)
+	if len(targets) == 0 {
+		page.MustNavigate("https://www.xiaohongshu.com/chat").MustWaitLoad()
+		if !pause(ctx, 3*time.Second) {
+			out.Reason = "inbox timeout"
+			return
+		}
+		s, e := readSnapshot(page)
+		if e == nil && s.Login {
+			out.Status = "requires_auth"
+			out.Reason = "login required"
+			return
+		}
+		// No verified terminal marker exists for conversation-list pagination or the
+		// stranger folder. Never report a partial list as a successful empty inbox.
+		out.Reason = "incomplete inbox: conversation-list and stranger-folder pagination termination not verified; use explicit test peer scope"
 		return
 	}
-	fmt.Printf("[structure]\n%s\n", clip(res.Value.Str(), 9000))
-
-	// Second pass, now that the row is known (.xhs-im-conv-item): where the preview line and the unread badge live,
-	// and whether the page's own data carries the other person's user id (so a conversation can be matched to a lead
-	// without opening it). Values are reported by SHAPE only — type, length, "24-hex" — never printed.
-	rowJS := `() => {
-	  const cut = (t) => { t = (t || '').trim().replace(/\s+/g, ' '); return t.length > 6 ? t.slice(0, 6) + '…' : t; };
-	  const cls = (el) => (el.getAttribute('class') || '').trim().split(/\s+/).slice(0, 3).join('.');
-	  const shape = (v) => {
-	    if (v === null || v === undefined) return String(v);
-	    if (typeof v === 'string') return /^[0-9a-f]{24}$/i.test(v) ? 'str:24hex' : 'str:' + v.length;
-	    if (typeof v === 'number' || typeof v === 'boolean') return typeof v;
-	    if (Array.isArray(v)) return 'array:' + v.length;
-	    return 'object{' + Object.keys(v).slice(0, 14).join(',') + '}';
-	  };
-	  const idish = /(user|uid|id|peer|target|guest|host|conv|session|chat)/i;
-	  const propsOf = (el) => {
-	    const out = {};
-	    for (let n = el, depth = 0; n && depth < 4; n = n.parentElement, depth++) {
-	      const c = n.__vueParentComponent;
-	      const sources = [c && c.props, c && c.vnode && c.vnode.props, n.__vue__ && n.__vue__.$props];
-	      for (const src of sources) {
-	        if (!src) continue;
-	        for (const k of Object.keys(src)) {
-	          const v = src[k];
-	          if (idish.test(k)) out[k] = shape(v);
-	          else if (v && typeof v === 'object' && !Array.isArray(v)) {
-	            for (const kk of Object.keys(v)) if (idish.test(kk)) out[k + '.' + kk] = shape(v[kk]);
-	          }
-	        }
-	      }
-	      if (Object.keys(out).length) break;
-	    }
-	    return out;
-	  };
-	  const rows = [...document.querySelectorAll('.xhs-im-conv-item')].slice(0, 8).map((row) => {
-	    const content = row.querySelector('.xhs-im-conv-item__content') || row;
-	    const parts = [...content.querySelectorAll('*')]
-	      .filter((n) => n.children.length === 0 || n.querySelector('img'))
-	      .filter((n) => !/__name|__time/.test(n.getAttribute('class') || ''))
-	      .filter((n) => (n.textContent || '').trim() || n.querySelector('img'))
-	      .slice(0, 4)
-	      .map((n) => ({ cls: cls(n), text: cut(n.textContent) }));
-	    const data = [...row.attributes].filter((a) => a.name.startsWith('data-')).map((a) => a.name + '=' + shape(a.value));
-	    const badge = row.querySelector('[class*=badge], [class*=unread], [class*=count], [class*=dot]');
-	    const name = (row.querySelector('.xhs-im-conv-item__name') || {}).textContent || '';
-	    return {
-	      stranger_folder: name.trim() === '陌生人消息',
-	      preview: parts,
-	      badge: badge ? { cls: cls(badge), text: cut(badge.textContent), visible: badge.getBoundingClientRect().width > 0 } : null,
-	      data_attrs: data,
-	      component_props: propsOf(row),
-	    };
-	  });
-	  // the page's store, if it exposes one (Pinia / Vuex): only which keys look like a conversation list
-	  const app = document.querySelector('#app') || document.querySelector('[data-v-app]');
-	  const gp = app && app.__vue_app__ && app.__vue_app__.config && app.__vue_app__.config.globalProperties;
-	  const pinia = gp && gp.$pinia;
-	  const stores = pinia && pinia.state && pinia.state.value ? Object.keys(pinia.state.value) : [];
-	  const convStores = stores.filter((k) => /im|chat|msg|message|conv/i.test(k)).map((k) => k + ':' + shape(pinia.state.value[k]));
-	  return JSON.stringify({ rows, stores: stores.slice(0, 30), conversation_stores: convStores }, null, 1);
-	}`
-	if res2, err := page.Eval(rowJS); err == nil {
-		fmt.Printf("[rows]\n%s\n", clip(res2.Value.Str(), 12000))
-	} else {
-		fmt.Printf("[rows] could not read: %v\n", err)
+	for _, peer := range targets {
+		if peer == *sender {
+			out.Reason = "peer must differ from sender"
+			return
+		}
+		page.MustNavigate("https://www.xiaohongshu.com/chat?openUid=" + url.QueryEscape(peer)).MustWaitLoad()
+		if !pause(ctx, 3*time.Second) {
+			out.Reason = "conversation timeout"
+			return
+		}
+		prior := ""
+		stable := 0
+		complete := false
+		for attempt := 0; attempt < 100; attempt++ {
+			s, e := readSnapshot(page)
+			if e != nil {
+				out.Reason = "could not read inbox DOM"
+				return
+			}
+			if s.Login {
+				out.Status = "requires_auth"
+				out.Reason = "login required"
+				return
+			}
+			added, e := ingest(&state, s, peer, time.Now().UTC())
+			if e != nil {
+				out.Reason = e.Error()
+				return
+			}
+			// Persist first observations before any later scan failure. No outgoing text
+			// or unknown-direction text ever enters this file.
+			if added {
+				if e = saveCache(cpath, state); e != nil {
+					out.Reason = "observation cache write failed"
+					return
+				}
+			}
+			signatureBytes, _ := json.Marshal(s.Messages)
+			signature := string(signatureBytes)
+			if s.Top && !s.Busy && signature == prior {
+				stable++
+			} else {
+				stable = 0
+			}
+			if stable >= 3 {
+				complete = true
+				break
+			}
+			prior = signature
+			_, e = page.Eval(`() => { const el=document.querySelector('.xhs-im-msg-list-wrap'); if(!el) throw Error('no history'); el.scrollTop=0; el.dispatchEvent(new Event('scroll')); }`)
+			if e != nil || !pause(ctx, time.Second) {
+				out.Reason = "incomplete conversation history: timeout"
+				return
+			}
+		}
+		if !complete {
+			out.Reason = "incomplete conversation history: stable oldest boundary not reached"
+			return
+		}
 	}
-
-	// Third pass: what the page already holds about each conversation's LAST message (Pinia store lastConversation),
-	// and whether a row's data-conv-id is the other person's user id. Again shapes and booleans only.
-	mapJS := `() => {
-	  const shape = (v) => {
-	    if (v === null || v === undefined) return String(v);
-	    if (typeof v === 'string') return /^[0-9a-f]{24}$/i.test(v) ? 'str:24hex' : 'str:' + v.length;
-	    if (typeof v === 'number' || typeof v === 'boolean') return typeof v;
-	    if (Array.isArray(v)) return 'array:' + v.length;
-	    return 'object{' + Object.keys(v).slice(0, 20).join(',') + '}';
-	  };
-	  const deep = (obj, prefix, out, depth) => {
-	    if (!obj || typeof obj !== 'object' || depth > 2) return;
-	    for (const k of Object.keys(obj).slice(0, 40)) {
-	      const v = obj[k];
-	      out[prefix + k] = shape(v);
-	      if (v && typeof v === 'object' && !Array.isArray(v)) deep(v, prefix + k + '.', out, depth + 1);
-	    }
-	  };
-	  const app = document.querySelector('#app') || document.querySelector('[data-v-app]');
-	  const pinia = app && app.__vue_app__ && app.__vue_app__.config.globalProperties.$pinia;
-	  const state = pinia && pinia.state && pinia.state.value;
-	  const map = state && state.lastConversation && state.lastConversation.conversationMap;
-	  const convIds = [...document.querySelectorAll('.xhs-im-conv-item')].map((r) => r.getAttribute('data-conv-id')).filter(Boolean);
-	  const kinds = [...new Set([...document.querySelectorAll('.xhs-im-conv-item')].map((r) => r.getAttribute('data-conv-kind')))];
-	  const rowCount = document.querySelectorAll('.xhs-im-conv-item').length;
-	  const names = [...document.querySelectorAll('.xhs-im-conv-item__name')].map((n) => (n.textContent || '').trim());
-	  const report = { row_count: rowCount, conv_kinds: kinds, stranger_folder_present: names.some((n) => /陌生人/.test(n)) };
-	  if (!map) return JSON.stringify({ ...report, conversation_map: 'absent' }, null, 1);
-	  const keys = Object.keys(map);
-	  report.map_size = keys.length;
-	  report.map_key_shape = keys.length ? shape(keys[0]) : null;
-	  report.map_keys_match_conv_ids = convIds.filter((id) => keys.includes(id)).length + '/' + convIds.length;
-	  // the shape of one entry, and whether any user-id-like field inside it equals the row's conv id
-	  const first = convIds.find((id) => map[id]);
-	  if (first) {
-	    const fields = {};
-	    deep(map[first], '', fields, 0);
-	    report.entry_fields = fields;
-	    const eq = [];
-	    const scan = (obj, prefix, depth) => {
-	      if (!obj || typeof obj !== 'object' || depth > 3) return;
-	      for (const k of Object.keys(obj)) {
-	        const v = obj[k];
-	        if (typeof v === 'string' && v === first) eq.push(prefix + k);
-	        else if (v && typeof v === 'object') scan(v, prefix + k + '.', depth + 1);
-	      }
-	    };
-	    scan(map[first], '', 0);
-	    report.fields_equal_to_conv_id = eq;
-	    // is the logged-in account's own id one of the entry's id fields? (tells sender from receiver)
-	    const me = state.user && (state.user.userInfo || state.user.userPageData || {});
-	    const myId = me && (me.userId || me.user_id || (me.basicInfo && me.basicInfo.userId));
-	    report.own_user_id_known = !!myId;
-	    if (myId) {
-	      const mine = [];
-	      const scanMe = (obj, prefix, depth) => {
-	        if (!obj || typeof obj !== 'object' || depth > 3) return;
-	        for (const k of Object.keys(obj)) {
-	          const v = obj[k];
-	          if (typeof v === 'string' && v === myId) mine.push(prefix + k);
-	          else if (v && typeof v === 'object') scanMe(v, prefix + k + '.', depth + 1);
-	        }
-	      };
-	      scanMe(map[first], '', 0);
-	      report.fields_equal_to_own_id = mine;
-	      report.conv_id_is_own_id = first === myId;
-	    }
-	  }
-	  return JSON.stringify(report, null, 1);
-	}`
-	if res3, err := page.Eval(mapJS); err == nil {
-		fmt.Printf("[last_messages]\n%s\n", clip(res3.Value.Str(), 12000))
-	} else {
-		fmt.Printf("[last_messages] could not read: %v\n", err)
+	out.Messages = replay(state, since, targets)
+	out.Status = "ok"
+}
+func pause(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
 	}
-	fmt.Println("PROBE_OK: inbox list read; no conversation opened, nothing typed, nothing marked read")
 }
 
-func shot(page *rod.Page, dir, name string) {
-	if dir == "" {
-		return
-	}
-	_ = os.MkdirAll(dir, 0o700)
-	out := filepath.Join(dir, name+".png")
-	page.MustScreenshot(out)
-	fmt.Printf("[screenshot] %s\n", out)
-}
+const snapshotJS = `() => {
+ const q=s=>document.querySelector(s), text=e=>(e?.textContent||'').trim();
+ const visible=e=>!!e && e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0;
+ const row=q('.xhs-im-conv-item--active[data-conv-kind="c2c"]');
+ const win=q('.xhs-im-chat-window');
+ const nick=text(row?.querySelector('.xhs-im-conv-item__name'));
+ const header=win?.querySelector('.xhs-im-chat-window__header-avatar');
+ const list=win?.querySelector('.xhs-im-msg-list-wrap');
+ const messages=[...(win?.querySelectorAll('.chat-item[data-content-type="1"]')||[])].map(el=>{
+  const avatar=el.querySelector('.chat-item__avatar-img');
+  const right=!!el.querySelector('.chat-item__content--right');
+  const mine=!!el.querySelector('.chat-item__bubble--me');
+  // Incoming DOM has not yet been observed in the authorized live test.
+  // Keep direction closed until its positive marker is verified.
+  const verifiedIncoming=false;
+  const peerAvatar=!!avatar && !!header && !!header.getAttribute('src') && avatar.getAttribute('src')===header.getAttribute('src') && avatar.getAttribute('alt')===nick && nick!=='' && avatar.getAttribute('alt')!=='我的头像';
+  return {ID:el.getAttribute('data-message-id')||'',Content:el.querySelector('.xhs-im-bubble__text')?.textContent||'',Direction:right&&mine?'outgoing':verifiedIncoming&&!right&&!mine&&peerAvatar?'incoming':'unknown'};
+ });
+ return JSON.stringify({Login:[...document.querySelectorAll('.login-container,[class*="login-modal"],.qrcode-img,[class*="login-box"]')].some(visible),Own:[...document.querySelectorAll('a[href^="/user/profile/"]')].filter(a=>text(a)==='我').map(a=>a.getAttribute('href').split('?')[0].split('/').pop()),Peer:row?.getAttribute('data-conv-id')||'',Nickname:nick,Header:text(win?.querySelector('.xhs-im-chat-window__header-name')),Messages:messages,Top:!!list&&list.scrollTop<=1,Busy:!!win&&[...win.querySelectorAll('[class*="loading"],[aria-busy="true"]')].some(visible)});
+}`
 
-func clip(s string, n int) string {
-	if len(s) <= n {
-		return s
+func readSnapshot(p *rod.Page) (snapshot, error) {
+	var s snapshot
+	r, e := p.Eval(snapshotJS)
+	if e != nil {
+		return s, e
 	}
-	return s[:n] + "…"
+	e = json.Unmarshal([]byte(r.Value.Str()), &s)
+	return s, e
 }
-
-var _ = strings.TrimSpace
+func ingest(c *cache, s snapshot, peer string, now time.Time) (bool, error) {
+	if len(s.Own) == 0 {
+		return false, errors.New("logged-in identity unavailable")
+	}
+	for _, own := range s.Own {
+		if own != c.SenderUID {
+			return false, errors.New("logged-in identity mismatch")
+		}
+	}
+	if s.Peer != peer || s.Nickname == "" || s.Header != s.Nickname {
+		return false, errors.New("active peer identity not confirmed")
+	}
+	existing := map[string]message{}
+	for _, m := range c.Messages {
+		existing[m.ID] = m
+	}
+	pending := []message{}
+	for _, m := range s.Messages {
+		if m.Direction == "outgoing" {
+			continue
+		}
+		if m.Direction != "incoming" {
+			return false, errors.New("unknown message direction")
+		}
+		if m.ID == "" || strings.TrimSpace(m.Content) == "" {
+			return false, errors.New("inbound message ID or text missing")
+		}
+		if old, ok := existing[m.ID]; ok {
+			if old.From != peer || old.Content != m.Content {
+				return false, errors.New("message identity/content changed")
+			}
+			continue
+		}
+		next := message{c.AccountID, m.ID, peer, s.Nickname, m.Content, now.Format(time.RFC3339Nano), "observed"}
+		existing[m.ID] = next
+		pending = append(pending, next)
+	}
+	c.Messages = append(c.Messages, pending...)
+	return len(pending) > 0, nil
+}
+func loadCache(path, account, sender string) (cache, error) {
+	c := cache{1, account, sender, []message{}}
+	raw, e := os.ReadFile(path)
+	if errors.Is(e, os.ErrNotExist) {
+		return c, nil
+	}
+	if e != nil {
+		return c, errors.New("observation cache unreadable")
+	}
+	if json.Unmarshal(raw, &c) != nil || c.Version != 1 || c.AccountID != account || c.SenderUID != sender {
+		return c, errors.New("observation cache identity/schema mismatch")
+	}
+	ids := map[string]bool{}
+	for _, m := range c.Messages {
+		_, e = time.Parse(time.RFC3339Nano, m.SentAt)
+		if e != nil || m.AccountID != account || !uidPattern.MatchString(m.From) || m.From == sender || m.ID == "" || ids[m.ID] || m.TimestampSource != "observed" || strings.TrimSpace(m.Content) == "" {
+			return c, errors.New("invalid observation cache message")
+		}
+		ids[m.ID] = true
+	}
+	return c, nil
+}
+func saveCache(path string, c cache) error {
+	raw, e := json.Marshal(c)
+	if e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(filepath.Dir(path), ".dm-inbox-observed-*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	if e = f.Chmod(0600); e == nil {
+		_, e = f.Write(raw)
+	}
+	if e == nil {
+		e = f.Sync()
+	}
+	closeErr := f.Close()
+	if e != nil {
+		return e
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if e = os.Rename(f.Name(), path); e != nil {
+		return e
+	}
+	d, e := os.Open(filepath.Dir(path))
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	return d.Sync()
+}
+func replay(c cache, since time.Time, targets []string) []message {
+	allowed := map[string]bool{}
+	for _, p := range targets {
+		allowed[p] = true
+	}
+	out := []message{}
+	for _, m := range c.Messages {
+		t, _ := time.Parse(time.RFC3339Nano, m.SentAt)
+		if !t.Before(since) && (len(allowed) == 0 || allowed[m.From]) {
+			out = append(out, m)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].SentAt == out[j].SentAt {
+			return out[i].ID < out[j].ID
+		}
+		a, _ := time.Parse(time.RFC3339Nano, out[i].SentAt)
+		b, _ := time.Parse(time.RFC3339Nano, out[j].SentAt)
+		return a.Before(b)
+	})
+	return out
+}
