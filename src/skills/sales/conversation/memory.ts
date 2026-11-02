@@ -1,6 +1,6 @@
 import type { AppContext } from '../../../app/context.ts';
 import type { Conversation, ConversationMemory, ConversationMessage, ConversationSlots } from '../../../core/types.ts';
-import { NotFoundError, ValidationError } from '../../../core/errors.ts';
+import { NotFoundError, PolicyError, ValidationError } from '../../../core/errors.ts';
 import { newId } from '../../../core/ids.ts';
 import { questionsIn } from './questions.ts';
 
@@ -71,6 +71,7 @@ function changeHandoff(ctx: AppContext, conversationId: string, actor: string, n
   for (const [key, value] of [['actor', actor], ['note', note]] as const) if (typeof value !== 'string' || !value.trim()) throw new ValidationError(key, 'expected non-empty string');
   return ctx.db.tx(() => {
     const memory = getConversationMemory(ctx, conversationId);
+    if (ctx.db.table('conversations').require(conversationId).status === 'closed') throw new PolicyError('conversation_closed', '对话已关闭，不能通过转人工操作重新开启');
     const at = ctx.clock.iso();
     memory.handoff = { ...memory.handoff, status, actor: actor.trim(), note: note.trim(), updated_at: at };
     memory.updated_at = at;

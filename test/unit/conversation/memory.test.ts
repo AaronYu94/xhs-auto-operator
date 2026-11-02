@@ -271,3 +271,12 @@ it('compares exact retained quotes and rejects a newly published revision after 
   publishKnowledgeDocument(s.ctx, s.dealer, revision.id, 'operator:test');
   await assert.rejects(sendReply(s.ctx, r.reply_draft.id, 'operator:test'), (e: unknown) => (e as { code: string }).code === 'reply_knowledge_stale');
 });
+
+it('handoff resolution/reopen cannot bypass an existing closed conversation', async () => {
+  const s = setup();
+  const r = await s.incoming('宝马i3质保？');
+  s.ctx.db.table('conversations').update(r.conversation.id, { status: 'closed' });
+  assert.throws(() => resolveConversationHandoff(s.ctx, r.conversation.id, 'operator:test', '核实'), /已关闭/);
+  assert.throws(() => reopenConversationHandoff(s.ctx, r.conversation.id, 'operator:test', '继续核实'), /已关闭/);
+  assert.equal(s.ctx.db.table('conversations').require(r.conversation.id).status, 'closed');
+});
