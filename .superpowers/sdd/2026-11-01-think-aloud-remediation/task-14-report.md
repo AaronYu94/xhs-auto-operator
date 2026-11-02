@@ -24,7 +24,7 @@ npm run typecheck
 git diff --check
 ```
 
-22 tests passed. New coverage verifies bounded task pagination, empty acquisition goals versus maintenance, legacy distinct membership and cross-dealer exclusion, default/explicit/collapsed selection, historical customer escape, task search versus customer predicates, and recovery. Existing integration coverage verifies two tasks sharing the same signal with distinct query snapshots, unknown legacy attribution, filter-before-pagination counts and dealer-local dates. Existing avatar, status, legend and return-scope coverage remains passing after explicit all-customer tests were updated for the new default.
+26 tests passed after the first review fix batch. New coverage verifies bounded task pagination, empty acquisition goals versus maintenance, legacy distinct membership and cross-dealer exclusion, default/explicit/collapsed selection, historical customer escape, task search versus customer predicates, and recovery. Existing integration coverage verifies two tasks sharing the same signal with distinct query snapshots, unknown legacy attribution, filter-before-pagination counts and dealer-local dates. Existing avatar, status, legend and return-scope coverage remains passing after explicit all-customer tests were updated for the new default.
 
 Mechanical Impeccable detector ran once over both changed production targets and returned `[]`. Result saved at `.impeccable/review/detector.json` (ignored review artifact). No detector rerun is claimed after the material requested-scope visibility correction.
 
@@ -34,4 +34,16 @@ Reviewed source diff against the approved batches direction and task-14 requirem
 No browser, production environment, messaging, deployment or customer mutations were used by this implementation worker. No QA database/fictional customers are included. Root-owned mock/question/screenshot artifacts are excluded from the implementation commit.
 
 ## Remaining acceptance work / limitations
-Root must perform the agreed bounded desktop/mobile/light/dark capture and independent finish review, full repository gate and final DESIGN documentation. Task name search uses goal text or the standard acquisition label; it does not search customer text. Task state filtering is intentionally persisted execution state, with the existing business outcome shown separately. Query-term/task dropdown bounds are documented and do not limit direct bookmarked scopes.
+Root must perform the agreed bounded desktop/mobile/light/dark capture and independent finish review, full repository gate and final DESIGN documentation. Task name search follows the displayed worker name, goal text or workflow label; it does not search customer text. Task state filtering is intentionally persisted execution state, with the existing business outcome shown separately. Query-term/task dropdown bounds are documented and do not limit direct bookmarked scopes.
+
+
+## First bounded inspection and code-review fix batch
+Root reported desktop/mobile/dark task-first composition and source visibility during its first inspection. This implementation worker did not perform browser capture. Fixed the material findings in one batch:
+
+- A genuinely empty task now shows exactly one unassociated-customer conclusion with execution-record navigation, or account repair when recorded connection evidence justifies it. It does not offer filtering recovery or a self-looping 线索 action. A task with members filtered out keeps the distinct clear/show-closed recovery.
+- The active task/all-customer navigation has a token-based accent underline and semibold weight, in addition to `aria-current`.
+- Closed-only legacy URLs retain all-customer scope. Task selection and pagination consistently clear dependent goal/search-term/customer-offset state while preserving independent predicates.
+- Bounded SQL task-name search mirrors the actual worker/goal/workflow title selection rather than an approximate fallback label. Literal LIKE wildcards remain escaped.
+- The requested-scope visibility correction remains intact.
+
+Added four regression tests for true-empty/blocked actions, filtered-empty recovery, legacy closed scope/pagination state, and actual-title search. Re-ran the same focused command: 26/26 pass; typecheck and diff check pass. The mechanical detector was not rerun, respecting the once-per-cycle ceiling. Root owns the final bounded confirmation, independent acceptance and complete gate.

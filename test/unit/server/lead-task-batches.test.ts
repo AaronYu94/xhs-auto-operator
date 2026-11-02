@@ -61,3 +61,47 @@ test('task search is independent of customer predicates and empty tasks recover'
   assert.match(render({task_q:'missing'}),/历史客户仍可在/);
   assert.match(render({q:'legacy-customer'}),/aria-current="page">全部客户/);
 });
+
+test('true empty and blocked tasks give one conclusion with execution or repair action',()=>{
+  const {run,render,ctx}=setup(); run('empty');
+  const empty=render({workflow_run_id:'empty'});
+  assert.equal((empty.match(/本次任务未关联客户。/g) ?? []).length,1);
+  assert.doesNotMatch(empty,/本次任务没有符合当前筛选/);
+  assert.match(empty,/查看执行记录<\/a>/);
+  ctx.db.table('workflow_runs').update('empty',{status:'FAILED',error:'需要登录，请扫码'});
+  const blocked=render({workflow_run_id:'empty'});
+  assert.equal((blocked.match(/本次任务未关联客户。/g) ?? []).length,1);
+  assert.doesNotMatch(blocked,/本次任务没有符合当前筛选/);
+  assert.match(blocked,/检查账号连接<\/a>/);
+});
+
+test('a nonempty task filtered to zero customers offers filtering recovery',()=>{
+  const {run,render,ctx,dealer}=setup(); run('filtered');
+  const lead=seedLead(ctx,{dealer_id:dealer,platform_user_id:'task-buyer'});
+  ctx.db.table('workflow_steps').insert({id:'step_filter',run_id:'filtered',step_key:'discover',seq:1,agent:'acquisition',skill:'lead-discovery',status:'SUCCEEDED',output:{leads_touched:[lead.id]},error:null,attempts:1,started_at:ctx.clock.iso(),finished_at:ctx.clock.iso()});
+  const html=render({workflow_run_id:'filtered',q:'no-match'});
+  assert.doesNotMatch(html,/本次任务未关联客户。/);
+  assert.match(html,/本次任务没有符合当前筛选的客户。可清除筛选/);
+  assert.match(html,/aria-current="page">搜索任务/);
+  assert.match(html,/\.lead-view-nav a\[aria-current="page"\]/);
+});
+
+test('legacy closed-only scope stays all customers; task navigation clears dependent scope',()=>{
+  const {run,render}=setup();
+  for(let i=0;i<12;i++) run(`page_${i}`);
+  const legacy=render({closed:'1'});
+  assert.match(legacy,/aria-current="page">全部客户/);
+  const html=render({workflow_run_id:'page_9',search_term:'stale',offset:'50',contact:'phone',closed:'1'});
+  const page=html.match(/href="([^"]*)">下一页任务<\/a>/)![1].replaceAll('&amp;','&');
+  const query=new URL(page,'http://test').searchParams;
+  assert.equal(query.get('task_offset'),'10');
+  assert.equal(query.get('contact'),'phone'); assert.equal(query.get('closed'),'1');
+  for(const key of ['workflow_run_id','goal_id','search_term','offset']) assert.equal(query.has(key),false,key);
+});
+
+test('task name search matches the actual acquisition title shown in task headers',()=>{
+  const {run,ctx,dealer}=setup(); run('named');
+  const shown=leadTaskBatches(ctx,dealer,new URLSearchParams()).items[0].title;
+  assert.equal(leadTaskBatches(ctx,dealer,new URLSearchParams({task_q:shown})).total,1);
+  assert.equal(leadTaskBatches(ctx,dealer,new URLSearchParams({task_q:'%'})).total,0,'search escapes LIKE syntax');
+});
