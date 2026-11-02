@@ -108,10 +108,14 @@ Final Computer Use: approved the fictional appointed customer's reply; review co
 
 Keyboard focus, labelled batch selections, partial-batch results, empty task output, invalid scope/error cases and the 390px account calendar were checked across the individual task acceptances. Architecture and affected module skill contracts were updated with implementation. The unfinished registry was narrowed to remaining features and dormant legacy analytics links; current shared queue/history capabilities are no longer described as absent.
 
-## 已知非阻断细节与裁定
+## P3 后续闭环（已完成）
 
-One P3 UI detail remains: `src/server/conversation-js.ts:102` calls `sync` after a batch refresh; the disabled-state assignment at line 153 can re-enable the manual-registration button for an unrelated persisted submitting reply. The backend still rejects registration, and copy/paste/send controls remain absent. This is a button-feedback defect, not a duplicate-send or false-registration path; it is recorded for the next UI polish change.
+用户要求继续后，剩余的批量刷新按钮问题已在 `556e896` 修复（报告提交 `81d1a36`）。服务器为回复输出持久的 submitting 标记，前端刷新和点击入口均尊重该标记；已结束但结果未知的回复仍可核实后人工登记。
 
-No new P0/P1/P2 finding remains in the completed review. External capability limitations above remain explicit. The final code-review record is [think-aloud-final-review.md](think-aloud-final-review.md); earlier negative verdicts in that record document fixes and are superseded by its final assessment.
+本轮 `npm run typecheck` 与 58 项针对性测试通过，回归覆盖真实客户端脚本的批量结果刷新，以及 submitting / completed-unknown 两种状态；移除修复后回归失败，恢复后通过。代码范围复核通过，无新增问题。上文 1718 项全量结果属于此前 `5c63905`，本轮仅针对小范围前端状态修复执行相关检查。
+
+Computer Use 实际在本地模拟页面完成一次批量“不发”，页面显示“审核完成，只审核，没有发送”。自动刷新后，另一条回复仍显示“正在发送，等待结果”，人工登记按钮保持 disabled。再将测试证据切回 completed-unknown，登记按钮正常可用。截图：[批量刷新后仍锁定](think-aloud-evidence/p3-batch-submitting.jpg)。未调用真实发送通道。
+
+No recorded P0/P1/P2/P3 finding remains in the completed review. External capability limitations above remain explicit. The final code-review record is [think-aloud-final-review.md](think-aloud-final-review.md); earlier negative verdicts in that record document fixes and are superseded by its final assessment.
 
 Rulings: preserve the original checkout and isolated baseline; do not restore automatic sending; use exact provenance instead of time guesses/global counts; retain fail-closed reservations after interruption; leave the dormant legacy analytics interface disclosed rather than invent a new visible surface. Preserve the branch/worktree for review; no merge, push or deployment was performed.

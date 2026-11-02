@@ -1,6 +1,6 @@
 # Final whole-change review
 
-**Latest review: scoped corrections through `5c63905` — all mandatory findings ADDRESSED. Code-review approval; root final tests and Computer Use remain independent completion gates.**
+**Latest review: scoped corrections through `81d1a36` (product `556e896`) — all mandatory findings and the final P3 ADDRESSED. Code-review approval; root Computer Use remains an independent acceptance gate.**
 
 Review date: 2026-11-02. Base `63549f858eeb1ec0b394b730a40132a997314816`; implementation head `182d12caa1917f5be245c1a28ddcdc3370937fee`, plus the requested small T12 follow-up through `fcef18c`. The snapshot baseline is not remediation work. Read-only product review: no product/index/HEAD changes, no agents dispatched; this report is the only file written.
 
@@ -130,3 +130,14 @@ No new behavior set aside in this correction. The previously enumerated external
 **Ready to merge? Yes, from code review — subject to root's final automated and Computer Use gates.**
 
 All five mandatory findings (three original and two UI follow-ups) are addressed. No remaining P0/P1/P2 code finding was identified in the scoped fixes. Earlier “No/With fixes” sections are retained as historical review records and are superseded by this final assessment. This approves the remediation code, not unverified real sending, receiving or deployment.
+
+
+## Final P3 scoped review — `e1e2ede..81d1a36` (product `556e896`)
+
+**P3 ADDRESSED.** Inspected the exact product/test diff and final-fix report. The renderer now carries the authoritative `state.submitting` flag as `data-reply-submitting`. Client `sync` includes that flag when deriving manual-registration availability, so batch projection replacement preserves the active submission lock. The click entry independently refuses a submitting draft even if a stale/programmatic invocation bypasses the disabled button. Completed unknown outcomes carry `false`, retaining the intended verification/manual-reconciliation flow without enabling an external send.
+
+The regression executes the actual batch applied/blocked refresh path and subsequent `sync` for both active-submission and completed-unknown variants. It also invokes the click handler with the disabled property overridden and verifies only completed unknown opens reconciliation, with no extra request. Renderer assertions connect the persisted evidence to the DOM marker. Accepted reported verification: 58 focused tests, typecheck, diff check and targeted red/green passed. No redundant suite rerun, product edit, external call or delegation occurred in this review.
+
+**No new actionable finding in this bounded correction.** Only renderer/client guards and their tests changed; server reservation, submission and reconciliation authority remain intact. No additional behavior was declined in this pass. Previously enumerated external/live/deployment limitations remain unchanged; root is separately exercising real batch refresh in the local simulation browser.
+
+**Final assessment: Ready to merge from code review. All recorded P0/P1/P2/P3 findings are resolved.** This supersedes the earlier nonblocking P3 residual note; completion of root's independent acceptance gate is not asserted by this review.
