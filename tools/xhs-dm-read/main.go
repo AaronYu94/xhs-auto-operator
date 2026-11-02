@@ -154,28 +154,33 @@ func main() {
 			return
 		}
 	}
-	batch := selectBatch(targets, state.NextPeer, 5)
-	for _, peer := range batch {
-		status, reason := scanPeer(ctx, page, &state, cpath, peer)
-		advancePeer(&state, targets, peer)
-		if err = saveCache(cpath, state); err != nil {
-			out.Reason = "observation/rotation cache write failed"
-			return
-		}
-		if status != "ok" {
-			out.Status = status
-			out.Reason = reason
-			return
-		}
+	out.Status, out.Reason, out.Messages = pollScoped(&state, targets, since, cpath, func(peer string) (string, string) { return scanPeer(ctx, page, &state, peer) })
+}
+
+// One peer per call permits healthy contacts to produce successful envelopes
+// even when another contact permanently fails. Cached observations for every
+// configured peer are replayed after each successful scan.
+func pollScoped(state *cache, targets []string, since time.Time, cpath string, scan func(string) (string, string)) (string, string, []message) {
+	batch := selectBatch(targets, state.NextPeer, 1)
+	if len(batch) == 0 {
+		return "unavailable", "known-contact peer scope required", nil
 	}
-	out.Messages = replay(state, since, targets)
-	out.Status = "ok"
+	peer := batch[0]
+	status, reason := scan(peer)
+	advancePeer(state, targets, peer)
+	if err := saveCache(cpath, *state); err != nil {
+		return "unavailable", "observation/rotation cache write failed", nil
+	}
+	if status != "ok" {
+		return status, reason, nil
+	}
+	return "ok", "", replay(*state, since, targets)
 }
 
 // A failed peer advances rotation too, so it cannot permanently starve later peers.
 // The envelope still fails; replay on the next successful batch includes every
-// configured peer, including observations persisted during earlier failed batches.
-func scanPeer(ctx context.Context, page *rod.Page, state *cache, cpath, peer string) (status, reason string) {
+// configured peer. Failed scans never promote new observations.
+func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (status, reason string) {
 	status = "unavailable"
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -209,23 +214,23 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, cpath, peer str
 			reason = "login required"
 			return
 		}
-		added, e := ingest(state, s, peer, time.Now().UTC())
+		if e = validateSnapshotIdentity(state, s, peer); e != nil {
+			reason = e.Error()
+			return
+		}
+		for _, msg := range s.Messages {
+			if prior, ok := seen[msg.ID]; ok && prior != msg {
+				reason = "message changed during history scan"
+				return
+			}
+			seen[msg.ID] = msg
+		}
+		promoted, e := promoteHistory(state, s, seen, monitor.Snapshot(peer), peer, time.Now().UTC())
 		if e != nil {
 			reason = e.Error()
 			return
 		}
-		// Persist first observations before any later scan failure. No outgoing text
-		// or unknown-direction text ever enters this file.
-		if added {
-			if e = saveCache(cpath, *state); e != nil {
-				reason = "observation cache write failed"
-				return
-			}
-		}
-		for _, msg := range s.Messages {
-			seen[msg.ID] = msg
-		}
-		if historyDOMComplete(monitor.Snapshot(peer), seen, peer, state.SenderUID) && !s.Busy {
+		if promoted {
 			status = "ok"
 			return
 		}
@@ -237,6 +242,30 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, cpath, peer str
 	}
 	reason = "incomplete conversation history: server range or DOM coverage missing"
 	return
+}
+
+// Promotion time is the durable first verified observation, never an earlier
+// incomplete scan time that might precede a successfully advanced watermark.
+func promoteHistory(state *cache, s snapshot, seen map[string]domMessage, h historySnapshot, peer string, now time.Time) (bool, error) {
+	if err := validateSnapshotIdentity(state, s, peer); err != nil {
+		return false, err
+	}
+	if s.Busy || !historyDOMComplete(h, seen, peer, state.SenderUID) {
+		return false, nil
+	}
+	s.Messages = nil
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		s.Messages = append(s.Messages, seen[id])
+	}
+	if _, err := ingest(state, s, peer, now); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 func historyDOMComplete(h historySnapshot, seen map[string]domMessage, peer, own string) bool {
 	if !h.Complete {
@@ -353,17 +382,23 @@ func readSnapshot(p *rod.Page) (snapshot, error) {
 	e = json.Unmarshal([]byte(r.Value.Str()), &s)
 	return s, e
 }
-func ingest(c *cache, s snapshot, peer string, now time.Time) (bool, error) {
+func validateSnapshotIdentity(c *cache, s snapshot, peer string) error {
 	if len(s.Own) == 0 {
-		return false, errors.New("logged-in identity unavailable")
+		return errors.New("logged-in identity unavailable")
 	}
 	for _, own := range s.Own {
 		if own != c.SenderUID {
-			return false, errors.New("logged-in identity mismatch")
+			return errors.New("logged-in identity mismatch")
 		}
 	}
 	if s.Peer != peer || s.Nickname == "" || s.Header != s.Nickname {
-		return false, errors.New("active peer identity not confirmed")
+		return errors.New("active peer identity not confirmed")
+	}
+	return nil
+}
+func ingest(c *cache, s snapshot, peer string, now time.Time) (bool, error) {
+	if err := validateSnapshotIdentity(c, s, peer); err != nil {
+		return false, err
 	}
 	existing := map[string]message{}
 	for _, m := range c.Messages {
@@ -394,7 +429,7 @@ func ingest(c *cache, s snapshot, peer string, now time.Time) (bool, error) {
 	return len(pending) > 0, nil
 }
 func loadCache(path, account, sender string) (cache, error) {
-	c := cache{Version: 1, AccountID: account, SenderUID: sender, Messages: []message{}}
+	c := cache{Version: 2, AccountID: account, SenderUID: sender, Messages: []message{}}
 	raw, e := os.ReadFile(path)
 	if errors.Is(e, os.ErrNotExist) {
 		return c, nil
@@ -402,7 +437,7 @@ func loadCache(path, account, sender string) (cache, error) {
 	if e != nil {
 		return c, errors.New("observation cache unreadable")
 	}
-	if json.Unmarshal(raw, &c) != nil || c.Version != 1 || c.AccountID != account || c.SenderUID != sender {
+	if json.Unmarshal(raw, &c) != nil || (c.Version != 1 && c.Version != 2) || c.AccountID != account || c.SenderUID != sender {
 		return c, errors.New("observation cache identity/schema mismatch")
 	}
 	ids := map[string]bool{}
@@ -412,6 +447,12 @@ func loadCache(path, account, sender string) (cache, error) {
 			return c, errors.New("invalid observation cache message")
 		}
 		ids[m.ID] = true
+	}
+	// Version 1 could contain observations from an incomplete scan. Retain the
+	// rotation cursor, but reverify every message through the live UI before replay.
+	if c.Version == 1 {
+		c.Version = 2
+		c.Messages = []message{}
 	}
 	return c, nil
 }

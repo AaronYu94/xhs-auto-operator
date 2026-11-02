@@ -13,7 +13,7 @@ const own = "687f3220000000001d00a4e4"
 const peer = "5a5ad21f4eacab4fe4b19852"
 
 func fixture() (cache, snapshot) {
-	return cache{Version: 1, AccountID: "acc_test", SenderUID: own, Messages: []message{}}, snapshot{Own: []string{own}, Peer: peer, Nickname: "peer", Header: "peer", Messages: []domMessage{{"m1", "hello", "incoming"}, {"m2", "sent", "outgoing"}}}
+	return cache{Version: 2, AccountID: "acc_test", SenderUID: own, Messages: []message{}}, snapshot{Own: []string{own}, Peer: peer, Nickname: "peer", Header: "peer", Messages: []domMessage{{"m1", "hello", "incoming"}, {"m2", "sent", "outgoing"}}}
 }
 func TestObservationReplayAndIsolation(t *testing.T) {
 	c, s := fixture()
@@ -95,12 +95,12 @@ func TestRotationBoundsAndRestart(t *testing.T) {
 	for i := 0; i < 23; i++ {
 		peers = append(peers, fmt.Sprintf("%024x", i+1))
 	}
-	c := cache{Version: 1, AccountID: "acc_test", SenderUID: own, Messages: []message{}}
+	c := cache{Version: 2, AccountID: "acc_test", SenderUID: own, Messages: []message{}}
 	path := filepath.Join(t.TempDir(), "cache.json")
 	seen := map[string]bool{}
-	for call := 0; call < 5; call++ {
-		batch := selectBatch(peers, c.NextPeer, 5)
-		if len(batch) != 5 {
+	for call := 0; call < 23; call++ {
+		batch := selectBatch(peers, c.NextPeer, 1)
+		if len(batch) != 1 {
 			t.Fatal("batch unbounded")
 		}
 		for _, p := range batch {
@@ -180,5 +180,82 @@ func TestHistoryRequiresDOMTextCoverage(t *testing.T) {
 	h.Complete = false
 	if historyDOMComplete(h, seen, peer, own) {
 		t.Fatal("incomplete range accepted")
+	}
+}
+
+func TestSinglePeerPollFailureDoesNotStarveHealthyReplay(t *testing.T) {
+	c, s := fixture()
+	failed := "111111111111111111111111"
+	targets := []string{peer, failed}
+	path := filepath.Join(t.TempDir(), "cache.json")
+	now := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+	calls := []string{}
+	scan := func(p string) (string, string) {
+		calls = append(calls, p)
+		if p == failed {
+			return "unavailable", "permanent missing history"
+		}
+		if _, err := ingest(&c, s, peer, now); err != nil {
+			t.Fatal(err)
+		}
+		return "ok", ""
+	}
+	status, _, messages := pollScoped(&c, targets, time.Time{}, path, scan)
+	if status != "unavailable" || messages != nil || len(calls) != 1 || calls[0] != failed {
+		t.Fatal("failed call returned success or scanned healthy peer")
+	}
+	var err error
+	c, err = loadCache(path, "acc_test", own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, _, messages = pollScoped(&c, targets, time.Time{}, path, scan)
+	if status != "ok" || len(messages) != 1 || messages[0].From != peer || len(calls) != 2 || calls[1] != peer {
+		t.Fatal("healthy next call was starved")
+	}
+	status, _, _ = pollScoped(&c, targets, time.Time{}, path, scan)
+	if status != "unavailable" {
+		t.Fatal("permanent failure unexpectedly succeeded")
+	}
+	status, _, messages = pollScoped(&c, targets, time.Time{}, path, scan)
+	if status != "ok" || len(messages) != 1 {
+		t.Fatal("healthy replay starved on subsequent rotation")
+	}
+}
+
+func TestUnverifiedHistoryNeverEntersReplayAndPromotionUsesCurrentTime(t *testing.T) {
+	c, s := fixture()
+	s.Messages = []domMessage{{"m", "reply", "incoming"}}
+	seen := map[string]domMessage{"m": s.Messages[0]}
+	h := historySnapshot{MaxStoreID: 1, Messages: map[string]historyMessage{"m": {ID: "m", SenderID: peer, ReceiverID: own, StoreID: 1, ContentType: 1, Content: "reply"}}}
+	earlier := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+	promoted, err := promoteHistory(&c, s, seen, h, peer, earlier)
+	if err != nil || promoted || len(replay(c, time.Time{}, []string{peer})) != 0 {
+		t.Fatal("incomplete history entered replay")
+	}
+	checkpoint := earlier.Add(time.Minute)
+	verifiedAt := checkpoint.Add(time.Minute)
+	h.Complete = true
+	promoted, err = promoteHistory(&c, s, seen, h, peer, verifiedAt)
+	if err != nil || !promoted {
+		t.Fatal("verified history not promoted", err)
+	}
+	got := replay(c, checkpoint, []string{peer})
+	if len(got) != 1 || got[0].SentAt != verifiedAt.Format("2006-01-02T15:04:05.000Z") {
+		t.Fatal("promotion fell behind checkpoint")
+	}
+}
+func TestLegacyUnverifiedCacheRequiresFreshProof(t *testing.T) {
+	c, s := fixture()
+	_, _ = ingest(&c, s, peer, time.Now().UTC())
+	c.Version = 1
+	c.NextPeer = peer
+	path := filepath.Join(t.TempDir(), "cache.json")
+	if err := saveCache(path, c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadCache(path, "acc_test", own)
+	if err != nil || got.Version != 2 || got.NextPeer != peer || len(got.Messages) != 0 {
+		t.Fatal("unverified v1 data survived upgrade", err)
 	}
 }
