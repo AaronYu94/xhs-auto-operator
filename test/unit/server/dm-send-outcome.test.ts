@@ -68,12 +68,12 @@ describe('a DM whose outcome is unknown', () => {
       const cap = ctx.db.table('capability_snapshots').findOne({ capability: 'send_messages' })!;
       ctx.db.table('capability_snapshots').update(cap.id, { status });
       const html = render(ctx, dealerId, leadId);
-      assert.match(html, status === 'REQUIRES_AUTH' ? /需要重新扫码登录/ : status === 'REQUIRES_REVIEW' ? /需要人工确认/ : /当前无法通过系统发送/);
+      assert.match(html, status === 'REQUIRES_AUTH' ? /需要重新扫码登录/ : status === 'REQUIRES_REVIEW' ? /需要人工确认/ : /需在小红书手动发送/);
       assert.doesNotMatch(html, /当前发送能力尚未确认/);
       ctx.clock.advance({ minutes: 16 });
       assert.match(render(ctx, dealerId, leadId), /上次发送检测已过期/);
       ctx.db.run('DELETE FROM capability_snapshots');
-      assert.match(render(ctx, dealerId, leadId), /当前发送能力尚未检测/);
+      assert.match(render(ctx, dealerId, leadId), /发送能力待检测/);
     }
   });
 

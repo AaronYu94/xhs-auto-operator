@@ -1072,3 +1072,15 @@ if a lead moved stores. Recently cached notes skipped without ingestion remain s
 Discovered bounds are dealer-local dates, inclusive days converted to half-open UTC bounds on `leads.created_at`;
 existing `from/to` retain last-signal semantics. Every predicate applies before pagination; API `total` and page
 counts use that same predicate. Task links include closed leads and retain scope through detail/return navigation.
+
+### Console message queue classification
+
+`src/server/message-queue.ts` exports `MessageQueueFilter = 'review'|'ready'|'sent'|'failed'|'needs_human'|'all'`,
+`messageQueueBucket(status: OutreachStatus, outcomeUnknown: boolean)` and the read-only `messageQueue(ctx, dealerId)` projection.
+Cancellation removes active work before considering stale unknown evidence; confirmed sends retain their provenance.
+Unresolved sends (including in-progress reservations) belong to `needs_human`, never ready or retryable failed.
+Reply drafts use the latest `reply.approved` / `reply.send_failed` audit evidence, not draft status alone.
+Work queue totals count **待办项** (messages plus separate handoffs/content/appointments); inbox tabs and positions
+count **会话**, grouping all matching messages without dropping older outreach or drafts. `filter=review` only means
+unreviewed messages. Inbox account/task scopes use `account_id` and `workflow_run_id`, validate dealer ownership,
+and survive tabs, back and next links; invalid scopes return zero matches and invalid filters show an error.

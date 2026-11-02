@@ -85,3 +85,10 @@ DISABLED remains blocking. Outreach approval records the human reviewer and does
 separate explicit action. Legacy policy:AUTO approvals cannot send until reviewed again by a human. Conversation
 reply submission requires review and explicit confirmation in the console. No generation, polling, or scheduled
 workflow may send a private message as a side effect. Existing content publication policies are unchanged.
+
+## Console queue semantics
+The server's read-only `message-queue.ts` classifies each outbound message. Draft replies without audit evidence
+need review; approved manual replies need sending; confirmed retryable failures are failed; unresolved attempts
+need human reconciliation. Closed conversations and suppressed leads contribute no active reply work.
+Inbox tabs count conversations, whereas the workspace and Rovi count individual work items. This projection
+does not change approval/send guards or authorize a send.

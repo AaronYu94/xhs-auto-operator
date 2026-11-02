@@ -1,3 +1,4 @@
+import { messageQueueBucket } from '../message-queue.ts';
 import { currentBuyerCount } from '../console-metrics.ts';
 import { localDateKey } from '../../core/time.ts';
 /** 线索: lead inbox cards (§18 — evidence never hidden) and the complete lead detail with outreach review workflow. */
@@ -475,7 +476,7 @@ function outreachPanel(ctx: AppContext, env: PageEnv, detail: LeadDetail, queue:
   const sendCap = assignment ? latestCapability(ctx, 'send_messages', assignment.account_id) : latestCapability(ctx, 'send_messages', null);
   const sendAvailable = sendCap?.status === 'AVAILABLE' && isRecentCheck(sendCap.checked_at, ctx.clock.now().getTime());
   // What the store can do right now, in one line; why it works that way is behind the 「?」 (never the tool name).
-  const unresolved = detail.outreach.filter(o => o.status === 'APPROVED' && o.blocked_reason?.includes(DM_SEND_UNKNOWN_MARK));
+  const unresolved = detail.outreach.filter(o => messageQueueBucket(o.status, Boolean(o.blocked_reason?.includes(DM_SEND_UNKNOWN_MARK))) === 'needs_human' && o.blocked_reason?.includes(DM_SEND_UNKNOWN_MARK));
   const submitting = unresolved.some(o => o.blocked_reason === DM_SEND_IN_PROGRESS_MARK);
   const capNote = unresolved.length
     ? `<div class="small muted">${submitting ? '私信正在提交，请等待结果；不要另发一条。' : '有私信发送结果待核实，请先到小红书核实，勿重发。'}</div>`
@@ -484,7 +485,7 @@ function outreachPanel(ctx: AppContext, env: PageEnv, detail: LeadDetail, queue:
         '用这个账号自己的登录状态发，跟销售本人在小红书里点发送是一回事。',
         '平台返回可核实的发送回执后，系统才会标成「已发送」；仅在页面看到文字不能确认送达。',
       ])}</div>`
-    : `<div class="small muted">${esc(sendCap && isRecentCheck(sendCap.checked_at, ctx.clock.now().getTime()) ? humanCapability('send_messages', sendCap.status, sendCap.reason) : sendCap ? '上次发送检测已过期，需重新检查。' : '当前发送能力尚未检测。')}可由负责账号在${esc(DM_CHANNEL_PLACE[channel])}里自己发。${hint([
+    : `<div class="small muted">${esc(sendCap && isRecentCheck(sendCap.checked_at, ctx.clock.now().getTime()) ? sendCap.status === 'UNAVAILABLE' ? '需在小红书手动发送。' : humanCapability('send_messages', sendCap.status, sendCap.reason) : sendCap ? '发送能力待检测，上次发送检测已过期。' : '发送能力待检测。')}可由负责账号在${esc(DM_CHANNEL_PLACE[channel])}里自己发。${hint([
         '发送能力取决于当前账号连接与平台支持，不能以历史检测结果保证可用。',
         `销售在${DM_CHANNEL_PLACE[channel]}发完，回到这里点「我已在小红书发送」登记一下就行。`,
       ])}</div>`;
@@ -499,7 +500,7 @@ function outreachPanel(ctx: AppContext, env: PageEnv, detail: LeadDetail, queue:
     .map((o) => {
       const q = queue.get(o.id);
       const inProgress = o.blocked_reason === DM_SEND_IN_PROGRESS_MARK;
-      const outcomeUnknown = (o.blocked_reason ?? '').includes(DM_SEND_UNKNOWN_MARK);
+      const outcomeUnknown = messageQueueBucket(o.status, Boolean(o.blocked_reason?.includes(DM_SEND_UNKNOWN_MARK))) === 'needs_human' && (o.blocked_reason ?? '').includes(DM_SEND_UNKNOWN_MARK);
       const editable = o.status === 'READY_FOR_REVIEW' && !outcomeUnknown;
       const sendable = ['READY_FOR_REVIEW', 'APPROVED', 'FAILED'].includes(o.status) && !inProgress;
       const fieldId = `msg-${o.id}`;
@@ -524,7 +525,7 @@ function outreachPanel(ctx: AppContext, env: PageEnv, detail: LeadDetail, queue:
       return `<div class="card stack" id="wrap-${esc(o.id)}" style="box-shadow:inset 0 0 0 1px var(--border)">
   <div class="row">${roviTag('Rovi 起草')} ${outcomeUnknown ? pill(inProgress ? '正在提交，等待结果' : '发送结果待核实，勿重发', 'amber') : outreachStatusPill(o.status, sendAvailable)} ${pill(o.kind === 'first_touch' ? '首次触达' : '跟进', 'neutral')} <span class="small muted">${esc([q?.account.nickname, fmtTime(o.created_at, tz), o.sent_by ? `发送人 ${humanActor(o.sent_by)}` : null].filter(Boolean).join(' · '))}</span></div>
   ${editable ? `<textarea id="${esc(fieldId)}" name="message" maxlength="1000">${esc(o.message)}</textarea>` : `<div class="quote" id="${esc(fieldId)}"><p>${esc(o.message)}</p></div>`}
-  ${o.blocked_reason ? `<div class="banner ${outcomeUnknown ? 'banner-amber' : 'banner-red'}" style="margin:0">${esc(scrubInternals(o.blocked_reason))}</div>` : ''}
+  ${o.blocked_reason && !['CANCELLED','SENT','SENT_MANUALLY'].includes(o.status) ? `<div class="banner ${outcomeUnknown ? 'banner-amber' : 'banner-red'}" style="margin:0">${esc(scrubInternals(o.blocked_reason))}</div>` : ''}
   ${outcomeUnknown ? `<div class="small muted">这条私信不会自动重发。${hint(inProgress ? '发送尚未结束，请等待结果。若长时间没有变化，请联系管理员核实发送过程；不要另发一条。' : '去小红书里看看这位客户的会话：确认已经发出就点「我已在小红书发送」登记，确认未发出才取消并重新生成；无法确定时保留待核实。')}</div>` : ''}
   ${o.personalization?.length ? `<div class="chips">${o.personalization.map((e) => `<span class="ev" title="${esc(e.quote ?? '')}">${esc(sayHuman(e.label))}</span>`).join('')}</div>` : ''}
   ${outreachFacts(ctx, o, tz)}
@@ -556,7 +557,7 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
   const accounts = ctx.db.table('xhs_accounts').findMany({ dealer_id: lead.dealer_id, removed_at: null }, { orderBy: 'created_at ASC' });
   const accountName = new Map(ctx.db.table('xhs_accounts').findMany({ group_id: lead.group_id }).map((a) => [a.id, a.nickname]));
 
-  const unresolvedSend = detail.outreach.find(o => o.status === 'APPROVED' && o.blocked_reason?.includes(DM_SEND_UNKNOWN_MARK));
+  const unresolvedSend = detail.outreach.find(o => messageQueueBucket(o.status, Boolean(o.blocked_reason?.includes(DM_SEND_UNKNOWN_MARK))) === 'needs_human' && o.blocked_reason?.includes(DM_SEND_UNKNOWN_MARK));
   const sendNextAction = unresolvedSend ? unresolvedSend.blocked_reason === DM_SEND_IN_PROGRESS_MARK ? '私信正在提交，请等待结果；不要另发一条。' : '先到小红书核实这条私信是否已发出，勿重发；核实后人工登记或确认未发出后取消。' : null;
   const currentStatus = rowStatus(detail.card);
   const header = `<div class="panel stack">

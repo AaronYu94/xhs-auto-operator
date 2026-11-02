@@ -12,7 +12,7 @@ import type { PageEnv } from '../../../src/server/pages/shell.ts';
 import type { RequestContext } from '../../../src/server/http.ts';
 import { assignLead } from '../../../src/skills/acquisition/account-assignment/index.ts';
 import { createTestContext, type TestContext } from '../../helpers/context.ts';
-import { dealerIdByKey, loadDealerFixture, seedLead, seedOutreach, seedAppointment } from '../../helpers/fixtures.ts';
+import { dealerIdByKey, loadDealerFixture, seedLead, seedOutreach, seedAppointment, seedAssignment } from '../../helpers/fixtures.ts';
 
 function render(ctx: TestContext, dealerId: string, query: Record<string, string> = {}): string {
   const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
@@ -98,7 +98,7 @@ describe('对话 inbox', () => {
     const html = render(ctx, dealerId);
     assert.match(html, /class="im"/);
     assert.match(html, /class="im-list"/);
-    assert.match(html, /im-list-title">消息/);
+    assert.match(html, /im-list-title">会话/);
     assert.match(html, /u-replied/);
     assert.match(html, /u-waiting/, 'someone who never wrote back is still in the inbox');
     assert.match(html, /你已发出私信，等待回复/, 'and their row says why it is empty');
@@ -349,7 +349,7 @@ describe('对话 · 待审核', () => {
       const html = render(ctx, dealerId);
       assert.match(html, /aria-current="page" href="[^"]*filter=review[^"]*">待审核 <span>2<\/span>/, 'lands on 待审核');
       assert.match(html, new RegExp(`data-outreach="${first.id}"`), 'the oldest waiting DM is open');
-      assert.match(html, /第 1\/2 条待审核/);
+      assert.match(html, /第 1\/2 个待审核会话/);
       assert.match(html, /data-conversation-header-count>2<\/span>/);
       assert.match(html, /data-next="[^"]*lead=[^"]*filter=review/, 'finishing it opens the next person');
       assert.match(html, /通过并复制/);
@@ -429,5 +429,56 @@ it('keeps one primary action across multiple outreach drafts and appointments', 
     const html=String(leadDetailPage(env,rc).html);
     assert.equal((html.match(/class="btn btn-primary(?: |")/g)??[]).length,1);
     assert.match(html,/确认预约/);assert.match(html,/我已在小红书发送/);
+  } finally {ctx.db.close();}
+});
+
+it('keeps review, approved, failed and unknown messages separate, retaining all older outreach', () => {
+  const ctx=createTestContext();
+  try {
+    const dealer=dealerIdByKey(loadDealerFixture(ctx),'hz-bmw');
+    const lead=seedLead(ctx,{dealer_id:dealer,platform_user_id:'queue-buckets'});
+    const assignment=assignLead(ctx,lead.id,{actor:'test'}).assignment!;
+    const older=seedOutreach(ctx,{lead_id:lead.id,account_id:assignment.account_id,assignment_id:assignment.id,status:'READY_FOR_REVIEW'});
+    ctx.clock.advance({minutes:1});
+    const newer=seedOutreach(ctx,{lead_id:lead.id,account_id:assignment.account_id,assignment_id:assignment.id,status:'APPROVED',kind:'follow_up'});
+    const html=render(ctx,dealer,{filter:'review'});
+    assert.match(html,new RegExp(`data-outreach="${older.id}"`));
+    assert.match(html,new RegExp(`data-outreach="${newer.id}"`));
+    assert.match(html,/待审核 <span>1<\/span>/);
+    assert.match(html,/待发送 <span>1<\/span>/);
+    ctx.db.table('outreach').update(older.id,{status:'APPROVED'});
+    assert.doesNotMatch(render(ctx,dealer,{filter:'review',list:'1'}),/data-conversation-person/);
+    ctx.db.table('outreach').update(newer.id,{blocked_reason:'发送结果未知：正在提交，请等待结果'});
+    const unknown=render(ctx,dealer,{filter:'needs_human',lead:lead.id});
+    assert.match(unknown,/正在提交，等待结果/);
+    const section=unknown.match(new RegExp(`<section[^>]*data-outreach="${newer.id}"[\\s\\S]*?<\\/section>`))![0];
+    assert.doesNotMatch(section,/data-outreach-action=/);
+    ctx.db.table('outreach').update(newer.id,{status:'CANCELLED'});
+    assert.doesNotMatch(render(ctx,dealer,{filter:'needs_human',list:'1'}),/data-conversation-person/);
+  } finally {ctx.db.close();}
+});
+
+it('retains account/task scope through tabs, back and next; stale scopes never widen', () => {
+  const ctx=createTestContext();
+  try {
+    const dealer=dealerIdByKey(loadDealerFixture(ctx),'hz-bmw');
+    const account=ctx.db.table('xhs_accounts').findMany({dealer_id:dealer})[0];
+    const run='run_queue_scope';
+    ctx.db.table('workflow_runs').insert({id:run,dealer_id:dealer,goal_id:null,workflow:'lead_discovery',trigger:'manual',status:'SUCCEEDED',input:{},output:{},error:null,resumed_from_run_id:null,started_at:ctx.clock.iso(),finished_at:ctx.clock.iso()});
+    const ids: string[]=[];
+    for(let i=0;i<2;i++) {
+      const lead=seedLead(ctx,{dealer_id:dealer,platform_user_id:'scope-'+i});ids.push(lead.id);
+      const assignment=seedAssignment(ctx,{lead_id:lead.id,account_id:account.id});
+      seedOutreach(ctx,{lead_id:lead.id,account_id:account.id,assignment_id:assignment.id,status:'READY_FOR_REVIEW'});
+      ctx.clock.advance({minutes:1});
+    }
+    ctx.db.table('workflow_steps').insert({id:'step_queue_scope',run_id:run,skill:'lead-discovery',step_key:'discover',seq:0,agent:'test',status:'SUCCEEDED',output:{leads_touched:ids},error:null,started_at:ctx.clock.iso(),finished_at:ctx.clock.iso(),attempts:1});
+    const html=render(ctx,dealer,{filter:'review',account_id:account.id,workflow_run_id:run});
+    const next=html.match(/data-next="([^"]+)"/)![1];
+    assert.match(next,new RegExp('account_id='+account.id));assert.match(next,new RegExp('workflow_run_id='+run));
+    assert.match(html,new RegExp('class="im-back" href="[^"]*account_id='+account.id+'[^"]*workflow_run_id='+run));
+    assert.doesNotMatch(render(ctx,dealer,{account_id:'missing',filter:'review'}),/data-conversation-person/);
+    assert.doesNotMatch(render(ctx,dealer,{workflow_run_id:'missing',filter:'review'}),/data-conversation-person/);
+    assert.match(render(ctx,dealer,{filter:'stale'}),/会话筛选无效/);
   } finally {ctx.db.close();}
 });

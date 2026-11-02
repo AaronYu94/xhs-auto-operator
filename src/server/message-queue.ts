@@ -1,0 +1,41 @@
+/** Shared, read-only message classification. It never authorizes a send. */
+import type { AppContext } from '../app/context.ts';
+import type { OutreachStatus } from '../core/types.ts';
+import { DM_SEND_UNKNOWN_MARK } from '../providers/xhs/dm-send.ts';
+import { replyState } from './pages/reply-state.ts';
+
+export type MessageQueueFilter = 'review' | 'ready' | 'sent' | 'failed' | 'needs_human' | 'all';
+export type MessageQueueBucket = Exclude<MessageQueueFilter, 'all'>;
+export const MESSAGE_QUEUE_FILTERS: readonly MessageQueueFilter[] = ['review', 'ready', 'sent', 'failed', 'needs_human', 'all'];
+export function messageQueueBucket(status: OutreachStatus, outcomeUnknown: boolean): MessageQueueBucket | null {
+  if (status === 'CANCELLED') return null;
+  if (status === 'SENT' || status === 'SENT_MANUALLY') return 'sent';
+  if (outcomeUnknown) return 'needs_human';
+  if (status === 'DRAFT' || status === 'READY_FOR_REVIEW') return 'review';
+  if (status === 'APPROVED') return 'ready';
+  if (status === 'FAILED') return 'failed';
+  if (status === 'BLOCKED') return 'needs_human';
+  return null;
+}
+export interface QueuedMessage {
+  id: string; kind: 'outreach' | 'reply'; lead_id: string; account_id: string;
+  conversation_id: string | null; bucket: MessageQueueBucket; status: string; updated_at: string;
+}
+export function messageQueue(ctx: AppContext, dealerId: string): QueuedMessage[] {
+  const result: QueuedMessage[] = [];
+  for (const row of ctx.db.all<{ id: string; lead_id: string; account_id: string; status: OutreachStatus; blocked_reason: string | null; updated_at: string }>(
+    'SELECT o.* FROM outreach o JOIN leads l ON l.id=o.lead_id WHERE l.dealer_id=? AND l.suppressed=0', dealerId)) {
+    const bucket = messageQueueBucket(row.status, Boolean(row.blocked_reason?.includes(DM_SEND_UNKNOWN_MARK)));
+    if (bucket) result.push({ ...row, kind: 'outreach', conversation_id: null, bucket });
+  }
+  for (const row of ctx.db.all<{ id: string; lead_id: string; account_id: string; conversation_id: string; status: string; updated_at: string; closed: number }>(
+    `SELECT m.id,c.lead_id,c.account_id,m.conversation_id,m.status,m.created_at AS updated_at,c.status='closed' AS closed
+     FROM conversation_messages m JOIN conversations c ON c.id=m.conversation_id JOIN leads l ON l.id=c.lead_id
+     WHERE l.dealer_id=? AND l.suppressed=0 AND m.direction='outbound' AND m.status IN ('draft','sent','sent_manually')`, dealerId)) {
+    if (row.status === 'draft' && row.closed) continue;
+    const kind = row.status === 'draft' ? replyState(ctx, row.id).kind : null;
+    const bucket = kind === 'draft' ? 'review' : kind === 'manual' ? 'ready' : kind === 'failed' ? 'failed' : kind === 'uncertain' ? 'needs_human' : 'sent';
+    result.push({ ...row, kind: 'reply', bucket });
+  }
+  return result.sort((a, b) => a.updated_at.localeCompare(b.updated_at) || a.id.localeCompare(b.id));
+}

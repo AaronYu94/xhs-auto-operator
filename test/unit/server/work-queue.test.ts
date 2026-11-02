@@ -17,23 +17,23 @@ it('classifies all review/action states, retains dealer targets, and updates cou
   seedAppointment(ctx,{lead_id:lead.id,dealer_id:a.dealer_id,account_id:a.id});
   for(const status of ['IN_REVIEW','READY_TO_PUBLISH'] as const){const p=seedPublishedPost(ctx,{dealer_id:a.dealer_id,account_id:a.id});ctx.db.table('posts').update(p.id,{status});}
   const queue=workQueue(ctx,a.dealer_id);
-  assert.equal(queue.length,7);
+  assert.equal(queue.length,9);
   assert.equal(queue.find(c=>c.id==='content')!.items[0].account_name,a.nickname);
   assert.equal(queue.find(c=>c.id==='appointments')!.items[0].title,lead.username);
   assert.match(queue.find(c=>c.id==='appointments')!.items[0].detail!,/这周六下午/);
   assert.equal(queue.find(c=>c.id==='handoff')!.items[0].detail,'客户要求销售跟进');
-  assert.ok(queue.every(c=>c.count===1 && c.items.length===1));
+  assert.ok(queue.filter(c=>!['failed','uncertain'].includes(c.id)).every(c=>c.count===1 && c.items.length===1));
   assert.equal(workQueueCount(ctx,a.dealer_id),7);
-  assert.ok(queue.every(c=>c.items[0].href.includes('dealer='+a.dealer_id)));
+  assert.ok(queue.filter(c=>c.count).every(c=>c.items[0].href.includes('dealer='+a.dealer_id)));
   assert.ok(queue.find(c=>c.id==='appointments')!.items[0].href.endsWith('#appointments'));
-  assert.ok(queue.find(c=>c.id==='outreach')!.items[0].href.includes('/leads/'+lead.id));
+  assert.ok(queue.find(c=>c.id==='outreach')!.items[0].href.includes('lead='+lead.id));
   ctx.db.table('outreach').update(review.id,{status:'APPROVED'});
   const next=workQueue(ctx,a.dealer_id);
   assert.equal(next.find(c=>c.id==='outreach')!.count,0);
   assert.equal(next.find(c=>c.id==='send')!.count,2);
   ctx.db.table('leads').update(lead.id,{suppressed:true});
   assert.equal(workQueue(ctx,a.dealer_id).find(c=>c.id==='replies')!.count,0,'do-not-contact drafts are not actionable approvals');
-  assert.equal(workQueue(ctx,a.dealer_id).find(c=>c.id==='handoff')!.count,1,'existing human follow-up is preserved');
+  assert.equal(workQueue(ctx,a.dealer_id).find(c=>c.id==='handoff')!.count,0,'do-not-contact handoffs are not actionable');
   ctx.db.table('leads').update(lead.id,{suppressed:false});
   ctx.db.table('conversations').update(conversation.id,{status:'closed'});
   assert.equal(workQueueCount(ctx,a.dealer_id),5);

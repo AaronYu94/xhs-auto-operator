@@ -40,7 +40,7 @@ export const CONVERSATION_JS = String.raw`
         const r = await call(button.dataset.url, { message: input.value.trim() || undefined });
         if (!r || !r.outreach || r.outreach.status !== 'APPROVED') throw new Error('没通过发送前检查，已拦下，没有复制。打开这位客户的线索页看原因并重新生成。');
         toast(await copy(input.value) ? '已通过并复制。去小红书粘贴发送，发完点「我已在小红书发送」。' : '已通过。复制没有成功，请手动复制。');
-        location.reload(); return;
+        next(); return;
       }
       if (action === 'send') {
         const r = await call(button.dataset.url);
