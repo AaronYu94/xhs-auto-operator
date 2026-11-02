@@ -181,3 +181,26 @@ discovery shows "需要登录" instead of "0 posts found".
   obligations before running it, and pin/verify the upstream version you deploy (the download is a third-party binary).
 - **Public data only**: search results, public notes, public comments and profiles reachable with the observed `xsec_token`.
   Respect the platform rules; negative replies suppress the user across all managed accounts.
+
+### Building the bundled DM helpers (not activation)
+
+Use the upstream checkout matching the server's MCP version (currently `v2.5.0`):
+
+```bash
+scripts/build-dm-helpers.sh /path/to/xiaohongshu-mcp /tmp/xhs-dm-bin
+# Cross-compile artifacts for the server; unit tests still run on the build host:
+GOOS=linux GOARCH=amd64 scripts/build-dm-helpers.sh /path/to/xiaohongshu-mcp /tmp/xhs-dm-linux
+```
+
+The script copies all helper source files, tests and builds in a temporary module, and neither installs nor enables anything. A successful build is not live messaging acceptance. The sender now rejects display account numbers, non-profile paths and foreign origins before opening a browser. Resolve a recipient's display number to their actual 24-character platform UID first. Errors during typing are uncertain outcomes, never automatic retry candidates.
+
+### Reader integration contract (opt-in; transport not yet implemented)
+
+`XHS_DM_READER` and `XHS_MCP_DATA_DIR` configure a separately verified reader executable; `XHS_DM_READ_TIMEOUT_MS` optionally controls its deadline. **Do not point it at the bundled `xhs-dm-read` probe:** that program does not implement inbox traversal or the protocol below. Leave this setting unset until a real reader passes acceptance.
+
+The adapter supplies `-account-id <platform account ID>`, optional `-since <UTC timestamp>`, `-timeout <duration>`, and environment `COOKIES_PATH` / `XHS_ACCOUNT_ID`. Stdout must be exactly one JSON object with `version:1`, the matching `account_id`, and either:
+
+- `status:"ok", messages:[...]` with each real provider message's `provider_message_id`, matching platform `account_id`, `from_user_id`, `from_nickname` (string or null), exact `content` and UTC `sent_at`;
+- `status:"requires_auth"|"unavailable", reason:"..."` with no message array.
+
+Malformed, truncated, oversized, timed-out, wrong-account or nonzero-exit results fail closed. An empty array is valid only after a complete successful read. The helper must traverse all relevant pages (including stranger messages), preserve stable IDs and return only incoming messages; list previews are insufficient. Reader and sender operations share the account endpoint's serialization lane with MCP operations, and recheck login before running. Integration unit tests use fake helper processes and do not establish a working live channel.

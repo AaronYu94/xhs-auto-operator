@@ -196,7 +196,7 @@ only with a provider-confirmed `provider_message_id`. A human can record a manua
 | read_engagement | AVAILABLE | `get_my_profile` feeds interactInfo (no views) | UNAVAILABLE |
 | read_notifications | **UNAVAILABLE** (a notification centre exists only for a real account) | `list_notifications` + `get_unread_count` (§7.2) | UNAVAILABLE |
 | reply_comments | configurable | `reply_comment_in_feed` | UNAVAILABLE |
-| receive_messages | configurable (scripted inbox) | **UNAVAILABLE** – no DM inbox tool; official DM access only via 私信通 / approved 三方客服 vendors | UNAVAILABLE |
+| receive_messages | configurable (scripted inbox) | **UNAVAILABLE** by default; opt-in `dm_reader` adapter requires executable/session + authenticated local account. Bundled reader remains a probe, not a working inbox. | UNAVAILABLE |
 | send_messages | configurable (default UNAVAILABLE) | **UNAVAILABLE** by default – no authorized API for DMs to users; **AVAILABLE** only where `dm_sender` is configured (see below) | UNAVAILABLE |
 
 Additionally `juguang-webhook.ts` parses the official 聚光 "私信API对接" lead push (lead records incl.
@@ -213,8 +213,8 @@ itself: the account's own logged-in browser session — the same one that alread
 comments.
 
 `XHS_DM_SENDER` (+ `XHS_MCP_DATA_DIR`, optional `XHS_DM_SEND_TIMEOUT_MS`) points at the built `tools/xhs-dm-send`
-and turns `McpProviderConfig.dm_sender` on. Then, for an account whose instance is on this host and whose
-`cookies.json` exists, `send_messages` becomes AVAILABLE and `sendMessage` runs the helper: open the recipient's
+and turns `McpProviderConfig.dm_sender` on. Then, for an account whose instance is on this host, whose
+`cookies.json` exists, whose helper is executable and whose login probe succeeds, `send_messages` becomes AVAILABLE and `sendMessage` runs the helper: open the recipient's
 profile → open the conversation → type the reviewed text → send. `SENT` requires a provider-confirmed message id.
 The bundled Go helper currently has no verified acceptance receipt protocol: DOM text and an empty composer are
 insufficient evidence, so a submitted message returns `SEND_UNKNOWN` and needs human reconciliation. It never
@@ -253,6 +253,30 @@ provider-confirmed message id, and Steer never drives either surface.
 
 The simulation provider is clearly labelled `mode: 'simulation'` everywhere it surfaces (UI banner,
 capability report, audit). It is for tests and demos only.
+
+### Opt-in inbox adapter and durable ingestion
+
+`McpProviderConfig.dm_reader` uses the same `{helper_path,data_dir,timeout_ms?}` shape as the sender;
+`XHS_DM_READER` / `XHS_DM_READ_TIMEOUT_MS` configure it independently. `DmReadRequest` and `DmReadOutcome`
+in `src/providers/xhs/dm-read.ts` define the child-process boundary. Stdout is exactly one version-1 JSON
+object, with expected platform `account_id` and either `status:ok,messages:XhsInboundMessage[]` or
+`status:requires_auth|unavailable,reason`. IDs, account identity, timestamps, duplicate IDs and output size
+are validated; malformed or incomplete output is never treated as an empty inbox. The provider validates
+platform account identity, then maps message account IDs to its internal caller ID before ingestion.
+The bundled Go reader does **not** implement this contract yet and must not be enabled as the reader.
+
+Helpers serialize on the same normalized endpoint lane as other MCP calls and check login again inside
+that lane before execution. Sender timeout/oversized-output outcomes remain unknown, never retryable;
+process groups are terminated on supported POSIX hosts so browser children cannot hold the account lane
+indefinitely. Only stdout can provide a send receipt; stderr is bounded diagnostic output.
+
+Schema 23 adds `inbox_poll_checkpoints` and account-scoped `conversation_messages.provider_account_id`
+with backfilled historical rows. Raw provider IDs remain unchanged. `pollInbox(ctx,accountId)` advances
+its checkpoint only after all returned messages process, replaying a five-minute timestamp overlap.
+The reader must return the complete requested interval; arbitrary late messages beyond that overlap are
+not guaranteed by this timestamp protocol. First poll does not infer completeness from legacy rows.
+Each inbound ingestion is one synchronous transaction, so a late failure cannot leave a message row that
+would suppress retry of its contact extraction. Polling only generates drafts; it never sends replies.
 
 ### 7.2 The notification centre (`read_notifications`)
 
