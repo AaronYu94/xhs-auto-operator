@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { contentPage } from '../../../src/server/pages/content.ts';
+import { contentPage, postDetailPage } from '../../../src/server/pages/content.ts';
 import type { PageEnv } from '../../../src/server/pages/shell.ts';
 import type { RequestContext } from '../../../src/server/http.ts';
 import type { PostStatus } from '../../../src/core/types.ts';
@@ -217,4 +217,56 @@ it('counts and paginates all pending public replies beyond the fifty-row present
     assert.equal((first.match(/class="reply-card"/g)||[]).length,50);
     assert.equal((second.match(/class="reply-card"/g)||[]).length,2);
   } finally {ctx.db.close();}
+});
+
+
+describe('account content scope', () => {
+  it('keeps same-day accounts, counts, history and navigation separate', () => {
+    const ctx = createTestContext();
+    const summary = loadDealerFixture(ctx);
+    const dealerId = dealerIdByKey(summary, 'hz-bmw');
+    const accounts = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId });
+    const [a, b] = accounts;
+    assert.ok(a && b);
+    seedPost(ctx, dealerId, a.id, 'IN_REVIEW', '范围甲');
+    seedPost(ctx, dealerId, b.id, 'IN_REVIEW', '范围乙');
+    const publishedA = seedPost(ctx, dealerId, a.id, 'PUBLISHED', '已发甲');
+    const publishedB = seedPost(ctx, dealerId, b.id, 'PUBLISHED', '已发乙');
+    for (const id of [publishedA, publishedB]) ctx.db.table('posts').update(id, { published_at: ctx.clock.iso() });
+    for (const view of ['week', 'todo', 'published']) {
+      const html = render(ctx, dealerId, { account_id: a.id, view });
+      assert.ok(!html.includes('note-title">范围乙'));
+      assert.ok(!html.includes('note-title">已发乙'));
+      assert.match(html, /待处理<span class="tab-n">1<\/span>/);
+      assert.match(html, /已发布 · 近90天<span class="tab-n">1<\/span>/);
+      assert.ok(html.includes('account_id=' + a.id));
+      assert.ok(html.includes('全部账号）'), 'dealer-wide write operations state their real scope');
+    }
+    const week = '2026-09-12';
+    const navigation = render(ctx, dealerId, { account_id: a.id, view: 'week', week });
+    assert.match(navigation, /account_id=[^" ]+&amp;view=week&amp;week=2026-09-19/);
+    const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
+    const rc = { query: new URLSearchParams({ dealer: dealerId, account_id: a.id, view: 'published', week }), params: { id: publishedA }, req: { headers: {} }, operator: 'op' } as unknown as RequestContext;
+    const detail = String(postDetailPage(env, rc).html);
+    assert.ok(detail.includes('account_id=' + a.id + '&amp;view=published&amp;week=' + week));
+    const at = ctx.clock.iso();
+    for (const [account, post, suffix] of [[a.id, publishedA, '甲'], [b.id, publishedB, '乙']]) {
+      ctx.db.run(`INSERT INTO public_posts(id,platform,platform_post_id,title,content,author_platform_user_id,author_nickname,own_post_id,fetched_at) VALUES(?,?,?,?,?,?,?,?,?)`, 'pp-'+suffix, 'xiaohongshu', suffix, suffix, '', 'own', '本店', post, at);
+      ctx.db.run(`INSERT INTO public_comments(id,platform,platform_comment_id,public_post_id,author_platform_user_id,author_nickname,content,prefilter_passed,fetched_at) VALUES(?,?,?,?,?,?,?,?,?)`, 'pc-'+suffix, 'xiaohongshu', suffix, 'pp-'+suffix, 'customer', '客户', '评论'+suffix, 1, at);
+      ctx.db.run(`INSERT INTO engagement_replies(id,dealer_id,account_id,post_id,public_comment_id,message,status,capability_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`, 'er-'+suffix, dealerId, account, post, 'pc-'+suffix, '回复'+suffix, 'READY_FOR_REVIEW', 'UNAVAILABLE', at, at);
+    }
+    const replies = render(ctx, dealerId, { account_id: a.id, view: 'replies' });
+    assert.ok(replies.includes('回复甲'));
+    assert.ok(!replies.includes('回复乙'));
+    assert.match(replies, /评论回复<span class="tab-n">1<\/span>/);
+    ctx.db.table('xhs_accounts').update(b.id, { removed_at: ctx.clock.iso() });
+    const history = render(ctx, dealerId, { account_id: b.id, view: 'todo' });
+    assert.ok(history.includes('note-title">范围乙'));
+    assert.ok(!history.includes('note-title">范围甲'));
+    assert.ok(history.includes('（已归档）'));
+    assert.throws(() => render(ctx, dealerId, { account_id: 'missing' }), /所选账号不属于当前门店/);
+    const other = ctx.db.table('xhs_accounts').query('dealer_id != ?', [dealerId])[0];
+    assert.ok(other);
+    assert.throws(() => render(ctx, dealerId, { account_id: other.id }), /所选账号不属于当前门店/);
+  });
 });

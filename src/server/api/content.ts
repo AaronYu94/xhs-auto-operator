@@ -40,6 +40,7 @@ export function registerContentRoutes(router: Router, runtime: ServerRuntime): v
       params.push(to);
     }
     const accountId = queryString(rc.query, 'account_id');
+    if (accountId && ctx.db.table('xhs_accounts').get(accountId)?.dealer_id !== dealerId) throw new ValidationError('', '所选账号不属于当前门店，请重新选择账号');
     if (accountId) {
       where.push('account_id = ?');
       params.push(accountId);
