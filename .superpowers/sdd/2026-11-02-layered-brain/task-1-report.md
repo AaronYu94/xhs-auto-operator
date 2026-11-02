@@ -51,3 +51,16 @@ Added regressions cover contradictory Warranty/warranty topics, a contradictory 
 query term, English and Chinese free-text price/stock/appointment questions, and precise paragraph
 selection excluding unrelated long source content. Quote-to-source verifier roundtrip passes. No schema
 or architecture changes; existing context safety boundary remains as documented above.
+
+## Review round 2
+
+Narrowed appointment intent guarding: general English book/booking/schedule/appointment procedure
+questions can retrieve store appointment_process documents. Named times/days and live vehicle/slot
+availability remain structured_facts, as do Chinese dated/time/slot appointment questions. Available
+by itself no longer blocks unrelated document questions. Exported retrieval now validates query object,
+nonempty string text and optional nonempty string topic with ValidationError.
+
+Paired procedure/live-availability tests cover English and Chinese; malformed runtime query tests cover
+null, missing text, numeric text, empty text and numeric topic. Both new tests failed before the changes.
+Verification: node --test test/unit/brain/*.test.ts — tests 89, suites 19, pass 89, fail 0,
+cancelled 0, skipped 0. npm run typecheck — tsc --noEmit -p tsconfig.json, exit 0.

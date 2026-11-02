@@ -51,3 +51,24 @@ it('returns a relevant verbatim passage rather than an entire multiparagraph doc
   assert.equal(r.documents[0].source_locator, input.source_locator);
   assert.equal(verifyClaims(ctx, hz, r.text, r.facts).passed, true);
 });
+
+it('distinguishes appointment procedures from live appointment availability', () => {
+  const { ctx, hz } = setup();
+  const d = save(ctx, hz, { ...input, scope: 'store', topic: 'appointment_process', title: '预约流程 / appointment booking process', content: 'To book an appointment, contact the service desk. 预约流程：联系服务台提交意向，等待确认。' }, 'a');
+  publish(ctx, hz, d.id, 'a');
+  for (const text of ['How do I book an appointment?', 'What is the booking process?', 'How do I schedule a visit?', '预约流程是什么？', '怎么预约？']) {
+    assert.equal(retrieve(ctx, hz, { text, topic: 'appointment_process' }).status, 'answered', text);
+  }
+  for (const text of ['Are appointment slots available?', 'Can I book an appointment tomorrow?', 'Is there an appointment at 3pm?', '明天能预约吗？', '现在还有预约名额吗？', '周五可以预约吗？']) {
+    const result = retrieve(ctx, hz, { text, topic: 'appointment_process' });
+    assert.equal(result.status, 'missing', text);
+    assert.deepEqual(result.missing, ['structured_facts'], text);
+  }
+});
+
+it('validates exported retrieval query text and topic at runtime', () => {
+  const { ctx, hz } = setup();
+  for (const query of [null, {}, { text: 42 }, { text: '' }, { text: '质保', topic: 1 }]) {
+    assert.throws(() => retrieve(ctx, hz, query as never), (error: unknown) => error instanceof Error && error.name === 'ValidationError');
+  }
+});

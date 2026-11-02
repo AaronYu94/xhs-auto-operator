@@ -165,12 +165,21 @@ export function archiveKnowledgeDocument(ctx: AppContext, dealerId: string, id: 
 }
 function tokens(text: string): string[] { return (text.toLowerCase().match(/[a-z0-9]+|[\u4e00-\u9fff]{2,}/g) ?? []).flatMap(t => /^[\u4e00-\u9fff]+$/.test(t) ? Array.from({length:t.length-1},(_,i)=>t.slice(i,i+2)) : [t]).filter(t => !['the','a','an','is','of','and','what','how','please','tell','me','about','的','什么','怎么','请问','介绍','一下'].includes(t)); }
 export function retrieveKnowledge(ctx: AppContext, dealerId: string, query: KnowledgeQuery): KnowledgeRetrieval {
+  if (!query || typeof query !== 'object' || Array.isArray(query)) throw new ValidationError('query', 'expected object');
+  required(query.text, 'query.text');
+  if (query.topic !== undefined) required(query.topic, 'query.topic');
   const dealer = getDealer(ctx, dealerId);
   const out: KnowledgeRetrieval = { status: 'missing', text: '', facts: [], documents: [], missing: [], conflicts: [] };
   const terms = tokens(query.text);
+  const appointmentIntent = /\b(?:appointment|booking|book|schedule|visit|slot)\b/i.test(query.text);
+  const appointmentTime = /\b(?:today|tomorrow|tonight|now|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next|this|at\s+\d|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/i.test(query.text);
+  const liveAvailability = /\b(?:availability|available)\b/i.test(query.text) &&
+    /\b(?:cars?|vehicles?|stock|inventory|appointments?|slots?|bookings?)\b/i.test(query.text);
+  const chineseLiveAppointment = /(?:(?:今天|明天|后天|现在|周[一二三四五六日天]|\d{1,2}[点时]).{0,12}预约|预约.{0,12}(?:今天|明天|后天|现在|周[一二三四五六日天]|\d{1,2}[点时]|名额|空位|可用时间))/.test(query.text);
   if (/^(price|inventory|stock|availability|appointment|schedule|价格|库存|现车|预约时间)$/i.test(matchKey(query.topic ?? '')) ||
-      /(?:现车|库存|有货|售价|成交价|落地价|多少[钱元]|价格|可预约时间|实时价格|还有车|(?:今天|明天|后天|周[一二三四五六日天]).{0,8}预约|预约.{0,8}(?:今天|明天|后天|周[一二三四五六日天]))/.test(query.text) ||
-      /\b(?:price|cost|in[ -]?stock|inventory|availability|available|schedule|book(?:ing)?|appointment)\b/i.test(query.text)) {
+      /(?:现车|库存|有货|售价|成交价|落地价|多少[钱元]|价格|可预约时间|实时价格|还有车)/.test(query.text) ||
+      /\b(?:price|cost|in[ -]?stock|inventory)\b/i.test(query.text) || liveAvailability ||
+      (appointmentIntent && appointmentTime) || chineseLiveAppointment) {
     out.missing = ['structured_facts'];
     return out;
   }
