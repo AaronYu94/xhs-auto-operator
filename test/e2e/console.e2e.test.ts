@@ -304,10 +304,13 @@ describe('console e2e (simulation provider, real runtime)', { timeout: 240_000 }
       assert.doesNotMatch(overview, /宝马|BMW|杭州/);
       assert.match(await page(c, `/leads?dealer=${dealerId}`), /设置未完成/);
       const setup = await page(c, `/setup?dealer=${dealerId}`);
-      assert.match(setup, /已录入 1 款车型/);
+      assert.match(setup, /已录入 1 条配置资料/);
       assert.match(setup, /打开车型资料/);
       assert.match(setup, new RegExp(`href="/vehicles\\?dealer=${dealerId}"`));
-      assert.match(await page(c, `/vehicles?dealer=${dealerId}`), /城南特供款/);
+      const catalog = await page(c, `/vehicles?dealer=${dealerId}`);
+      assert.match(catalog, /城南特供款/);
+      assert.match(catalog, /已登记在售资料：<b>1<\/b> 车型 \/ 1 年款 \/ 1 配置/);
+      assert.match(catalog, /2026 年款 · 1 配置/);
       assert.match(setup, /还没有小红书账号/);
 
       // The dealer's own account; a mistaken one can be removed while nothing references it.

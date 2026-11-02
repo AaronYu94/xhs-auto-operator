@@ -24,3 +24,11 @@ Addressed both P2 findings in `task-11-review.md`:
 - Asset prefill validates the complete canonical brand/model/year identity, then prefills the actual matched year's stored brand/model/year. Added X5/2026 + x5/2025 with mixed BMW/宝马 regression coverage; both leave trim, prices and stock blank and preserve catalog count.
 
 Fresh verification: `npm run typecheck` passes; the same five-file focused command above now passes 34 tests, 0 failures. No frontend change. Parent browser investigation confirmed the competitor link navigates normally; the observed prefill-page click was covered by the open add-form overlay, so no navigation interception change was made.
+
+## Final suite compatibility and unfinished registry audit
+
+Updated the onboarding E2E assertion from “1 款车型” to “1 条配置资料”, plus explicit catalog assertions for 1 model / 1 year / 1 configuration and its 2026 year subgroup. This checks the new count semantics rather than weakening the assertion.
+
+Audited `exception_filters` and `lead_filters_more`: retained both entries and their corresponding placeholders because old overview links still use unsupported legacy filtering parameters, and direct brand/account/date picker controls remain absent. Removed the stale claim that no private-message review queue exists; clarified that current task/goal/date scope links work while direct selection controls remain unfinished. No new filtering implementation.
+
+Fresh checks: `node --test test/e2e/console.e2e.test.ts test/unit/server/unfinished.test.ts` — 9 pass, 0 fail; `npm run typecheck` — pass. No production changes.
