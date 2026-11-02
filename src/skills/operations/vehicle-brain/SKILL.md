@@ -19,7 +19,7 @@ with a few dozen trims per store the catalog's own vocabulary is the index, and 
 `account-strategy-agent`.
 
 ## Inputs
-- `listVehicleCards(ctx, dealerId, {include_archived?, brand?, query?})`, `getVehicleCard(ctx, dealerId, vehicleId)`.
+- `listVehicleCards(ctx, dealerId, {include_archived?, brand?, model?, model_year?, query?})`, `getVehicleCard(ctx, dealerId, vehicleId)`.
 - `retrieveVehicles(ctx, dealerId, {text?, brand?, model?, trim?, limit?, include_archived?})` — the RAG entry point;
   `matchVehicle(...)` for the single best card.
 - `vehicleContext(cards, {max?})` — the grounded 事实 / 素材 block a prompt carries, with its `fact_refs`.
@@ -39,6 +39,7 @@ with a few dozen trims per store the catalog's own vocabulary is the index, and 
 - `VehicleImportResult {created, updated, failed[{row, reason}], vehicles[]}`.
 
 ## Validation & guarantees
+- Cards are scoped to the dealer’s canonical operating brands. `model_year` filters reject invalid years; unknown brand/model filters return no matches. `inventory_recorded` distinguishes no dealer inventory evidence from registered zero/reserved/sold records. Catalog and asset coverage use brand/model/year identity; assets never create catalog, price or stock facts.
 - **Archived trims never appear** in retrieval, cards, content or answers unless `include_archived` is asked for.
 - **Nothing here invents a fact.** A card with no sellable stock says so (`车源：当前没有可售库存，不能说现车`) instead of
   staying silent, and `vehicleContext` labels every line 事实 or 素材 so a prompt cannot confuse the two.

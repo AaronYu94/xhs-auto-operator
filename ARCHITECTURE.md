@@ -316,10 +316,10 @@ declared, currently-valid FactRef belonging to that dealer.
 
 ### A1 · `src/skills/operations/vehicle-brain/` (车型库 / Vehicle Brain)
 ```ts
-export interface VehicleCard { vehicle: Vehicle; display_name: string; price: {msrp; current: number|null; price_cut: number|null};
+export interface VehicleCard { vehicle: Vehicle; inventory_recorded: boolean; display_name: string; price: {msrp; current: number|null; price_cut: number|null};
   powertrain_label: string|null; colors: {exterior_color; interior_color; status; quantity; inventory_id}[];
   in_stock: number; in_transit: number; offers: Offer[]; finance_offers: Offer[]; fact_refs: FactRef[]; archived: boolean }
-export function listVehicleCards(ctx, dealerId, opts?: {include_archived?; brand?; query?}): VehicleCard[]
+export function listVehicleCards(ctx, dealerId, opts?: {include_archived?; brand?; model?; model_year?; query?}): VehicleCard[]
 export function getVehicleCard(ctx, dealerId, vehicleId): VehicleCard
 export interface VehicleMatch { card: VehicleCard; score: number; matched_on: string[] }
 export function retrieveVehicles(ctx, dealerId, q: {text?; brand?; model?; trim?; limit?; include_archived?}): VehicleMatch[]
@@ -1179,3 +1179,5 @@ recent-run cap. Classification uses persisted goal intent, explicit workflows/wo
 actions, then goal step evidence (mixed daily work with discovery is primarily prospecting).
 Unknown workflows and operational checks remain in “其他运营”. Compact current-work
 summaries deliberately retain their recent scope; history uses the separate paged endpoint.
+
+Vehicle catalog presentation (T11): `/vehicles` groups canonical brand → model → model_year → trim. `listVehicleCards` accepts additive `model` and `model_year` filters and scopes cards to dealer operating brands; `VehicleCard.inventory_recorded` reports whether any dealer inventory row exists, independently of sellable quantity. Materials remain independent of catalog/price/stock. No series field or migration is introduced.

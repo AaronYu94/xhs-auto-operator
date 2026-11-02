@@ -68,7 +68,7 @@ function dealerFields(d: Dealer | null): string {
       help: '写门店对外用的全称，客户在私信里看到的就是它。',
     }),
     field('经营品牌', `<input type="text" name="brands" required maxlength="200" value="${val(d?.brands.map(brandLabel).join('、'))}" placeholder="多个用逗号分隔">`, {
-      help: '只有这里写了的品牌，才能往「在售车型」里加车；找客户时也只认这些品牌和它们的竞品。',
+      help: '只有这里写了的品牌，才能往「在售车型」里加车；寻客时可单独选择竞品，无需登记为本店在售品牌。',
     }),
     field('城市', `<input type="text" name="city" required maxlength="30" value="${val(d?.city)}">`, {
       help: '用来判断一条线索是不是本地人：外地客户会自动降分，避免销售白跑。',
@@ -213,15 +213,15 @@ ${setupSteps(status, dealer.id)}
   ])}
   <div>
     ${lineup.priced > 0
-      ? `<p class="small">已录入 ${lineup.priced} 款车型的价格和配置${lineup.pictured.length ? `，另有 ${lineup.pictured.length} 款只有图片（${esc(lineup.pictured.slice(0, 3).join('、'))}${lineup.pictured.length > 3 ? ' 等' : ''}）` : ''}。</p>`
+      ? `<p class="small">已录入 ${lineup.priced} 条配置资料${lineup.pictured.length ? `，另有 ${lineup.pictured.length} 个年款只有图片（${esc(lineup.pictured.slice(0, 3).join('、'))}${lineup.pictured.length > 3 ? ' 等' : ''}）` : ''}。</p>`
       : roviNote(
           lineup.pictured.length
-            ? `已有 ${lineup.pictured.length} 款车型的图片（${lineup.pictured.slice(0, 3).join('、')}${lineup.pictured.length > 3 ? ' 等' : ''}），还没填价格和现车，所以笔记和私信里不会报价。`
+            ? `已有 ${lineup.pictured.length} 个年款的图片（${lineup.pictured.slice(0, 3).join('、')}${lineup.pictured.length > 3 ? ' 等' : ''}），还没填写车型价格，所以笔记和私信里不会报价。`
             : '还没有车型。填好在售车型的价格和现车，Rovi 写笔记和私信时才有真实的数字可说。',
-          { label: lineup.pictured.length ? '填价格和现车' : '添加车型', href: '#vehicle-add' },
+          { label: lineup.pictured.length ? '填写车型价格' : '添加车型', href: lineup.assetOnly[0] ? href('/vehicles', { dealer: dealer.id, add_brand: lineup.assetOnly[0].brand, add_model: lineup.assetOnly[0].model, add_year: String(lineup.assetOnly[0].model_year) }) + '#vehicle-add' : '#vehicle-add' },
         )}
     <div class="row vehicle-links"><a class="link small" href="${esc(href('/vehicles', { dealer: dealer.id }))}">打开车型资料</a><a class="link small" href="${esc(href('/vehicles', { dealer: dealer.id }))}#import">批量导入</a></div>
-    <details class="adder" id="vehicle-add"${lineup.priced ? '' : ' open'}><summary>${lineup.priced ? '添加车型' : '填写车型的价格和现车'}</summary>${vehicleForm}</details>
+    <details class="adder" id="vehicle-add"${lineup.priced ? '' : ' open'}><summary>${lineup.priced ? '添加车型' : '填写车型价格'}</summary>${vehicleForm}</details>
   </div>
 </section>
 <section class="setting" id="policies">

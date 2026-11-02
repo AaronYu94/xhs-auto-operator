@@ -87,6 +87,7 @@ export interface VehicleCard {
   powertrain_label: string | null;
   colors: VehicleColorStock[];
   /** total quantity with status in_stock */
+  inventory_recorded: boolean;
   in_stock: number;
   /** total quantity with status in_transit */
   in_transit: number;
@@ -119,12 +120,13 @@ export function buildVehicleCard(ctx: AppContext, dealerId: string, vehicle: Veh
   const mine = stock.filter((m) => m.vehicle.id === vehicle.id && m.inventory.quantity > 0);
   const applies = offers.filter((o) => offerAppliesToVehicle(o, vehicle));
   const price = priceOf(vehicle);
-  const refs: FactRef[] = [{ kind: 'vehicle', id: vehicle.id, claim: `${vehicle.trim}指导价${exactCny(vehicle.msrp)}` }];
+  const refs: FactRef[] = vehicle.msrp > 0 ? [{ kind: 'vehicle', id: vehicle.id, claim: `${vehicle.trim}指导价${exactCny(vehicle.msrp)}` }] : [];
   if (price.current !== null) refs.push({ kind: 'vehicle', id: vehicle.id, claim: `${vehicle.trim}现售价${exactCny(price.current)}` });
   for (const m of mine) refs.push({ kind: 'inventory', id: m.inventory.id, claim: `${m.inventory.exterior_color}${m.inventory.interior_color ? `/${m.inventory.interior_color}` : ''}现车` });
   for (const o of applies) refs.push({ kind: 'offer', id: o.id, claim: o.title });
   return {
     vehicle,
+    inventory_recorded: ctx.db.table('inventory').findMany({dealer_id: dealerId, vehicle_id: vehicle.id}).length > 0,
     display_name: vehicleDisplayName(vehicle),
     price,
     powertrain_label: powertrainLabel(vehicle),
@@ -141,6 +143,8 @@ export function buildVehicleCard(ctx: AppContext, dealerId: string, vehicle: Veh
 
 export interface VehicleListOptions {
   include_archived?: boolean;
+  model?: string;
+  model_year?: number;
   brand?: string;
   /** free text filter over the card (model, trim, aliases, highlights, description) */
   query?: string;
@@ -153,7 +157,12 @@ export function listVehicleCards(ctx: AppContext, dealerId: string, opts: Vehicl
     .table('vehicles')
     .findMany({ group_id: dealer.group_id }, { orderBy: 'brand ASC, model ASC, model_year DESC, msrp ASC, trim ASC' })
     .filter((veh) => (opts.include_archived ? true : !veh.archived_at));
+  if (opts.model_year !== undefined && (!Number.isInteger(opts.model_year) || opts.model_year < 1990 || opts.model_year > 2100)) throw new ValidationError('model_year', '请选择有效年款');
+  const canonicalBrand = (b: string) => matchKey(getBrandInfo(b)?.brand ?? b);
   const filtered = all.filter((veh) => {
+    if (!dealer.brands.some(b => canonicalBrand(b) === canonicalBrand(veh.brand))) return false;
+    if (opts.model && matchKey(opts.model) !== matchKey(veh.model) && matchKey(opts.model) !== matchKey(veh.model_zh)) return false;
+    if (opts.model_year !== undefined && opts.model_year !== veh.model_year) return false;
     if (opts.brand && matchKey(opts.brand) !== matchKey(veh.brand) && matchKey(opts.brand) !== matchKey(veh.brand_zh)) return false;
     if (opts.query?.trim() && !cardBlob(veh).includes(normalizeText(opts.query))) return false;
     return true;
@@ -319,7 +328,7 @@ export interface VehicleContext {
 
 function factLines(card: VehicleCard): string[] {
   const veh = card.vehicle;
-  const lines = [`${card.display_name}（${veh.model_year}款）指导价 ${exactCny(veh.msrp)}`];
+  const lines = [`${card.display_name}（${veh.model_year}款）${veh.msrp > 0 ? `指导价 ${exactCny(veh.msrp)}` : '指导价未登记'}`];
   // The difference between two prices is arithmetic, not a fact the store can show a row for — it is not offered here.
   if (card.price.current !== null) lines.push(`当前售价 ${exactCny(card.price.current)}`);
   const specs: string[] = [];

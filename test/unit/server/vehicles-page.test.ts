@@ -40,7 +40,7 @@ describe('在售车型 page', () => {
     const total = full.match(/class="veh-stat-row">([\s\S]*?)<\/span><\/span>/)?.[0];
     assert.ok(total);
     assert.equal(empty.match(/class="veh-stat-row">([\s\S]*?)<\/span><\/span>/)?.[0], total);
-    assert.match(empty, /匹配 0 款车型/);
+    assert.match(empty, /匹配 0 条配置/);
     assert.match(empty, /清除搜索/);
   });
 

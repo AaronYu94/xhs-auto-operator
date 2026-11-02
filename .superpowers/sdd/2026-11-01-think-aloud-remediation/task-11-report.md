@@ -1,0 +1,18 @@
+# T11 implementation report
+
+Implemented using the existing brand → model → model_year → trim facts; no series field or migration. Legacy arbitrary model names remain intact, with no inferred series.
+
+- `/vehicles` distinguishes registered catalog models/years/configurations, image models/years, configurations missing usable price or inventory evidence, and asset-only years. Canonical dealer operating-brand scope applies to catalog and materials; same model name across brands/years stays separate.
+- Configurations remain individual factual cards inside model/year groups. Added brand/model/year filters, preserved filters in tabs, details and return links, and retained an explicit empty-match recovery. Additive API model/year filters reject invalid years; unknown scope does not expand to all cars.
+- Reference-library model selector retains brand identity; detail libraries retain selected brand. Each material year links to server-validated identity-only add prefill. Trim, price and inventory remain blank. Viewing material never creates or restores facts.
+- `inventory_recorded` distinguishes missing inventory evidence from zero/reserved/sold rows. A valid MSRP remains a usable price when current_price is null. Legacy zero MSRP is displayed as missing and omitted from grounded zero-price references/context.
+- Setup copy no longer implies saving a price form records stock. Its material-only action prefills the exact material identity. A direct competitor-plan link opens `/operations?dealer=…#new-plan`; competitor catalog registration and relaxed brand policies are unnecessary.
+- Explicit cross-group/operating-brand detail selection no longer silently switches stores.
+
+Verification:
+- `npm run typecheck`: pass after final changes.
+- `node --test test/unit/server/vehicles-page.test.ts test/unit/server/vehicle-lineup.test.ts test/unit/server/vehicle-references.test.ts test/unit/vehicle-brain/vehicle-brain.test.ts test/unit/server/no-internals.test.ts`: 33 pass, 0 fail after final changes.
+- `npm run test:unit`: 1535 pass, 0 fail before final presentation grouping cleanup; focused suite/typecheck rerun after that cleanup.
+- Added fixture-only coverage for multi-brand canonical aliases, same-name cross-brand/year/configuration records, archived-only material, absent/zero/reserved inventory evidence, valid MSRP with null current price, legacy zero price, identity-only scoped prefill and read-only rendering.
+
+No production/provider actions, actual inventory changes, frontend bundle changes or deployment. Root owns browser acceptance/review. Root's untracked acceptance document was left untouched.
