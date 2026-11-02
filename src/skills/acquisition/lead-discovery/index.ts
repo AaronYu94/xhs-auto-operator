@@ -826,10 +826,10 @@ async function executeSearchQuery(
   // Legacy duties are routing preferences only. Prefer a configured local account over the
   // research fallback, including accounts provisioned in the database by scan-first onboarding.
   const routedFleet = ctx.workerScope ? [] : fleet.filter(a => provider.endpointInfo ? provider.endpointInfo(a.id).source !== 'none' : Boolean(a.mcp_endpoint_url));
-  const selected = ctx.workerScope ? fleet.find(a => a.id === ctx.workerScope!.accountId)
-    : routedFleet.find(a => a.duties?.includes('discovery')) ?? routedFleet[0];
-  if (selected && provider.mode === 'live' && !selected.mcp_endpoint_url && provider.endpointInfo?.(selected.id).source !== 'env') throw new PolicyError('account_endpoint_required', '寻找客户账号尚未连接，请先准备登录环境');
-  const discoveryAccount = selected?.id ?? null;
+  const candidates = ctx.workerScope
+    ? fleet.filter(a => a.id === ctx.workerScope!.accountId && ctx.workerScope!.dealerId === dealer.id)
+    : [...routedFleet.filter(a => a.duties?.includes('discovery')), ...routedFleet.filter(a => !a.duties?.includes('discovery'))];
+  let discoveryAccount: string | null = null;
   const mode = dataModeForProvider(provider.mode);
   const runs = ctx.db.table('search_runs');
 
@@ -880,11 +880,39 @@ async function executeSearchQuery(
     return done;
   };
 
-  let capability: { status: CapabilityStatus; reason: string };
-  try {
-    capability = (await provider.capabilities(discoveryAccount)).capabilities.search_public_content;
-  } catch (err) {
-    capability = { status: 'UNAVAILABLE', reason: `capability check failed: ${(err as Error)?.message ?? String(err)}` };
+  // Probe each candidate sequentially on its own instance. A cached database login does
+  // not establish readiness; auth.status refreshes the live provider's capability state.
+  const check = async (accountId: string | null): Promise<{ status: CapabilityStatus; reason: string }> => {
+    try {
+      if (provider.mode === 'live' && provider.auth) {
+        const auth = await provider.auth.status(accountId, { freshIdentity: true });
+        if (!auth.ok) return { status: auth.status, reason: auth.reason };
+        if (!auth.data.logged_in) return { status: 'REQUIRES_AUTH', reason: auth.data.detail || '账号登录已失效，请重新登录' };
+      }
+      return (await provider.capabilities(accountId)).capabilities.search_public_content;
+    } catch (err) {
+      return { status: 'UNAVAILABLE', reason: `账号连接检查失败：${(err as Error)?.message ?? String(err)}` };
+    }
+  };
+  let capability: { status: CapabilityStatus; reason: string } = { status: 'UNAVAILABLE', reason: '寻找客户账号不可用，请检查账号连接和登录状态' };
+  const failuresByAccount: string[] = [];
+  for (const candidate of candidates) {
+    const configured = provider.endpointInfo ? provider.endpointInfo(candidate.id).source !== 'none' : Boolean(candidate.mcp_endpoint_url);
+    const result = provider.mode === 'live' && !configured
+      ? { status: 'UNAVAILABLE' as const, reason: '账号尚未连接，请先准备登录环境' }
+      : await check(candidate.id);
+    capability = result;
+    if (result.status === 'AVAILABLE') {
+      discoveryAccount = candidate.id;
+      break;
+    }
+    failuresByAccount.push(`${candidate.id}: ${result.status}: ${result.reason}`);
+  }
+  // Only the legacy unscoped/no-configured-account path may use the research provider.
+  // Worker scope and an exhausted dealer fleet must never widen to another identity.
+  if (candidates.length === 0 && !ctx.workerScope) capability = await check(null);
+  if (failuresByAccount.length && discoveryAccount === null) {
+    capability = { ...capability, reason: `没有可用的寻找客户账号，请检查账号连接和登录状态。${failuresByAccount.join('；')}` };
   }
   if (capability.status !== 'AVAILABLE') {
     const status = failureStatus(capability.status);

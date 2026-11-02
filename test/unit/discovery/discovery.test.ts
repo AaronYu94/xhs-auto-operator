@@ -652,3 +652,137 @@ describe('lead-discovery: skill', () => {
     await assert.rejects(registry.invoke(ctx, 'lead-discovery', { dealer_id: 'x', max_queries: 0 }), ValidationError);
   });
 });
+
+
+describe('lead-discovery: live dealer account readiness routing', () => {
+  function routingSetup() {
+    const { ctx, hz } = setup();
+    const fleet = ctx.db.table('xhs_accounts').findMany({ dealer_id: hz });
+    for (const a of fleet) ctx.db.table('xhs_accounts').update(a.id, { mcp_endpoint_url: null, duties: [] });
+    const [first, preferred] = fleet;
+    for (const a of [first, preferred]) ctx.db.table('xhs_accounts').update(a.id, { mcp_endpoint_url: `http://test.invalid/${a.id}/mcp` });
+    ctx.db.table('xhs_accounts').update(preferred.id, { duties: ['discovery'] });
+    const probes: (string | null)[] = [];
+    const calls: { method: string; account: string | null }[] = [];
+    const authFailures = new Set<string>();
+    const authThrows = new Set<string>();
+    const capabilityThrows = new Set<string>();
+    const capabilityFailures = new Set<string>();
+    const inner = SimulationXhsProvider.fromFile(ctx.clock);
+    const provider = Object.assign(new DelegatingProvider(inner, {
+      capabilities: async (a) => {
+        calls.push({ method: 'capability', account: a ?? null });
+        if (capabilityThrows.has(a!)) throw new Error('offline');
+        const status = a && !capabilityFailures.has(a) ? 'AVAILABLE' : 'REQUIRES_AUTH';
+        return buildReport('routing-test', 'live', a ?? null, ctx.clock, {}, { status, reason: '重新登录' });
+      },
+      searchNotes: async (q, opts, a) => { calls.push({ method: 'search', account: a ?? null }); return inner.searchNotes(q, opts, a); },
+      getNote: async (ref, a) => { calls.push({ method: 'detail', account: a ?? null }); return inner.getNote(ref, a); },
+      getComments: async (ref, opts, a) => { calls.push({ method: 'comments', account: a ?? null }); return inner.getComments(ref, opts, a); },
+    }), {
+      mode: 'live' as const,
+      auth: {
+        status: async (a: string | null, options?: { freshIdentity?: boolean }) => {
+          assert.equal(options?.freshIdentity, true);
+          probes.push(a);
+          if (authThrows.has(a!)) throw new Error('unreachable');
+          return { ok: true as const, data: { logged_in: Boolean(a) && !authFailures.has(a!), username: null, platform_user_id: null, red_id: null, profile: null, detail: '请重新登录', endpoint_label: 'test' } };
+        },
+        loginQrcode: async () => ({ ok: false as const, status: 'UNAVAILABLE' as const, reason: 'test' }),
+      },
+    });
+    ctx.xhs = provider;
+    const query = addQuery(ctx, hz, '宝马i3');
+    const run = () => runSearchQuery(ctx, { dealer_id: hz, query_id: query.id, limits: { max_posts: 1 } });
+    return { ctx, hz, first, preferred, probes, calls, authFailures, authThrows, capabilityThrows, capabilityFailures, run };
+  }
+
+  it('freshly rejects stale preferred login, selects healthy local account, and pins search/detail/comments despite unavailable research', async () => {
+    const t = routingSetup();
+    t.authFailures.add(t.preferred.id);
+    const run = await t.run();
+    assert.equal(run.status, 'SUCCEEDED', run.error ?? '');
+    assert.deepEqual(t.probes, [t.preferred.id, t.first.id]);
+    assert.ok(t.calls.some(c => c.method === 'detail'));
+    assert.ok(t.calls.some(c => c.method === 'comments'));
+    assert.ok(t.calls.every(c => c.account === t.first.id));
+  });
+
+  it('uses the selected identity for combined note/comment reads too', async () => {
+    const t = routingSetup();
+    t.authFailures.add(t.preferred.id);
+    const inner = SimulationXhsProvider.fromFile(t.ctx.clock);
+    t.ctx.xhs.getNoteWithComments = async (ref, opts, account) => {
+      assert.equal(account, t.first.id);
+      const note = await inner.getNote(ref, account);
+      const comments = await inner.getComments(ref, opts, account);
+      assert.ok(note.ok);
+      assert.ok(comments.ok);
+      t.calls.push({ method: 'combined', account: account ?? null });
+      return { ok: true, data: { note: note.data, comments: comments.data } };
+    };
+    assert.equal((await t.run()).status, 'SUCCEEDED');
+    assert.ok(t.calls.some(c => c.method === 'combined'));
+    assert.ok(!t.calls.some(c => c.method === 'detail' || c.method === 'comments'));
+  });
+
+  it('rejects a pinned account outside the dealer without probing research', async () => {
+    const t = routingSetup();
+    const foreign = t.ctx.db.table('xhs_accounts').findMany({}).find(a => a.dealer_id !== t.hz)!;
+    t.ctx.workerScope = { workerId: 'test-worker', accountId: foreign.id, dealerId: foreign.dealer_id, assert: () => {} };
+    assert.equal((await t.run()).status, 'UNAVAILABLE');
+    assert.deepEqual(t.probes, []);
+    assert.deepEqual(t.calls, []);
+  });
+
+  it('keeps discovery duty preference ahead of stable fleet order', async () => {
+    const t = routingSetup();
+    assert.equal((await t.run()).status, 'SUCCEEDED');
+    assert.deepEqual(t.probes, [t.preferred.id]);
+    assert.ok(t.calls.every(c => c.account === t.preferred.id));
+  });
+
+  it('reports all failed account reasons without calling research or search', async () => {
+    const t = routingSetup();
+    t.authFailures.add(t.preferred.id);
+    t.capabilityFailures.add(t.first.id);
+    const run = await t.run();
+    assert.equal(run.status, 'UNAVAILABLE');
+    assert.ok(run.error?.includes(t.first.id));
+    assert.ok(run.error?.includes(t.preferred.id));
+    assert.ok(run.error?.includes('登录'));
+    assert.deepEqual(t.probes, [t.preferred.id, t.first.id]);
+    assert.ok(!t.calls.some(c => c.method === 'search'));
+  });
+
+  it('does not switch account for an explicitly pinned Worker', async () => {
+    const t = routingSetup();
+    t.authFailures.add(t.preferred.id);
+    t.ctx.workerScope = { workerId: 'test-worker', accountId: t.preferred.id, dealerId: t.hz, assert: () => {} };
+    assert.equal((await t.run()).status, 'UNAVAILABLE');
+    assert.deepEqual(t.probes, [t.preferred.id]);
+    assert.deepEqual(t.calls, []);
+  });
+
+  it('excludes removed, disabled and foreign dealer accounts even when configured', async () => {
+    const t = routingSetup();
+    t.ctx.db.table('xhs_accounts').update(t.preferred.id, { removed_at: t.ctx.clock.iso() });
+    t.ctx.db.table('xhs_accounts').update(t.first.id, { status: 'disabled' });
+    const local = t.ctx.db.table('xhs_accounts').findMany({ dealer_id: t.hz }).find(a => a.id !== t.first.id && a.id !== t.preferred.id)!;
+    t.ctx.db.table('xhs_accounts').update(local.id, { mcp_endpoint_url: 'http://test.invalid/mcp' });
+    const foreign = t.ctx.db.table('xhs_accounts').findMany({}).find(a => a.dealer_id !== t.hz)!;
+    t.ctx.db.table('xhs_accounts').update(foreign.id, { mcp_endpoint_url: 'http://foreign.invalid/mcp', duties: ['discovery'] });
+    assert.equal((await t.run()).status, 'SUCCEEDED');
+    assert.deepEqual(t.probes, [local.id]);
+  });
+
+  for (const phase of ['auth', 'capability'] as const) {
+    it(`continues to the next dealer candidate after a ${phase} exception`, async () => {
+      const t = routingSetup();
+      (phase === 'auth' ? t.authThrows : t.capabilityThrows).add(t.preferred.id);
+      assert.equal((await t.run()).status, 'SUCCEEDED');
+      assert.deepEqual(t.probes, [t.preferred.id, t.first.id]);
+      assert.equal(t.calls.find(c => c.method === 'search')?.account, t.first.id);
+    });
+  }
+});

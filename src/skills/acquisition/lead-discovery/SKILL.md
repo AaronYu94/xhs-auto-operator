@@ -102,3 +102,16 @@ ensure_queries retains the original goal spec. Query texts and area remain fixed
 are read directly, never rebuilt from current dealer vocabulary. Search geography does not change service-area scoring.
 
 Goal-only discovery resolves membership from persisted `confirmed_search.queries` when present, including an empty collection; only legacy goals without it rebuild defaults. Membership and explicit query IDs remain dealer-scoped.
+
+
+## Live discovery identity readiness (2026-11-02)
+
+Unscoped discovery tries configured, active, nonremoved accounts of the query dealer, discovery-duty preferences
+first and stable fleet order within each group. Each candidate gets a fresh live `auth.status(..., {freshIdentity:true})`
+when auth is supported, then a search capability check. Login failures, refusals and probe exceptions advance to the
+next candidate. All search/detail/comment calls use the first available candidate. Exhausting configured dealer
+candidates returns an actionable UNAVAILABLE reason containing their failures, without falling back to research.
+Only legacy unscoped discovery with no configured candidates retains the research path. Worker discovery remains
+pinned to its same-dealer account and never switches identity, including when that account is absent or unavailable.
+Simulation and providers without auth retain capability-based checks. Readiness is freshly checked per query so a
+session failure cannot be hidden by a stale batch-wide selection.
