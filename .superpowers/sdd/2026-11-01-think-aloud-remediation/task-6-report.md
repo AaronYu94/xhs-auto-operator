@@ -35,3 +35,14 @@ Local helper eligibility does not prove delivery, receipt readback, or receiving
 Tests cover concurrent send/mutation protection, same-account exclusion, cancellation while capability is pending, thrown-call persistence and manual reconciliation, receipt-free and conflicting helper verdicts, capability status freshness, in-progress UI actions, and internal diagnostic scrubbing. No full repository build or live test is claimed.
 
 Existing audit baseline is preserved and included as historical evidence, not promoted to live acceptance. Product commit hash is reported separately after committing.
+
+## Review follow-up
+
+Addressed both findings in task-6-review.md and the parent's local CU observation:
+
+- Exact helper verdict token boundary: SEND_OKAY and SEND_OKgarbage remain unknown; supported colon/whitespace receipt protocol remains.
+- Lead panel capability copy prioritizes unresolved delivery regardless of stale/missing/unavailable capability, and no longer recommends sending manually in that state. The lead header next action and status prioritize verify/never resend or wait. Unknown/in-progress outreach cards suppress copy/workbench controls and ordinary send-status badges.
+- Conversation detail rechecks the persisted outreach blocked_reason and replaces the ordinary approved/send/copy/paste editor with an explicit warning. Completed unknown only offers verified manual registration or cancellation after verified non-delivery. Active submission offers no outreach actions and asks the operator to wait.
+- Full queue classification remains T4 scope; no queue classifier or live channel was added.
+
+Verification after follow-up: `npm run typecheck` exit 0; `node --test test/unit/server/dm-send-outcome.test.ts test/unit/server/conversations-page.test.ts test/unit/providers/xhs-mcp-auth.test.ts test/unit/server/no-internals.test.ts` passed 83/83, exit 0 (log `/tmp/xhs-t6-review-fix-tests.log`); `git diff --check` clean. The new render matrix combines unknown/in-progress with missing, stale and unavailable capability in both lead and conversation detail. No live sends/config/deployment performed.

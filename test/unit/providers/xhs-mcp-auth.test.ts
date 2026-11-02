@@ -1014,7 +1014,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
 
   it('parses the helper verdict, treating anything unrecognised as unknown', () => {
     assert.deepEqual(parseSenderOutput('chat_button="div.chat"\nSEND_OK: msg-7\n', 0), { state: 'sent', message_id: 'msg-7', peer_avatar_url: null, detail: 'msg-7' });
-    for (const [output, code] of [['SEND_OK', 0], ['SEND_OK: msg-7', 3], ['SEND_OK: msg-7\nSEND_UNKNOWN: interrupted', 0], ['log: SEND_OK: msg-7', 0]] as const) {
+    for (const [output, code] of [['SEND_OK', 0], ['SEND_OKAY', 0], ['SEND_OKgarbage', 0], ['SEND_OK: msg-7', 3], ['SEND_OK: msg-7\nSEND_UNKNOWN: interrupted', 0], ['log: SEND_OK: msg-7', 0]] as const) {
       assert.equal(parseSenderOutput(output, code).state, 'unknown', output);
       assert.equal(parseSenderOutput(output, code).message_id, null);
     }

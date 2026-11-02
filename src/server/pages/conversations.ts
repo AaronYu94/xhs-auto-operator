@@ -1,3 +1,4 @@
+import { DM_SEND_IN_PROGRESS_MARK, DM_SEND_UNKNOWN_MARK } from '../../providers/xhs/dm-send.ts';
 /**
  * 对话: a Xiaohongshu-shaped message inbox. Left column = people, right column = the thread with them, composer at the
  * bottom, exactly where a salesperson expects them after using the app all day.
@@ -377,6 +378,17 @@ function threadPane(ctx: AppContext, p: Person, dealerId: string, tz: string, no
  */
 function outreachEditor(ctx: AppContext, p: Person): string {
   const o = p.outreach!;
+  const current = ctx.db.table('outreach').get(o.id);
+  if (current?.blocked_reason?.includes(DM_SEND_UNKNOWN_MARK)) {
+    const inProgress = current.blocked_reason === DM_SEND_IN_PROGRESS_MARK;
+    return `<section class="cv-outreach" data-outreach="${esc(o.id)}" aria-label="给${esc(p.username)}的私信">
+      <div class="cv-outreach-head">${roviTag(inProgress ? '正在提交，等待结果' : '发送结果待核实，勿重发')}</div>
+      <div class="quote"><p>${esc(o.message)}</p></div>
+      <div class="banner banner-amber">${inProgress ? '请等待发送结果，不要另发一条。若长时间没有变化，请联系管理员核实发送过程。' : '先到小红书核实这条私信是否已发出，勿重发。确认已发出才人工登记；确认未发出才取消，无法确定时保留待核实。'}</div>
+      <div class="cv-reply-feedback" role="alert" tabindex="-1" hidden></div>
+      ${inProgress ? '' : `<div class="cv-draft-actions"><button class="btn btn-ghost btn-sm" type="button" data-outreach-action="mark-sent" data-url="/api/outreach/${esc(o.id)}/mark-sent" data-confirm="确认已核实这条私信由负责账号在小红书发出？再点一次">我已在小红书发送</button><button class="btn btn-ghost btn-sm" type="button" data-outreach-action="cancel" data-url="/api/outreach/${esc(o.id)}/cancel" data-confirm="确认已核实这条私信未发出，才取消？再点一次">核实未发出，取消</button></div>`}
+    </section>`;
+  }
   const info = inlineFor(ctx, 'outreach', o.id);
   const canSend = info?.kind === 'outreach' && info.can_send;
   const review = o.status === 'READY_FOR_REVIEW';

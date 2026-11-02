@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DM_SEND_IN_PROGRESS_MARK, DM_SEND_UNKNOWN_MARK } from '../../../src/providers/xhs/dm-send.ts';
+import { conversationsPage } from '../../../src/server/pages/conversations.ts';
 import { leadDetailPage } from '../../../src/server/pages/leads.ts';
 import type { PageEnv } from '../../../src/server/pages/shell.ts';
 import type { RequestContext } from '../../../src/server/http.ts';
@@ -73,6 +74,39 @@ describe('a DM whose outcome is unknown', () => {
       assert.match(render(ctx, dealerId, leadId), /上次发送检测已过期/);
       ctx.db.run('DELETE FROM capability_snapshots');
       assert.match(render(ctx, dealerId, leadId), /当前发送能力尚未检测/);
+    }
+  });
+
+  it('suppresses duplicate-send advice across lead and conversation details regardless of capability', () => {
+    for (const reason of [DM_SEND_IN_PROGRESS_MARK, `${DM_SEND_UNKNOWN_MARK}：提交后未确认`]) {
+      for (const capability of ['unavailable', 'stale', 'missing'] as const) {
+        const ctx = createTestContext();
+        const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+        const leadId = seedApproved(ctx, dealerId, reason);
+        const cap = ctx.db.table('capability_snapshots').findOne({ capability: 'send_messages' })!;
+        if (capability === 'missing') ctx.db.run('DELETE FROM capability_snapshots');
+        else if (capability === 'unavailable') ctx.db.table('capability_snapshots').update(cap.id, { status: 'UNAVAILABLE' });
+        else ctx.clock.advance({ minutes: 16 });
+        const leadHtml = render(ctx, dealerId, leadId);
+        assert.doesNotMatch(leadHtml, /可由负责账号在|里自己发|发完，回到这里|复制私信|打开客服工作台|你已通过，等人去发/);
+        const next = leadHtml.match(/<b>下一步：<\/b>([^<]+)/)?.[1] ?? '';
+        assert.match(next, reason === DM_SEND_IN_PROGRESS_MARK ? /正在提交，请等待结果/ : /先到小红书核实.*勿重发/);
+        const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
+        const rc = { query: new URLSearchParams({ dealer: dealerId, lead: leadId, filter: 'all' }), params: {}, req: { headers: {} }, operator: 'op' } as unknown as RequestContext;
+        const html = String(conversationsPage(env, rc).html);
+        const editor = html.match(/<section class="cv-outreach"[\s\S]*?<\/section>/)?.[0];
+        assert.ok(editor, 'the requested pending outreach opens in conversation detail');
+        assert.doesNotMatch(editor, /已通过，待发送|复制私信|去小红书粘贴|data-outreach-action="(?:approve|send|copy)"/);
+        if (reason === DM_SEND_IN_PROGRESS_MARK) {
+          assert.match(editor, /正在提交，等待结果/);
+          assert.doesNotMatch(editor, /data-outreach-action=/);
+        } else {
+          assert.match(editor, /发送结果待核实，勿重发/);
+          assert.match(editor, /data-outreach-action="mark-sent"/);
+          assert.match(editor, /核实未发出，取消/);
+        }
+        ctx.db.close();
+      }
     }
   });
 

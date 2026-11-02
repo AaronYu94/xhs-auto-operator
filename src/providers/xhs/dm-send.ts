@@ -52,7 +52,7 @@ export const DEFAULT_DM_SEND_TIMEOUT_MS = 120_000;
 export const DM_SEND_UNKNOWN_MARK = '发送结果未知';
 /** Durable reservation; do not unlock automatically, including after a server crash. */
 export const DM_SEND_IN_PROGRESS_MARK = `${DM_SEND_UNKNOWN_MARK}：正在提交，请等待结果`;
-const MARKER_RE = /^(SEND_OK|SEND_FAILED|SEND_UNKNOWN|DRYRUN_OK|DRYRUN_FAILED)\s*:?\s*(.*)$/;
+const MARKER_RE = /^(SEND_OK|SEND_FAILED|SEND_UNKNOWN|DRYRUN_OK|DRYRUN_FAILED)(?=$|:|\s)\s*:?\s*(.*)$/;
 const MAX_OUTPUT_CHARS = 64 * 1024;
 
 /** Read the helper's verdict. Anything unrecognised is 'unknown': after typing, silence is not failure. */

@@ -457,7 +457,11 @@ function outreachPanel(ctx: AppContext, env: PageEnv, detail: LeadDetail, queue:
   const sendCap = assignment ? latestCapability(ctx, 'send_messages', assignment.account_id) : latestCapability(ctx, 'send_messages', null);
   const sendAvailable = sendCap?.status === 'AVAILABLE' && isRecentCheck(sendCap.checked_at, ctx.clock.now().getTime());
   // What the store can do right now, in one line; why it works that way is behind the 「?」 (never the tool name).
-  const capNote = sendAvailable
+  const unresolved = detail.outreach.filter(o => o.status === 'APPROVED' && o.blocked_reason?.includes(DM_SEND_UNKNOWN_MARK));
+  const submitting = unresolved.some(o => o.blocked_reason === DM_SEND_IN_PROGRESS_MARK);
+  const capNote = unresolved.length
+    ? `<div class="small muted">${submitting ? '私信正在提交，请等待结果；不要另发一条。' : '有私信发送结果待核实，请先到小红书核实，勿重发。'}</div>`
+    : sendAvailable
     ? `<div class="small muted">最近检测支持发送；提交时会再次核验，平台确认后才记为已发送。${hint([
         '用这个账号自己的登录状态发，跟销售本人在小红书里点发送是一回事。',
         '平台返回可核实的发送回执后，系统才会标成「已发送」；仅在页面看到文字不能确认送达。',
@@ -477,16 +481,16 @@ function outreachPanel(ctx: AppContext, env: PageEnv, detail: LeadDetail, queue:
     .map((o) => {
       const q = queue.get(o.id);
       const inProgress = o.blocked_reason === DM_SEND_IN_PROGRESS_MARK;
-      const editable = o.status === 'READY_FOR_REVIEW' && !inProgress;
+      const outcomeUnknown = (o.blocked_reason ?? '').includes(DM_SEND_UNKNOWN_MARK);
+      const editable = o.status === 'READY_FOR_REVIEW' && !outcomeUnknown;
       const sendable = ['READY_FOR_REVIEW', 'APPROVED', 'FAILED'].includes(o.status) && !inProgress;
       const fieldId = `msg-${o.id}`;
       const buttons: string[] = [];
-      if (q?.copy_text) buttons.push(`<button class="btn btn-ghost btn-sm" data-action="copy" data-target="#${esc(fieldId)}">复制私信</button>`);
-      if (q?.workbench_url)
+      if (q?.copy_text && !outcomeUnknown) buttons.push(`<button class="btn btn-ghost btn-sm" data-action="copy" data-target="#${esc(fieldId)}">复制私信</button>`);
+      if (q?.workbench_url && !outcomeUnknown)
         buttons.push(`<a class="btn btn-ghost btn-sm" href="${esc(q.workbench_url)}" target="_blank" rel="noreferrer noopener">打开客服工作台</a>`);
       if (editable) buttons.push(`<button class="btn ${nextActionClass()} btn-sm" data-action="call" data-url="/api/outreach/${esc(o.id)}/approve" data-form="#wrap-${esc(o.id)}" data-success="已审核通过，尚未发送">审核通过</button>`);
       // An unknown send outcome is never sent again by a click: the message may already be with the customer.
-      const outcomeUnknown = (o.blocked_reason ?? '').includes(DM_SEND_UNKNOWN_MARK);
       if (o.status === 'APPROVED' && sendAvailable && !outcomeUnknown)
         buttons.push(`<button class="btn ${nextActionClass()} btn-sm" data-action="call" data-url="/api/outreach/${esc(o.id)}/send" data-confirm="确认将这条已审核私信发送给客户？再点一次发送" data-success="已提交发送，结果以平台确认为准">确认发送</button>`);
       if (sendable) {
@@ -500,7 +504,7 @@ function outreachPanel(ctx: AppContext, env: PageEnv, detail: LeadDetail, queue:
         ? `<ol class="small" style="margin:8px 0 0;padding-left:18px">${q.manual_send_instructions.map((s) => `<li>${esc(humanInstruction(s, tz))}</li>`).join('')}</ol>`
         : '';
       return `<div class="card stack" id="wrap-${esc(o.id)}" style="box-shadow:inset 0 0 0 1px var(--border)">
-  <div class="row">${roviTag('Rovi 起草')} ${outreachStatusPill(o.status, sendAvailable)} ${pill(o.kind === 'first_touch' ? '首次触达' : '跟进', 'neutral')} <span class="small muted">${esc([q?.account.nickname, fmtTime(o.created_at, tz), o.sent_by ? `发送人 ${humanActor(o.sent_by)}` : null].filter(Boolean).join(' · '))}</span></div>
+  <div class="row">${roviTag('Rovi 起草')} ${outcomeUnknown ? pill(inProgress ? '正在提交，等待结果' : '发送结果待核实，勿重发', 'amber') : outreachStatusPill(o.status, sendAvailable)} ${pill(o.kind === 'first_touch' ? '首次触达' : '跟进', 'neutral')} <span class="small muted">${esc([q?.account.nickname, fmtTime(o.created_at, tz), o.sent_by ? `发送人 ${humanActor(o.sent_by)}` : null].filter(Boolean).join(' · '))}</span></div>
   ${editable ? `<textarea id="${esc(fieldId)}" name="message" maxlength="1000">${esc(o.message)}</textarea>` : `<div class="quote" id="${esc(fieldId)}"><p>${esc(o.message)}</p></div>`}
   ${o.blocked_reason ? `<div class="banner ${outcomeUnknown ? 'banner-amber' : 'banner-red'}" style="margin:0">${esc(scrubInternals(o.blocked_reason))}</div>` : ''}
   ${outcomeUnknown ? `<div class="small muted">这条私信不会自动重发。${hint(inProgress ? '发送尚未结束，请等待结果。若长时间没有变化，请联系管理员核实发送过程；不要另发一条。' : '去小红书里看看这位客户的会话：确认已经发出就点「我已在小红书发送」登记，确认未发出才取消并重新生成；无法确定时保留待核实。')}</div>` : ''}
@@ -534,12 +538,14 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
   const accounts = ctx.db.table('xhs_accounts').findMany({ dealer_id: lead.dealer_id, removed_at: null }, { orderBy: 'created_at ASC' });
   const accountName = new Map(ctx.db.table('xhs_accounts').findMany({ group_id: lead.group_id }).map((a) => [a.id, a.nickname]));
 
+  const unresolvedSend = detail.outreach.find(o => o.status === 'APPROVED' && o.blocked_reason?.includes(DM_SEND_UNKNOWN_MARK));
+  const sendNextAction = unresolvedSend ? unresolvedSend.blocked_reason === DM_SEND_IN_PROGRESS_MARK ? '私信正在提交，请等待结果；不要另发一条。' : '先到小红书核实这条私信是否已发出，勿重发；核实后人工登记或确认未发出后取消。' : null;
   const currentStatus = rowStatus(detail.card);
   const header = `<div class="panel stack">
-  <div class="lead-top"><strong class="lead-recommendation">${esc(followUpLabel(detail.card))}</strong> ${pill(currentStatus.text, currentStatus.tone === 'stop' ? 'red' : currentStatus.tone === 'wait' ? 'amber' : 'neutral')} ${lead.data_mode === 'live' ? '' : dataModePill(lead.data_mode)} ${lead.suppressed ? pill('勿扰', 'red', lead.suppression_reason ?? '') : ''}
+  <div class="lead-top"><strong class="lead-recommendation">${esc(unresolvedSend ? unresolvedSend.blocked_reason === DM_SEND_IN_PROGRESS_MARK ? '正在提交，等待结果' : '发送结果待核实，勿重发' : followUpLabel(detail.card))}</strong> ${pill(unresolvedSend ? '请勿重发' : currentStatus.text, currentStatus.tone === 'stop' ? 'red' : currentStatus.tone === 'wait' ? 'amber' : 'neutral')} ${lead.data_mode === 'live' ? '' : dataModePill(lead.data_mode)} ${lead.suppressed ? pill('勿扰', 'red', lead.suppression_reason ?? '') : ''}
     <span class="lead-owner">${detail.assignment ? `负责账号：${esc(accountName.get(detail.assignment.account_id) ?? detail.assignment.account_id)}` : '<span class="muted">未分配</span>'}</span></div>
   <div class="primary lead-client-name">${esc(lead.username)} ${sourceLink(lead.profile_url, '查看主页')}</div>
-  <div class="small"><b>下一步：</b>${esc(lead.stage === 'OUTREACH_READY' && !detail.outreach.some(o => ['READY_FOR_REVIEW', 'APPROVED', 'FAILED', 'BLOCKED'].includes(o.status)) ? '未找到当前有效私信草稿，请核对跟进记录，或重新起草。' : sayHuman(detail.card.next_action))}</div>${detail.conversation?.needs_human ? `<div class="notice"><strong>需要人工跟进</strong><p>${esc(detail.conversation.handoff_reason || '请查看客户对话，确认需要人工处理的问题。')}</p><a href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id }))}">查看客户对话</a></div>` : ''}
+  <div class="small"><b>下一步：</b>${esc(sendNextAction ?? (lead.stage === 'OUTREACH_READY' && !detail.outreach.some(o => ['READY_FOR_REVIEW', 'APPROVED', 'FAILED', 'BLOCKED'].includes(o.status)) ? '未找到当前有效私信草稿，请核对跟进记录，或重新起草。' : sayHuman(detail.card.next_action)))}</div>${detail.conversation?.needs_human ? `<div class="notice"><strong>需要人工跟进</strong><p>${esc(detail.conversation.handoff_reason || '请查看客户对话，确认需要人工处理的问题。')}</p><a href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id }))}">查看客户对话</a></div>` : ''}
   <p class="small muted">${esc(detail.card.intent_chips.slice(0, 2).map(sayHuman).join('；') || '购车需求尚待确认，先查看客户原话。')}</p>
   <details><summary>客户需求与判断依据</summary>${intentKv(lead, detail)}${evidenceBlock(lead.evidence, 12)}</details>
 </div>`;
