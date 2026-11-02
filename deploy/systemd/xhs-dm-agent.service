@@ -1,0 +1,39 @@
+# Install application/agent and helpers root-owned, not writable by xhs or xhsmcp.
+# /etc/xhs-dm-agent.env contains ONLY XHS_DM_AGENT_INSTANCES (comma separated allowlist).
+# Instance cookies stay owned xhsmcp with existing restrictive permissions.
+[Unit]
+Description=Isolated Xiaohongshu DM agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=xhsmcp
+Group=xhs
+SupplementaryGroups=xhsmcp
+RuntimeDirectory=xhs-dm-agent
+RuntimeDirectoryMode=0750
+UMask=0007
+EnvironmentFile=/etc/xhs-dm-agent.env
+Environment=XHS_DM_AGENT_SOCKET=/run/xhs-dm-agent/agent.sock
+Environment=XHS_MCP_DATA_DIR=/var/lib/xhs-mcp
+Environment=XHS_DM_AGENT_SEND_HELPER=/opt/xhs-mcp/bin/xhs-dm-send
+Environment=XHS_DM_AGENT_READ_HELPER=/opt/xhs-mcp/bin/xhs-dm-read
+Environment=HOME=/var/lib/xhs-mcp
+Environment=XDG_CACHE_HOME=/opt/xhs-mcp/cache
+UnsetEnvironment=XHS_PROXY XHS_FP_SEED DISPLAY
+WorkingDirectory=/opt/xhs-operator/app
+ExecStart=/usr/local/bin/node scripts/dm-agent.ts
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=20
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/xhs-mcp /run/xhs-dm-agent
+MemoryMax=3G
+
+[Install]
+WantedBy=multi-user.target
