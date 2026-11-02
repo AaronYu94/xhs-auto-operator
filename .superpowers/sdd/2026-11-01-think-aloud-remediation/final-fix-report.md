@@ -43,3 +43,20 @@ No subagents were dispatched. No real sends, external configuration, deployment,
 ## Concerns / limits
 
 No unresolved local product finding identified in this dispatch. Crash-interrupted active reservations intentionally remain fail-closed; they require audited administrator reconciliation, as with the existing outreach path. Automatic unlocking would risk duplicate sends and was not added. Real recipient delivery/readback, provider deployment eligibility and production migrations are not verified here. Root owns final all-suite gates, the existing reviewer follow-up, and Computer Use acceptance.
+
+## Same-dispatch UI closure follow-up
+
+Existing final reviewer/root requested three additional UI closures after `c5784ce`. Implemented in `5c63905ec780e61a2288d5ae155c5745a5f292d6` (`console: close reply uncertainty controls and explain capability refusals`):
+
+- Unknown/submitting reply rendering hides copy and external paste controls. Active submission still disables manual registration; completed unknown results retain only reconciliation registration.
+- A fetch interruption/incomplete/unknown request result freezes approval, explicit send, manual registration/confirmation and copy/paste, makes the text read-only, and retains a refresh link. The sticky client flag prevents subsequent handlers or sync from reopening delivery controls. Refresh reads authoritative server evidence.
+- Explicit sending with a non-AVAILABLE capability now persists `reply.send_unavailable` with capability status, reason, checked time and `submitted:false`. The projection shows that no reply was submitted, safely humanizes login-required/temporarily-unavailable/review-required capability, and offers the responsible account link and an explicit “重新检测并尝试发送” action. Initial approval honestly says capability has not yet been checked. This evidence never replaces exact-content approval authority or creates uncertain delivery; a later explicit recheck can send when capability becomes available.
+
+Verification after these product changes:
+
+- `npm run typecheck`: exit 0.
+- `node --test test/unit/conversation/conversation.test.ts test/unit/outreach/outreach.test.ts test/unit/discovery/discovery.test.ts test/unit/server/conversations-page.test.ts test/unit/server/no-internals.test.ts test/unit/server/message-queue.test.ts test/unit/server/reply-state.test.ts test/unit/server/outreach-batch-ui.test.ts test/integration/goal-query-scope.test.ts test/e2e/console.e2e.test.ts`: **146 passed, 0 failed**.
+- `git diff --check`: clean.
+- New tests execute the actual client JavaScript in a VM, trigger a network failure after explicit-send confirmation, attempt another click, and verify only one request plus frozen send/manual/copy/paste. Renderer tests cover submitting/unknown tool hiding and all three refusal statuses without raw internals or false unknown-delivery wording. Skill test verifies zero submission on capability refusal, persisted non-submitted evidence, ready classification, and successful later explicit capability recheck.
+
+Self-review rechecked that capability refusals do not terminate/overwrite approval authority, and that unknown freezes run after control restoration/sync. No new unresolved concern, real send, QA data mutation, or root-owned acceptance/evidence edit. Root retains final reviewer/CUA/all-suite acceptance ownership.
