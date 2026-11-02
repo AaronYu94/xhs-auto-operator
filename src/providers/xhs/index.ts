@@ -99,6 +99,8 @@ export type XhsProviderConfig =
       resolveAccount?: (internalAccountId: string) => string | null;
       /** endpoint for accounts without an env-configured instance (bootstrap: xhs_accounts.mcp_endpoint_url + XHS_MCP_TOKEN) */
       resolveEndpoint?: (accountId: string) => McpEndpointConfig | null;
+      /** Internal account id → known customers from sent outreach or existing conversations. */
+      resolveInboxPeers?: (internalAccountId: string) => string[];
       fetchImpl?: typeof fetch;
     };
 
@@ -110,7 +112,7 @@ export function createXhsProvider(clock: Clock, cfg: XhsProviderConfig): XhsProv
     case 'simulation':
       return SimulationXhsProvider.fromFile(clock, cfg.corpus_path, cfg.options ?? {});
     case 'mcp':
-      return new McpXhsProvider(clock, cfg.mcp, { resolveAccount: cfg.resolveAccount, resolveEndpoint: cfg.resolveEndpoint, fetchImpl: cfg.fetchImpl });
+      return new McpXhsProvider(clock, cfg.mcp, { resolveAccount: cfg.resolveAccount, resolveEndpoint: cfg.resolveEndpoint, fetchImpl: cfg.fetchImpl, resolveInboxPeers: cfg.resolveInboxPeers });
     default: {
       const kind = (cfg as { kind?: unknown }).kind;
       throw new ValidationError('xhs.kind', `unknown Xiaohongshu provider kind ${JSON.stringify(kind)} (none|simulation|mcp)`);

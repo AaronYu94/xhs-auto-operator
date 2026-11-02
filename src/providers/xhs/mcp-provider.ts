@@ -174,6 +174,8 @@ export interface McpProviderOptions {
   /** sends one reviewed DM through the account's own session (tests inject a fake); default spawns tools/xhs-dm-send */
   runDmSend?: DmSendRunner;
   runDmRead?: DmReadRunner;
+  /** Internal account id → known contacted customer UIDs; absent means an empty scope. */
+  resolveInboxPeers?: (internalAccountId: string) => string[];
   /** checks whether a port is free (tests inject a fake) */
   probePort?: PortProbe;
   /** internal account id → platform account id (bootstrap passes a DB lookup); default identity */
@@ -752,6 +754,7 @@ export class McpXhsProvider implements XhsProvider {
   private readonly runLocalInstance: LocalInstanceRunner;
   private readonly runDmSend: DmSendRunner;
   private readonly runDmRead: DmReadRunner;
+  private readonly resolveInboxPeers: (internalAccountId: string) => string[];
   private readonly probePort: PortProbe;
   /** instance name → the start in flight (a second click waits for the first instead of starting a second process) */
   private readonly localStarts = new Map<string, Promise<ProviderResult<XhsLocalInstance>>>();
@@ -816,6 +819,7 @@ export class McpXhsProvider implements XhsProvider {
     this.runLocalInstance = options.startLocalInstance ?? startLocalInstanceProcess;
     this.runDmSend = options.runDmSend ?? runDmSendHelper;
     this.runDmRead = options.runDmRead ?? runDmReadHelper;
+    this.resolveInboxPeers = options.resolveInboxPeers ?? (() => []);
     this.probePort = options.probePort ?? probePortFree;
     const visibleLogin: XhsVisibleLoginApi | undefined = this.cfg.visible_login
       ? {
@@ -914,7 +918,7 @@ export class McpXhsProvider implements XhsProvider {
       const ready = this.dmSenderReady(accountId, this.cfg.dm_reader);
       const probe = probes.find((p) => p.endpoint.key === lookup.ep?.key);
       states.receive_messages = typeof ready !== 'string' ? { status: ready.status, reason: ready.reason }
-        : probe?.login === 'logged_in' ? { status: 'AVAILABLE', reason: 'Opt-in account-bound v1 inbox reader configured; each read verifies login and protocol' }
+        : probe?.login === 'logged_in' ? { status: 'AVAILABLE', reason: 'Opt-in known-customer reply reader configured; each read verifies login, sender identity and explicit customer scope' }
         : { status: probe?.login === 'logged_out' ? 'REQUIRES_AUTH' : 'UNAVAILABLE', reason: 'Inbox reader requires a verified current login' };
     }
     return buildReport(this.name, this.mode, accountId, this.clock, states);
@@ -1216,9 +1220,13 @@ export class McpXhsProvider implements XhsProvider {
         if (login.isError || !parseLoginStatusText(login.text).logged_in) return fail('REQUIRES_AUTH', 'Inbox reader requires a fresh authenticated session');
         const sender = await this.dmSessionIdentity(ep, tools, platformAccount);
         if (!sender.ok) return sender;
-        const outcome = await this.runDmRead({ senderPlatformUserId: sender.data, helperPath: cfg.helper_path, cookiesPath: join(cfg.data_dir, ready, 'cookies.json'), accountId: platformAccount, since, timeoutMs: cfg.timeout_ms ?? DEFAULT_DM_READ_TIMEOUT_MS });
+        const peers = this.resolveInboxPeers(accountId);
+        if (!Array.isArray(peers) || peers.some((uid) => !/^[a-f0-9]{24}$/.test(uid))) return fail('UNAVAILABLE', 'Invalid known-customer inbox scope');
+        const peerPlatformUserIds = [...new Set(peers)];
+        if (!peerPlatformUserIds.length) return { ok: true, data: [] };
+        const outcome = await this.runDmRead({ peerPlatformUserIds, senderPlatformUserId: sender.data, helperPath: cfg.helper_path, cookiesPath: join(cfg.data_dir, ready, 'cookies.json'), accountId: platformAccount, since, timeoutMs: cfg.timeout_ms ?? DEFAULT_DM_READ_TIMEOUT_MS });
         if (!outcome.ok) return fail(outcome.status, outcome.reason);
-        if (outcome.senderPlatformUserId !== sender.data || outcome.messages.some((message) => message.account_id !== platformAccount)) return fail('UNAVAILABLE', 'Inbox reader account identity mismatch');
+        if (outcome.senderPlatformUserId !== sender.data || outcome.messages.some((message) => message.account_id !== platformAccount || !peerPlatformUserIds.includes(message.from_user_id))) return fail('UNAVAILABLE', 'Inbox reader account identity or customer scope mismatch');
         // The helper validates platform identity; the provider API uses the caller’s internal account id.
         return { ok: true, data: outcome.messages.map((message) => ({ ...message, account_id: accountId })) };
       } catch (err) { return this.toFailure(ep, err); }

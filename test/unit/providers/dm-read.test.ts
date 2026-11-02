@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { parseReaderOutput, runDmReadHelper } from '../../../src/providers/xhs/dm-read.ts';
 import { xhsProviderConfigFromEnv } from '../../../src/providers/xhs/index.ts';
 const sender = '687f3220000000001d00a4e4';
+const peer = '5a5ad21f4eacab4fe4b19852';
 const account = 'platform-account';
-const message = { provider_message_id: '12345678', account_id: account, from_user_id: 'abcdef123456', from_nickname: null, content: '你好', sent_at: '2026-11-02T12:00:00.000Z' };
+const message = { provider_message_id: '12345678', account_id: account, from_user_id: peer, from_nickname: null, content: '你好', sent_at: '2026-11-02T12:00:00.000Z' };
 const payload = (messages: unknown[] = [message]) => JSON.stringify({ version: 1, account_id: account, sender_user_id: sender, status: 'ok', messages });
 test('reader only accepts complete v1 account-bound JSON and valid platform evidence', () => {
   assert.deepEqual(parseReaderOutput(payload(), 0, account, sender), { ok: true, senderPlatformUserId: sender, messages: [message] });
@@ -27,7 +28,7 @@ test('reader disabled by default and configured independently of sender', () => 
   assert.ok(enabled.kind === 'mcp'); assert.equal(enabled.mcp.dm_reader?.helper_path, '/bin/reader'); assert.equal(enabled.mcp.dm_sender, undefined);
 });
 test('missing process fails explicitly', async () => {
-  const result = await runDmReadHelper({ helperPath: '/missing-reader', cookiesPath: '/cookies', accountId: account, senderPlatformUserId: sender, since: null, timeoutMs: 50 });
+  const result = await runDmReadHelper({ helperPath: '/missing-reader', cookiesPath: '/cookies', accountId: account, senderPlatformUserId: sender, peerPlatformUserIds: [peer, peer], since: null, timeoutMs: 50 });
   assert.equal(result.ok, false);
 });
 
@@ -38,6 +39,7 @@ test('process runner rejects oversize stdout, failure exit and uncooperative tim
   const dir = mkdtempSync(join(tmpdir(), 'dm-reader-test-'));
   try {
     for (const [name, source, timeoutMs] of [
+      ['outside-scope', `console.log(${JSON.stringify(payload([{ ...message, from_user_id: 'aaaaaaaaaaaaaaaaaaaaaaaa' }]))});`, 2000],
       ['oversize', 'process.stdout.write("x".repeat(2 * 1024 * 1024));', 2000],
       ['exit', `console.log(${JSON.stringify(payload([]))}); process.exitCode = 1;`, 2000],
       ['timeout', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);', 50],
@@ -45,11 +47,27 @@ test('process runner rejects oversize stdout, failure exit and uncooperative tim
     ] as const) {
       const helperPath = join(dir, name);
       writeFileSync(helperPath, `#!${process.execPath}\n${source}\n`); chmodSync(helperPath, 0o755);
-      const result = await runDmReadHelper({ helperPath, cookiesPath: '/cookies', accountId: account, senderPlatformUserId: sender, since: null, timeoutMs });
+      const result = await runDmReadHelper({ helperPath, cookiesPath: '/cookies', accountId: account, senderPlatformUserId: sender, peerPlatformUserIds: [peer, peer], since: null, timeoutMs });
       assert.equal(result.ok, false, name);
     }
     const helperPath = join(dir, 'valid');
-    writeFileSync(helperPath, `#!${process.execPath}\nif(process.argv[process.argv.indexOf("-sender-uid")+1]!==${JSON.stringify(sender)})process.exit(2);console.log(${JSON.stringify(payload([]))});\n`); chmodSync(helperPath, 0o755);
-    assert.deepEqual(await runDmReadHelper({ helperPath, cookiesPath: '/cookies', accountId: account, senderPlatformUserId: sender, since: null, timeoutMs: 2000 }), { ok: true, senderPlatformUserId: sender, messages: [] });
+    writeFileSync(helperPath, `#!${process.execPath}\nif(process.argv[process.argv.indexOf("-sender-uid")+1]!==${JSON.stringify(sender)})process.exit(2);if(process.argv.filter(x=>x==="-peer-uid").length!==1||process.argv[process.argv.indexOf("-peer-uid")+1]!==${JSON.stringify(peer)})process.exit(3);console.log(${JSON.stringify(payload([]))});\n`); chmodSync(helperPath, 0o755);
+    assert.deepEqual(await runDmReadHelper({ helperPath, cookiesPath: '/cookies', accountId: account, senderPlatformUserId: sender, peerPlatformUserIds: [peer, peer], since: null, timeoutMs: 2000 }), { ok: true, senderPlatformUserId: sender, messages: [] });
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('reader validates timestamp provenance without inventing platform timestamps', () => {
+  for (const timestamp_source of ['platform', 'observed']) {
+    assert.equal(parseReaderOutput(payload([{ ...message, timestamp_source }]), 0, account, sender).ok, true);
+  }
+  for (const timestamp_source of ['', 'guessed', null, 1]) {
+    assert.equal(parseReaderOutput(payload([{ ...message, timestamp_source }]), 0, account, sender).ok, false);
+  }
+});
+
+test('reader refuses empty or invalid scope before starting its helper', async () => {
+  for (const peerPlatformUserIds of [[], ['synthetic'], [peer, 'invalid']]) {
+    const result = await runDmReadHelper({ helperPath: '/missing', cookiesPath: '/cookies', accountId: account, senderPlatformUserId: sender, peerPlatformUserIds, since: null, timeoutMs: 50 });
+    assert.ok(!result.ok && /Invalid/.test(result.reason));
+  }
 });

@@ -90,6 +90,7 @@ function setup(
     startLocalInstance?: LocalInstanceRunner;
     runDmSend?: DmSendRunner;
     runDmRead?: DmReadRunner;
+    resolveInboxPeers?: (internalAccountId: string) => string[];
     probePort?: PortProbe;
     fetchImpl?: (inner: typeof fetch) => typeof fetch;
   } = {},
@@ -109,6 +110,7 @@ function setup(
       probePort: opts.probePort,
       runDmSend: opts.runDmSend,
       runDmRead: opts.runDmRead,
+      resolveInboxPeers: opts.resolveInboxPeers ?? (() => ['5a5ad21f4eacab4fe4b19852']),
     },
   );
   return { clock, net, provider };
@@ -1033,16 +1035,52 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
   it('maps validated platform inbox identity back to the internal account id', async () => {
     const f = fixture();
     const { provider } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, {
+      resolveInboxPeers: (id) => { assert.equal(id, 'acc_internal'); return ['5a5ad21f4eacab4fe4b19852', '5a5ad21f4eacab4fe4b19852']; },
       cfg: { dm_reader: f.cfg }, resolveAccount: (id) => id === 'acc_internal' ? 'xhs-hz-i3' : null,
       runDmRead: async (req) => {
         assert.equal(req.accountId, 'xhs-hz-i3'); assert.equal(req.senderPlatformUserId, '687f3220000000001d00a4e4');
-        return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', messages: [{ account_id: req.accountId, provider_message_id: 'msg-platform-123', from_user_id: 'buyer-456', from_nickname: null, content: '你好', sent_at: '2026-11-02T12:00:00.000Z' }] };
+        assert.deepEqual(req.peerPlatformUserIds, ['5a5ad21f4eacab4fe4b19852']);
+        return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', messages: [{ account_id: req.accountId, provider_message_id: 'msg-platform-123', from_user_id: '5a5ad21f4eacab4fe4b19852', from_nickname: null, content: '你好', sent_at: '2026-11-02T12:00:00.000Z' }] };
       },
     });
     const result = await provider.listInboundMessages('acc_internal', null);
     assert.ok(result.ok);
     assert.equal(result.data[0].account_id, 'acc_internal');
     assert.equal(result.data[0].provider_message_id, 'msg-platform-123');
+  });
+
+  it('empty known-customer scope probes fresh auth but never starts the inbox helper', async () => {
+    const f = fixture();
+    let reads = 0;
+    const server = { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } };
+    const { provider, net } = setup({ [I3]: server }, {
+      cfg: { dm_reader: f.cfg }, resolveInboxPeers: () => [],
+      runDmRead: async () => { reads++; throw new Error('must not start'); },
+    });
+    assert.deepEqual(await provider.listInboundMessages('xhs-hz-i3', null), { ok: true, data: [] });
+    assert.equal(net.count('get_my_profile'), 1);
+    server.loggedIn = false;
+    const result = await provider.listInboundMessages('xhs-hz-i3', null);
+    assert.ok(!result.ok && result.status === 'REQUIRES_AUTH');
+    assert.equal(reads, 0);
+  });
+
+  it('refuses out-of-scope replies and malformed scope callbacks', async () => {
+    const f = fixture();
+    let reads = 0;
+    const setupReader = (peers: string[]) => setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, {
+      cfg: { dm_reader: f.cfg }, resolveInboxPeers: () => peers,
+      runDmRead: async (req) => {
+        reads++;
+        return { ok: true, senderPlatformUserId: req.senderPlatformUserId, messages: [{
+          account_id: req.accountId, provider_message_id: 'outside', from_user_id: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+          from_nickname: null, content: 'unexpected', sent_at: '2026-11-02T12:00:00.000Z',
+        }] };
+      },
+    }).provider;
+    assert.equal((await setupReader(['5a5ad21f4eacab4fe4b19852']).listInboundMessages('xhs-hz-i3', null)).ok, false);
+    assert.equal((await setupReader(['invalid']).listInboundMessages('xhs-hz-i3', null)).ok, false);
+    assert.equal(reads, 1);
   });
 
   it('refuses both helpers when own-session identity is missing, malformed, or an error', async () => {

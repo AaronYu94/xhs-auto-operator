@@ -133,6 +133,8 @@ export interface XhsEngagement {
 }
 
 export interface XhsInboundMessage {
+  /** Whether sent_at is the platform timestamp or durable first observation time. */
+  timestamp_source?: 'platform' | 'observed';
   provider_message_id: string;
   account_id: string;
   from_user_id: string;

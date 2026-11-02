@@ -58,6 +58,20 @@ export interface CreateRuntimeOptions {
 
 const CLOSE_WAIT_MS = 10_000;
 
+/** Only this internal account's contacted customers in its dealer belong to the reader scope. */
+export function resolveKnownInboxPeers(db: Db, internalAccountId: string): string[] {
+  return db.all<{ platform_user_id: string }>(`
+    SELECT DISTINCT l.platform_user_id
+    FROM xhs_accounts a
+    JOIN leads l ON l.dealer_id = a.dealer_id AND l.platform = 'xiaohongshu'
+    WHERE a.id = ? AND (
+      EXISTS (SELECT 1 FROM outreach o WHERE o.account_id = a.id AND o.lead_id = l.id AND o.status IN ('SENT', 'SENT_MANUALLY'))
+      OR EXISTS (SELECT 1 FROM conversations c WHERE c.account_id = a.id AND c.lead_id = l.id)
+    )
+    ORDER BY l.platform_user_id
+  `, internalAccountId).map((row) => row.platform_user_id);
+}
+
 function buildXhsProvider(config: AppConfig, db: Db, clock: Clock): XhsProvider {
   const cfg = config.xhs;
   if (cfg.kind === 'mcp') {
@@ -70,7 +84,7 @@ function buildXhsProvider(config: AppConfig, db: Db, clock: Clock): XhsProvider 
       if (!url) return null;
       return token ? { url, token } : { url };
     };
-    const withResolvers: XhsProviderConfig = { ...cfg, resolveAccount: cfg.resolveAccount ?? resolveAccount, resolveEndpoint: cfg.resolveEndpoint ?? resolveEndpoint };
+    const withResolvers: XhsProviderConfig = { ...cfg, resolveAccount: cfg.resolveAccount ?? resolveAccount, resolveEndpoint: cfg.resolveEndpoint ?? resolveEndpoint, resolveInboxPeers: cfg.resolveInboxPeers ?? ((id) => resolveKnownInboxPeers(db, id)) };
     return createXhsProvider(clock, withResolvers);
   }
   if (cfg.kind === 'simulation') {

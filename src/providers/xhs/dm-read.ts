@@ -9,6 +9,8 @@ export interface DmReadRequest {
   accountId: string;
   /** Fresh own-session platform UID; helper must recheck it and return sender_user_id. */
   senderPlatformUserId: string;
+  /** Explicit known customer UIDs; never enumerate an unverified global inbox. */
+  peerPlatformUserIds: string[];
   since: string | null;
   timeoutMs: number;
 }
@@ -42,6 +44,7 @@ export function parseReaderOutput(output: string, exitCode: number | null, accou
     const m = value as Record<string, unknown>;
     if (!id(m.provider_message_id) || !id(m.from_user_id) || m.account_id !== accountId || !timestamp(m.sent_at)
       || typeof m.content !== 'string' || !m.content.trim() || (m.from_nickname !== null && typeof m.from_nickname !== 'string')
+      || (m.timestamp_source !== undefined && m.timestamp_source !== 'platform' && m.timestamp_source !== 'observed')
       || seen.has(m.provider_message_id)) return failed('Inbox reader returned invalid or duplicate message evidence');
     seen.add(m.provider_message_id);
   }
@@ -50,12 +53,13 @@ export function parseReaderOutput(output: string, exitCode: number | null, accou
 
 /** Bounded wall-clock deadline, including children holding inherited stdout open. Never throws. */
 export const runDmReadHelper: DmReadRunner = (req) => new Promise((resolve) => {
-  if (!/^[a-f0-9]{24}$/.test(req.senderPlatformUserId) || !Number.isSafeInteger(req.timeoutMs) || req.timeoutMs < 1 || req.timeoutMs > 2_147_483_647 || !id(req.accountId) || (req.since !== null && !timestamp(req.since))) {
+  if (!Array.isArray(req.peerPlatformUserIds) || !req.peerPlatformUserIds.length || req.peerPlatformUserIds.some((uid) => !/^[a-f0-9]{24}$/.test(uid)) || !/^[a-f0-9]{24}$/.test(req.senderPlatformUserId) || !Number.isSafeInteger(req.timeoutMs) || req.timeoutMs < 1 || req.timeoutMs > 2_147_483_647 || !id(req.accountId) || (req.since !== null && !timestamp(req.since))) {
     resolve(failed('Invalid inbox reader request')); return;
   }
   const env: NodeJS.ProcessEnv = { ...process.env, COOKIES_PATH: req.cookiesPath, XHS_ACCOUNT_ID: req.accountId };
   delete env.XHS_PROXY; delete env.XHS_FP_SEED;
   const args = ['-account-id', req.accountId, '-sender-uid', req.senderPlatformUserId, '-timeout', `${Math.ceil(req.timeoutMs / 1000)}s`];
+  for (const peer of new Set(req.peerPlatformUserIds)) args.push('-peer-uid', peer);
   if (req.since !== null) args.push('-since', req.since);
   let settled = false;
   let output = '';
@@ -88,5 +92,9 @@ export const runDmReadHelper: DmReadRunner = (req) => new Promise((resolve) => {
     if (bytes > MAX_OUTPUT_BYTES) stop('Inbox reader output limit exceeded');
   });
   child.on('error', () => done(failed('Unable to start inbox reader')));
-  child.on('close', (code) => done(parseReaderOutput(output, code, req.accountId, req.senderPlatformUserId)));
+  child.on('close', (code) => {
+    const outcome = parseReaderOutput(output, code, req.accountId, req.senderPlatformUserId);
+    done(outcome.ok && outcome.messages.some((message) => !req.peerPlatformUserIds.includes(message.from_user_id))
+      ? failed('Inbox reader returned a peer outside the requested customer scope') : outcome);
+  });
 });
