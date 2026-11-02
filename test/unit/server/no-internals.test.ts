@@ -223,3 +223,36 @@ describe('控制台不向用户暴露系统内部', () => {
     assert.match(visibleText(String(leadDetailPage(env(s.ctx), rc(s.dealerId, { id: lead.id })).html)), /最近发过的私信太像/);
   });
 });
+
+it('scrubs mixed-language exceptions, paths and stack frames in text and tooltips', async () => {
+  const { humanProblem, scrubInternals } = await import('../../../src/server/humanize.ts');
+  const raw = '读取失败 TypeError: Cannot read properties of undefined (reading status)\n    at discover (/srv/xhs-auto-operator/src/operator/workflows.ts:412:9)\n    at async runStep (file:///Users/operator/project/src/run.ts:33:5)';
+  for (const result of [humanProblem(raw), scrubInternals(raw)]) {
+    assert.doesNotMatch(result ?? '', /TypeError|Cannot read|undefined|reading status|\/srv\/|\/Users\/|file:\/\/|at async|workflows\.ts/);
+  }
+});
+
+it('goal, run list, detail and frontend evidence agree on blocked search and scrub stored exceptions', async () => {
+  const { runDetailPage } = await import('../../../src/server/pages/system.ts');
+  const { workspaceOperations } = await import('../../../src/server/workspace-operations.ts');
+  const s = setup();
+  try {
+    const now = s.ctx.clock.iso();
+    s.ctx.db.table('operator_goals').insert({ id: 'goal_outcome_test', dealer_id: s.dealerId, text: '找到购车客户', spec: { type: 'lead_generation', models: [] }, status: 'active', plan: [], created_at: now, updated_at: now });
+    s.ctx.db.run("INSERT INTO workflow_runs (id,workflow,dealer_id,goal_id,trigger,status,started_at,finished_at) VALUES ('outcome-run','lead_discovery',?,'goal_outcome_test','manual','SUCCEEDED',?,?)", s.dealerId, now, now);
+    const raw = 'REQUIRES_AUTH: not logged in on research\n    at discover (/srv/operator/workflows.ts:412:9)';
+    s.ctx.db.run("INSERT INTO workflow_steps (id,run_id,step_key,seq,agent,skill,status,output) VALUES ('outcome-step','outcome-run','discover',0,'test','test','SKIPPED',?)", JSON.stringify({ reason: raw }));
+    const e = env(s.ctx);
+    const run = s.ctx.db.table('workflow_runs').get('outcome-run')!;
+    const steps = s.ctx.db.table('workflow_steps').findMany({ run_id: run.id });
+    Object.assign(e.runtime.engine, { listRuns: () => [run], getRun: () => ({ run, steps }) });
+    const activity = workspaceOperations(s.ctx, s.dealerId).activity[0]!;
+    assert.equal(activity.outcome, 'blocked');
+    for (const html of [overviewPage(e, rc(s.dealerId)).html, systemPage(e, rc(s.dealerId)).html, runDetailPage(e, rc(s.dealerId, { id: run.id })).html]) {
+      const text = visibleText(String(html));
+      assert.match(text, new RegExp(activity.outcome_label));
+      assert.doesNotMatch(text, /REQUIRES_AUTH|\/srv\/|workflows\.ts|not logged in/);
+    }
+    assert.doesNotMatch(JSON.stringify(activity), /REQUIRES_AUTH|\/srv\/|workflows\.ts|not logged in/);
+  } finally { s.ctx.db.close(); }
+});

@@ -64,8 +64,8 @@ export function workspaceOperations(ctx: AppContext, dealerId: string, scheduler
     return {
       responsibility: task ? `worker:${task.worker_id}:${task.action}` : `${run.workflow}:${run.goal_id ?? 'scheduled'}`,
       id: run.id, title: worker ? `${worker.name} · 任务执行` : goal?.text ?? WORKFLOW_LABEL[run.workflow] ?? '运营任务',
-      status: run.status, at: run.finished_at ?? run.started_at,
-      summary: summary ? scrubInternals(summary) : null,
+      status: run.status, outcome: view.outcome, outcome_label: view.outcome_label, at: run.finished_at ?? run.started_at,
+      summary: summary ? scrubInternals(summary) : view.running ? null : '结果未记录',
       business_link: (['lead_discovery','signal_processing'].includes(run.workflow) || steps.some(s=>['discover','research_leads','assign_leads','prepare_outreach'].includes(s.step_key))) || task && ['discovery','qualification'].includes(task.action) ? { label:'线索', href:href('/leads',{dealer:dealerId}) } : ['content_publishing','account_planning'].includes(run.workflow) || task?.action==='draft' ? { label:'内容日历', href:href('/content',{dealer:dealerId}) } : run.workflow==='reply_processing' ? { label:'对话', href:href('/conversations',{dealer:dealerId}) } : null,
       href: href(`/system/runs/${run.id}`, { dealer: dealerId }),
       duration_ms: duration !== null && Number.isFinite(duration) && duration >= 0 ? duration : null,

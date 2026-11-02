@@ -78,3 +78,14 @@ it('account attention uses the same login-check freshness as the account inspect
   assert.equal(workspaceOperations(ctx,dealerId,false).attention.find(a=>a.id===accountId), undefined);
   ctx.db.close();
 });
+
+it('workspace publishes the shared outcome and does not fabricate historical result counts', () => {
+  const ctx = createTestContext();
+  const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+  ctx.db.run("INSERT INTO workflow_runs (id,workflow,dealer_id,trigger,status,started_at) VALUES ('historical','lead_discovery',?,'manual','SUCCEEDED',?)", dealerId, ctx.clock.iso());
+  ctx.db.run("INSERT INTO workflow_steps (id,run_id,step_key,seq,agent,skill,status,output) VALUES ('historical-step','historical','discover',0,'test','test','SUCCEEDED',?)", JSON.stringify({ runs: [{ status: 'SUCCEEDED' }] }));
+  const activity = workspaceOperations(ctx, dealerId).activity[0]!;
+  assert.equal(activity.outcome_label, '已完成');
+  assert.equal(activity.summary, '结果未记录');
+  ctx.db.close();
+});

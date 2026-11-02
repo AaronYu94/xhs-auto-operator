@@ -33,6 +33,11 @@ const PAREN_NOISE_RE = /[（(]\s*(?:account|instance|db|env|endpoint)[^)）]*[)�
 export function scrubInternals(raw: string | null | undefined): string {
   if (!raw) return '';
   let t = String(raw);
+  // Drop stack frames before whitespace collapses them into visible copy or a tooltip.
+  t = t.replace(/^\s*at\s+.*$/gm, '');
+  t = t.replace(/\b(?:TypeError|ReferenceError|SyntaxError|RangeError|Error):[^\n一-鿿]*/g, '');
+  t = t.replace(/(?:file:\/\/)?(?:\/[A-Za-z0-9_.@~-]+){2,}(?::\d+){0,2}/g, '');
+  t = t.replace(/[A-Za-z]:\\(?:[^\s\\]+\\)*[^\s]+/g, '');
   t = t.replace(PAREN_NOISE_RE, ' ');
   t = t.replace(TOOL_RE, '小红书接口');
   t = t.replace(URL_RE, '');

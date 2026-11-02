@@ -12,8 +12,9 @@ import { enteredStageSql } from '../../skills/operations/analytics/filters.ts';
 import { getLatestReport } from '../../skills/operations/reporting/index.ts';
 import type { Reply, RequestContext } from '../http.ts';
 import { xhsImageSrc } from '../api/media.ts';
-import { ACCOUNT_TYPE, ICON, ago, cny, emptyState, esc, fmtTime, href, iconSvg, markSvg, pad2, pct, pill, sectionHead, stat, table, unfinishedButton, unfinishedTag, previewText, workflowStatusPill, rovi } from '../render.ts';
+import { ACCOUNT_TYPE, ICON, ago, cny, emptyState, esc, fmtTime, href, iconSvg, markSvg, pad2, pct, pill, sectionHead, stat, table, unfinishedButton, unfinishedTag, previewText, rovi } from '../render.ts';
 import { hint } from '../hint.ts';
+import { buildRunView } from './run-view.ts';
 import { scrubInternals } from '../humanize.ts';
 
 import { decisionText, decisionTitle } from './decision-view.ts';
@@ -89,7 +90,7 @@ function goalRows(ctx: AppContext, dealer: Dealer): string[][] {
     return [
       `<div class="primary">${esc(g.text)}</div><div class="secondary">${esc(models)}${g.spec.location ? ` · ${esc(g.spec.location)}` : ''}${g.spec.timeframe ? ` · ${esc(g.spec.timeframe.label)}` : ''}</div>`,
       pill(g.status === 'active' ? '已启用' : g.status === 'completed' ? '已完成' : g.status === 'paused' ? '已暂停' : '失败', g.status === 'active' ? 'violet' : g.status === 'completed' ? 'green' : g.status === 'failed' ? 'red' : 'neutral'),
-      run ? `<span class="goal-field-label">最近执行：</span><time class="small muted">${esc(fmtTime(run.started_at, dealerTz(dealer)))}</time> ${workflowStatusPill(run.status)} <a class="link small" href="${esc(href(`/system/runs/${run.id}`, { dealer: dealer.id }))}">任务详情</a>` : '<span class="goal-field-label">最近执行：</span><span class="muted small">未启动</span>',
+      run ? `<span class="goal-field-label">最近执行：</span><time class="small muted">${esc(fmtTime(run.started_at, dealerTz(dealer)))}</time> ${pill(buildRunView(run, ctx.db.table('workflow_steps').findMany({ run_id: run.id }), [], false).outcome_label, 'neutral')} <a class="link small" href="${esc(href(`/system/runs/${run.id}`, { dealer: dealer.id }))}">任务详情</a>` : '<span class="goal-field-label">最近执行：</span><span class="muted small">未启动</span>',
       `<span class="goal-field-label">创建：</span><span class="small muted">${esc(ago(g.created_at, nowMs))}</span>`,
       `<span class="small">${esc(progressText)}</span>${hint('从目标创建起，按该目标车型和截止时间统计；已发布篇数只计入该目标创建的内容计划。目标未指定数量时不编造分母。')}${unfinishedButton('goal_pause', '暂停 / 恢复')}`,
     ];

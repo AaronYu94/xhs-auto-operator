@@ -1011,3 +1011,7 @@ The vehicle reference library adds authenticated `POST /api/vehicle-references?d
 
 ### Expanded reference catalog (migration 19)
 Reference assets carry optional `caption` and `color` metadata. Imports validate every image and source before a single transactional append, deduplicate by group/source URL, and never update existing assets or inventory. The library groups by model, shows one cover, and loads the year/angle gallery on disclosure. Filters update covers without expanding every model. Creation deep links carry model/year; automatic references distinguish model suffixes (e.g. `+`) and prefer distinct angles and an explicitly requested color. Secondary references explain geometry; the first reference controls paint/trim.
+
+### Console business run outcomes
+
+`src/server/pages/run-view.ts` owns the derived `RunView.outcome` (`pending | running | completed | partial | blocked | failed | cancelled`) and `outcome_label`. Goal execution labels, run lists/details and workspace activity use these fields; persisted workflow status remains unchanged. A successful workflow with blocked business work is `blocked`; completed business work with unavailable later steps is `partial`. Explicit idle skips count as completed work. Missing historical output is displayed as `结果未记录`, never inferred zero counts. Workspace operational evidence exposes the same outcome fields for frontend rendering.

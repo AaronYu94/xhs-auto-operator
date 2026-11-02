@@ -4,7 +4,7 @@
  * here invents data: every summary is read from the step's stored output, and unknown outputs produce no summary.
  */
 import type { StepStatus, WorkflowRun, WorkflowStatus, WorkflowStep, WorkflowTrigger } from '../../core/types.ts';
-import { humanProblem } from '../humanize.ts';
+import { humanProblem, scrubInternals } from '../humanize.ts';
 
 export type StepState = 'done' | 'running' | 'failed' | 'skipped' | 'waiting';
 
@@ -20,7 +20,12 @@ export interface StepView {
   problem: string | null;
 }
 
+export type RunOutcome = 'pending' | 'running' | 'completed' | 'partial' | 'blocked' | 'failed' | 'cancelled';
+export const OUTCOME_LABEL: Record<RunOutcome, string> = { pending: '等待执行', running: '执行中', completed: '已完成', partial: '部分完成', blocked: '受阻', failed: '失败', cancelled: '已取消' };
+
 export interface RunView {
+  outcome: RunOutcome;
+  outcome_label: string;
   headline: string;
   tone: 'ok' | 'warn' | 'bad' | 'running' | 'neutral';
   /** failure explanation and next step for the operator */
@@ -96,7 +101,7 @@ export function summarizeStep(key: string, output: Obj): string | null {
     }
     case 'discover': {
       const runs = arr(o.runs);
-      if (!runs.length) return null;
+      if (!runs.length || runs.some(r => ['posts_discovered', 'comments_scanned', 'users_evaluated', 'qualified'].some(key => num(obj(r)[key]) === null))) return null;
       const posts = sum(runs, 'posts_discovered');
       const comments = sum(runs, 'comments_scanned');
       const users = sum(runs, 'users_evaluated');
@@ -128,7 +133,7 @@ export function summarizeStep(key: string, output: Obj): string | null {
       return `目标进度：能跟的客户 ${q}${target ? ` / ${target}` : ''}${num(o.appointments) ? `，预约 ${o.appointments}` : ''}`;
     }
     case 'check_dealer_facts': {
-      if (num(o.vehicles) === null) return null;
+      if (['vehicles', 'in_stock_quantity', 'offers_active'].some(key => num(o[key]) === null)) return null;
       const warnings = arr(o.warnings).length;
       return `在售车型 ${o.vehicles} 款，现车 ${num(o.in_stock_quantity) ?? 0} 台，有效优惠 ${num(o.offers_active) ?? 0} 个${warnings ? `，${warnings} 条需要注意` : ''}`;
     }
@@ -184,15 +189,15 @@ export function buildRunView(
     const output = obj(s.output);
     const reason = typeof output.reason === 'string' ? output.reason : null;
     // A step that found nothing to do did its job: it reads as done, with the reason as its one-line result.
-    const idle = s.status === 'SKIPPED' && output.idle === true;
+    const idle = s.status === 'SKIPPED' && (output.idle === true || (reason !== null && /^(?:本次)?没有(?:待|需要|发现或更新)/.test(reason)));
     const state: StepState = idle ? 'done' : STATE_OF[s.status];
     return {
       key: s.step_key,
       // An unmapped step key is an internal name; the purpose line stands in for it, never the key itself.
-      title: STEP_TITLE[s.step_key] ?? purposeOf.get(s.step_key)?.split(/[：:（(]/)[0] ?? '一个步骤',
-      purpose: purposeOf.get(s.step_key) ?? null,
+      title: scrubInternals(STEP_TITLE[s.step_key] ?? purposeOf.get(s.step_key)?.split(/[：:（(]/)[0]) || '一个步骤',
+      purpose: scrubInternals(purposeOf.get(s.step_key)) || null,
       state,
-      summary: idle ? reason : state === 'done' ? summarizeStep(s.step_key, output) : state === 'running' ? progressText(s.step_key, output) : null,
+      summary: idle ? scrubInternals(reason) || null : state === 'done' ? scrubInternals(summarizeStep(s.step_key, output)) || null : state === 'running' ? scrubInternals(progressText(s.step_key, output)) || null : null,
       problem: state === 'failed' ? explainProblem(s.error ?? run.error) : state === 'skipped' ? explainProblem(reason) ?? '这一步被跳过了。' : null,
     };
   });
@@ -243,7 +248,26 @@ export function buildRunView(
     const cause = failed?.problem ?? explainProblem(run.error);
     advice = `${cause ?? ''}${resumable ? `点「从中断处继续」会从这一步接着做，前面已处理的 ${processed} 步不会重复。` : ''}`.trim() || null;
   }
+  // Preparatory checks alone do not mean that the requested business work happened.
+  const preparation = new Set(['ensure_queries', 'check_dealer_facts', 'account_health', 'account_sessions', 'capability_snapshot', 'update_goal_progress']);
+  const discoveryRuns = arr(obj(steps.find(s => s.step_key === 'discover')?.output).runs);
+  const didBusinessWork = views.some(v => {
+    if (v.state !== 'done' || preparation.has(v.key)) return false;
+    const recorded = steps.find(s => s.step_key === v.key);
+    return recorded?.status === 'SUCCEEDED' && (v.key !== 'discover' || discoveryRuns.some(r => obj(r).status === 'SUCCEEDED'));
+  });
+  const discoveryFailures = discoveryRuns.filter(r => obj(r).status && obj(r).status !== 'SUCCEEDED');
+  const incomplete = skippedCount > 0 || views.some(v => ['failed', 'running', 'waiting'].includes(v.state)) || discoveryFailures.length > 0;
+  const outcome: RunOutcome = status === 'PENDING' ? 'pending' : status === 'RUNNING' ? 'running'
+    : status === 'CANCELLED' ? 'cancelled' : status === 'FAILED' ? 'failed'
+      : status === 'PARTIAL' ? 'partial' : incomplete ? (didBusinessWork ? 'partial' : 'blocked') : 'completed';
+  if (['blocked', 'partial'].includes(outcome) && discoveryFailures.length && !skippedCount) {
+    tone = 'warn';
+    advice = '部分搜索没有成功，请查看搜索步骤后重试。';
+  }
   return {
+    outcome,
+    outcome_label: OUTCOME_LABEL[outcome],
     headline,
     tone,
     advice,

@@ -12,7 +12,7 @@ import { RESUMABLE_STATUSES } from '../../operator/workflow-engine.ts';
 import { getScoringConfig } from '../../skills/acquisition/lead-scoring/index.ts';
 import { isOfferActive } from '../../skills/operations/dealer-brain/index.ts';
 import type { Reply, RequestContext } from '../http.ts';
-import { FACTOR, ago, capabilityPill, dataBody, esc, fmtTime, href, pill, sectionHead, stepStatusPill, table, unfinishedButton, unfinishedTag, WORKFLOW_LABEL, workflowStatusPill, rovi } from '../render.ts';
+import { FACTOR, ago, capabilityPill, dataBody, esc, fmtTime, href, pill, sectionHead, stepStatusPill, table, unfinishedButton, unfinishedTag, WORKFLOW_LABEL, rovi } from '../render.ts';
 import {
   CAPABILITY_NAME as CAP_NAME,
   humanAction,
@@ -183,7 +183,7 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
     const resumable = r.workflow !== 'worker_manual_task' && RESUMABLE_STATUSES.includes(r.status) && r.status !== 'RUNNING';
     return [
       `<div class="primary">${esc(WORKFLOW_LABEL[r.workflow] ?? r.workflow)}</div><div class="secondary">${esc(TRIGGER_LABEL[r.trigger] ?? r.trigger)}</div>`,
-      workflowStatusPill(r.status),
+      pill(buildRunView(r, ctx.db.table('workflow_steps').findMany({ run_id: r.id }), [], false).outcome_label, 'neutral'),
       `<span class="small">${esc(fmtTime(r.started_at, tz))}${duration !== null ? ` · 用时 ${duration === 0 ? '不足 1 秒' : esc(duration) + ' 秒'}` : ''}</span>${r.error ? `<div class="tiny muted">${esc(humanProblem(r.error) ?? '')}</div>` : ''}`,
       `<a class="btn btn-ghost btn-sm" href="${esc(href(`/system/runs/${r.id}`, { dealer: dealer.id }))}">查看进度</a>${workerTask ? ` <a class="btn btn-ghost btn-sm" href="${esc(href(`/workers/${workerTask.worker_id}`, { dealer: dealer.id }))}">管理分工任务</a>` : ''}${resumable ? ` <button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/workflow-runs/${esc(r.id)}/resume" data-success="已恢复运行">恢复</button>` : ''}${r.workflow !== 'worker_manual_task' && r.status === 'RUNNING' ? ` <button class="btn btn-danger btn-sm" data-action="call" data-url="/api/workflow-runs/${esc(r.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-confirm="确认取消？" data-success="已请求取消">取消</button>` : ''}`,
     ];
@@ -425,6 +425,7 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
     ${rovi(view.running ? 'working' : view.tone === 'ok' ? 'success' : view.tone === 'bad' || view.tone === 'warn' ? 'alert' : 'idle', { cls: 'rv-run-pet', still: !view.running })}
     <div class="run-head-text">
       <p class="run-meta">${esc(view.trigger)}，${esc(fmtTime(run.started_at, tz))} 开始，${esc(timing)}</p>
+      <p class="run-outcome">${esc(view.outcome_label)}</p>
       <h2 class="run-headline">${esc(view.headline)}</h2>
       ${goal ? `<p class="run-goal">经营目标：${esc(goal.text)}</p>` : ''}
     </div>
@@ -439,7 +440,7 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
     .map(
       (st) => `<li class="run-step is-${st.state}"><span class="run-step-mark" aria-hidden="true"></span><div class="run-step-body">
   <div class="run-step-top"><span class="run-step-title">${esc(st.title)}</span><span class="run-step-state">${esc(STEP_STATE_LABEL[st.state])}</span></div>
-  ${st.summary ? `<p class="run-step-summary">${esc(st.summary)}</p>` : ''}${st.problem ? `<p class="run-step-problem">${esc(st.problem)}</p>` : ''}${st.purpose && !st.summary && !st.problem ? `<p class="run-step-purpose">${esc(st.purpose)}</p>` : ''}
+  ${st.summary ? `<p class="run-step-summary">${esc(st.summary)}</p>` : st.state === 'done' ? '<p class="run-step-summary">结果未记录</p>' : ''}${st.problem ? `<p class="run-step-problem">${esc(st.problem)}</p>` : ''}${st.purpose && !st.summary && !st.problem ? `<p class="run-step-purpose">${esc(st.purpose)}</p>` : ''}
 </div></li>`,
     )
     .join('')}</ol>`;
@@ -453,7 +454,7 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
     `<span class="tiny muted">${esc(humanProblem(s.error) ?? '')}</span>`,
   ]);
   const tech = `<details class="tech-details"><summary>每一步的执行记录</summary>
-  <p class="small muted">${esc(view.trigger)} · 状态 ${workflowStatusPill(run.status)}</p>
+  <p class="small muted">${esc(view.trigger)} · 状态 ${pill(view.outcome_label, 'neutral')}</p>
   ${run.error ? `<p class="small">${esc(humanProblem(run.error) ?? '')}</p>` : ''}
   ${table(['步骤', '执行者', '状态', '时间', '说明'], techRows, { compact: true, empty: '没有步骤记录' })}
 </details>`;

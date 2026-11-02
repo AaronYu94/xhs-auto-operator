@@ -82,7 +82,7 @@ describe('run view: what an operator sees instead of the raw run record', () => 
 
   it('summaries come only from real output fields', () => {
     assert.equal(
-      summarizeStep('discover', { runs: [{ status: 'SUCCEEDED', posts_discovered: 2, comments_scanned: 14, users_evaluated: 10, qualified: 4 }, { status: 'FAILED' }] }),
+      summarizeStep('discover', { runs: [{ status: 'SUCCEEDED', posts_discovered: 2, comments_scanned: 14, users_evaluated: 10, qualified: 4 }, { status: 'FAILED', posts_discovered: 0, comments_scanned: 0, users_evaluated: 0, qualified: 0 }] }),
       '搜了 2 次，读了 2 篇笔记、14 条评论，看了 10 个人，找到 4 位像要买车的（有 1 次没搜成）',
     );
     assert.equal(summarizeStep('prepare_outreach', { prepared: 11, by_status: { READY_FOR_REVIEW: 9, BLOCKED: 2 } }), '写好 11 条私信草稿，9 条待审核，2 条发之前被拦下了');
@@ -131,4 +131,19 @@ describe('run view: blocked vs nothing to do', () => {
     assert.match(explainProblem(RESEARCH_LOGGED_OUT) ?? '', /研究账号/);
     assert.match(explainProblem('REQUIRES_AUTH: Xiaohongshu session not logged in on account xhs-hz-official') ?? '', /^账号登录已失效/);
   });
+});
+
+it('derives one business outcome independently of workflow success', () => {
+  const view = (steps: WorkflowStep[], status: 'SUCCEEDED' | 'CANCELLED' = 'SUCCEEDED') => buildRunView({ status, error: null, trigger: 'manual' }, steps, [], false);
+  const auth = step('discover', 'SKIPPED', { reason: 'REQUIRES_AUTH: not logged in on research' });
+  assert.equal(view([step('ensure_queries', 'SUCCEEDED', { generated: 3 }), auth]).outcome, 'blocked');
+  assert.equal(view([auth]).outcome_label, '受阻');
+  const searched = step('discover', 'SUCCEEDED', { runs: [{ status: 'SUCCEEDED', posts_discovered: 2, comments_scanned: 3, users_evaluated: 1, qualified: 0 }] });
+  assert.equal(view([searched, step('research_leads', 'SKIPPED', { reason: 'UNAVAILABLE: read_public_profile' })]).outcome, 'partial');
+  assert.equal(view([step('prepare_outreach', 'SKIPPED', { idle: true, reason: '没有待生成私信的已分配线索' })]).outcome, 'completed');
+  assert.equal(view([auth], 'CANCELLED').outcome, 'cancelled');
+  assert.equal(summarizeStep('discover', { runs: [{ status: 'SUCCEEDED' }] }), null);
+  assert.equal(summarizeStep('discover', { runs: [{ status: 'FAILED' }] }), null);
+  assert.equal(view([step('discover', 'SUCCEEDED', { runs: [{ status: 'FAILED' }] })]).outcome, 'blocked');
+  assert.equal(view([step('discover', 'SUCCEEDED', { runs: [{ status: 'SUCCEEDED' }, { status: 'FAILED' }] })]).outcome, 'partial');
 });
