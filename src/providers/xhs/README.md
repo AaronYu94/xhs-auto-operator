@@ -36,9 +36,18 @@ success for something it cannot do.**
 
 Live detection details:
 - Capabilities come from `tools/list`, cached per endpoint for 5 minutes and dropped on any error,
-  plus a fresh `check_login_status` call. Text containing `未登录`, or missing `已登录`, marks every
-  login-dependent capability REQUIRES_AUTH. A missing tool gives UNAVAILABLE. An unreachable endpoint
+  plus a fresh `check_login_status` call for public/account tools. Text containing `未登录`, or missing `已登录`, marks those
+  login-dependent capabilities REQUIRES_AUTH. Opt-in DM helpers use the identity checks below. A missing tool gives UNAVAILABLE. An unreachable endpoint
   gives UNAVAILABLE, and method calls on it return `retryable: true`.
+- Opt-in DM send/read capabilities and operations verify fresh own-session identity on the instance's
+  serialized lane. Where `get_my_identity` exists, its authenticated own-navigation/profile result
+  supplies the root `userId` and own-profile nickname; the weaker CSS `check_login_status` cannot veto it.
+  Missing/malformed identity, tool errors, or a mismatch with a configured real account UID fail closed,
+  with no cached UID, note-author or legacy-profile fallback for that dedicated tool. Connectors without it
+  still require a fresh successful `check_login_status` followed by `get_my_profile` identity verification.
+  Both capability projections share one fresh identity check; actual operations always verify again.
+  Availability describes eligibility only: helper-side sender/peer checks and confirmed message receipts
+  still determine delivery. Public read/publication auth behavior is unchanged.
 - If `tools/list` ever exposes a DM-like tool (`DM_TOOL_PATTERN`: the documented
   `/private.?message|direct.?message|send_?message|\bdm\b|chat/i` plus snake/kebab-case `send_dm`/`dm_list`,
   `inbox`, `conversation`, `私信`), both message capabilities become **REQUIRES_REVIEW** ("DM-like tool

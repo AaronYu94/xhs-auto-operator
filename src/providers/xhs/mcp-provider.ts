@@ -915,21 +915,31 @@ export class McpXhsProvider implements XhsProvider {
       states[cap] = dmTools.length > 0 ? { status: 'REQUIRES_REVIEW', reason: this.dmReviewReason(dmTools) } : { status: 'UNAVAILABLE', reason: MCP_DM_REASONS[cap] };
     }
     // Independent opt-in helpers never override an unknown DM tool requiring integration review.
-    if (this.cfg.dm_sender && accountId && dmTools.length === 0) {
-      const ready = this.dmSenderReady(accountId, this.cfg.dm_sender);
-      states.send_messages =
-        typeof ready === 'string'
-          ? probes.some((p) => p.endpoint.key === lookup.ep?.key && p.login === 'logged_in')
-            ? { status: 'AVAILABLE', reason: `由该账号自己的登录会话发送（实例 ${ready}）；配置不证明送达，必须取得有效回执` }
-            : { status: probes.some((p) => p.endpoint.key === lookup.ep?.key && p.login === 'logged_out') ? 'REQUIRES_AUTH' : 'UNAVAILABLE', reason: '发送私信前需要验证当前登录状态' }
-          : { status: ready.status, reason: ready.reason };
-    }
-    if (this.cfg.dm_reader && accountId && dmTools.length === 0) {
-      const ready = this.dmSenderReady(accountId, this.cfg.dm_reader);
-      const probe = probes.find((p) => p.endpoint.key === lookup.ep?.key);
-      states.receive_messages = typeof ready !== 'string' ? { status: ready.status, reason: ready.reason }
-        : probe?.login === 'logged_in' ? { status: 'AVAILABLE', reason: 'Opt-in known-customer reply reader configured; each read verifies login, sender identity and explicit customer scope' }
-        : { status: probe?.login === 'logged_out' ? 'REQUIRES_AUTH' : 'UNAVAILABLE', reason: 'Inbox reader requires a verified current login' };
+    let dmIdentity: ProviderResult<string> | undefined;
+    for (const [cap, cfg] of [['send_messages', this.cfg.dm_sender], ['receive_messages', this.cfg.dm_reader]] as const) {
+      if (!cfg || !accountId || dmTools.length > 0) continue;
+      const ready = this.dmSenderReady(accountId, cfg);
+      if (typeof ready !== 'string') {
+        states[cap] = { status: ready.status, reason: ready.reason };
+        continue;
+      }
+      const ep = this.requireAccountEndpoint(accountId);
+      if (!isEndpoint(ep)) {
+        states[cap] = { status: ep.status, reason: ep.reason };
+        continue;
+      }
+      if (!dmIdentity) {
+        try {
+          const tools = await this.tools(ep);
+          const unverified = dmToolNames(tools);
+          dmIdentity = unverified.length > 0 ? fail('REQUIRES_REVIEW', this.dmReviewReason(unverified))
+            : await this.runOnLane(ep.lane, () => this.dmSessionIdentity(ep, tools, this.resolveAccount(accountId)));
+        } catch (err) { dmIdentity = this.toFailure(ep, err); }
+      }
+      states[cap] = !dmIdentity.ok ? { status: dmIdentity.status, reason: dmIdentity.reason }
+        : { status: 'AVAILABLE', reason: cap === 'send_messages'
+          ? `由该账号自己的登录会话发送（实例 ${ready}）；配置不证明送达，必须取得有效回执`
+          : 'Opt-in known-customer reply reader configured; each read verifies sender identity and explicit customer scope' };
     }
     return buildReport(this.name, this.mode, accountId, this.clock, states);
   }
@@ -1222,12 +1232,8 @@ export class McpXhsProvider implements XhsProvider {
     const platformAccount = this.resolveAccount(accountId);
     if (!platformAccount) return fail('UNAVAILABLE', 'No platform account identity for inbox reader');
     const tools = await this.tools(ep).catch(() => []);
-    if (!tools.some((tool) => tool.name === 'check_login_status')) return fail('UNAVAILABLE', 'Inbox reader requires check_login_status');
     return this.runOnLane(ep.lane, async () => {
       try {
-        // Already holding the endpoint lane: calling the queued wrapper here would deadlock.
-        const login = await ep.client.callTool('check_login_status', {});
-        if (login.isError || !parseLoginStatusText(login.text).logged_in) return fail('REQUIRES_AUTH', 'Inbox reader requires a fresh authenticated session');
         const sender = await this.dmSessionIdentity(ep, tools, platformAccount);
         if (!sender.ok) return sender;
         const peers = this.resolveInboxPeers(accountId);
@@ -1265,11 +1271,8 @@ export class McpXhsProvider implements XhsProvider {
     const ep = this.requireAccountEndpoint(accountId);
     if (!isEndpoint(ep)) return ep;
     const tools = await this.tools(ep).catch(() => []);
-    if (!tools.some((tool) => tool.name === 'check_login_status')) return fail('UNAVAILABLE', 'DM sending requires check_login_status');
     const outcome = await this.runOnLane(ep.lane, async () => {
       try {
-        const login = await ep.client.callTool('check_login_status', {});
-        if (login.isError || !parseLoginStatusText(login.text).logged_in) return fail('REQUIRES_AUTH', 'DM sending requires a fresh authenticated session');
         const sender = await this.dmSessionIdentity(ep, tools, this.resolveAccount(accountId));
         if (!sender.ok) return sender;
         return await this.runDmSend({
@@ -1294,11 +1297,23 @@ export class McpXhsProvider implements XhsProvider {
 
   /** Caller holds the endpoint lane; use the raw client to avoid recursively queueing on it. */
   private async dmSessionIdentity(ep: Endpoint, tools: McpToolInfo[], configuredAccount: string | null): Promise<ProviderResult<string>> {
+    if (!configuredAccount) return fail('UNAVAILABLE', 'No platform account identity for DM transport');
     const tool = tools.some((item) => item.name === 'get_my_identity') ? 'get_my_identity' : 'get_my_profile';
     if (!tools.some((item) => item.name === tool)) return fail('UNAVAILABLE', 'DM transport requires a fresh own-session identity probe');
+    // The dedicated tool verifies authenticated own navigation and profile identity. The legacy
+    // CSS login probe is weaker evidence and must not veto it. Legacy profile tools still need both.
+    if (tool === 'get_my_profile') {
+      if (!tools.some((item) => item.name === 'check_login_status')) return fail('UNAVAILABLE', 'DM transport requires check_login_status for legacy profiles');
+      const login = await ep.client.callTool('check_login_status', {});
+      if (login.isError || !parseLoginStatusText(login.text).logged_in) return fail('REQUIRES_AUTH', 'DM transport requires a fresh authenticated session');
+    }
     const response = await ep.client.callTool(tool, tool === 'get_my_profile' ? { tab: 'note' } : {});
     if (response.isError) return fail('REQUIRES_AUTH', 'DM transport could not verify the sender identity');
-    const uid = identityFromMyProfile(parseToolJson(response.text)).platform_user_id;
+    const payload = parseToolJson(response.text);
+    const root = Array.isArray(payload) ? {} : isObject(payload.userBasicInfo) ? payload : obj(payload.data);
+    // Never substitute a note author for a missing/malformed authoritative own UID.
+    const uid = tool === 'get_my_identity' ? strOrNull(root.userId) : identityFromMyProfile(payload).platform_user_id;
+    if (tool === 'get_my_identity' && !strOrNull(obj(root.userBasicInfo).nickname)) return fail('REQUIRES_AUTH', 'DM transport requires authenticated own-profile details');
     if (!uid || !/^[a-f0-9]{24}$/.test(uid)) return fail('REQUIRES_AUTH', 'DM transport requires a verified platform sender UID');
     // Existing accounts may use an app-generated label; only real UIDs can be compared to the session.
     if (configuredAccount && /^[a-f0-9]{24}$/.test(configuredAccount) && configuredAccount !== uid) {

@@ -50,6 +50,7 @@ const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk
 type Handler = (args: Record<string, unknown>) => RawResult;
 interface Server {
   loggedIn: boolean;
+  tools?: string[];
   down?: boolean;
   handlers: Record<string, Handler>;
 }
@@ -66,7 +67,7 @@ function network(servers: Record<string, Server>) {
     if (body.id === undefined) return new Response(null, { status: 202 });
     const reply = (result: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }), { status: 200, headers: { 'content-type': 'application/json' } });
     if (body.method === 'initialize') return reply({ protocolVersion: '2025-06-18', serverInfo: { name: 'xiaohongshu-mcp' }, capabilities: {} });
-    if (body.method === 'tools/list') return reply({ tools: TOOLS.map((name) => ({ name })) });
+    if (body.method === 'tools/list') return reply({ tools: (server.tools ?? TOOLS).map((name) => ({ name })) });
     const tool = String(body.params.name);
     const args = (body.params.arguments ?? {}) as Record<string, unknown>;
     calls.push({ url, tool, args });
@@ -958,6 +959,177 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
   }
   const capabilityOf = async (provider: McpXhsProvider, accountId: string) => (await provider.capabilities(accountId)).capabilities.send_messages;
 
+  const ownUid = '687f3220000000001d00a4e4';
+  const peerUid = '5a5ad21f4eacab4fe4b19852';
+  const ownIdentity = { userId: ownUid, userBasicInfo: { nickname: 'Own account' }, feeds: [] };
+
+  it('uses fresh authoritative identity for both helpers despite false legacy login; capabilities agree without authorizing public reads', async () => {
+    const f = fixture();
+    let reads = 0;
+    const { provider, net } = setup({ [I3]: {
+      loggedIn: false, tools: [...TOOLS, 'get_my_identity'],
+      handlers: { get_my_identity: () => text(JSON.stringify(ownIdentity)) },
+    } }, {
+      cfg: { dm_sender: f.cfg, dm_reader: f.cfg }, runDmSend: f.runner,
+      runDmRead: async (req) => {
+        reads++;
+        assert.equal(req.senderPlatformUserId, ownUid);
+        assert.deepEqual(req.peerPlatformUserIds, [peerUid]);
+        return { ok: true, senderPlatformUserId: ownUid, messages: [] };
+      },
+    });
+    const report = await provider.capabilities('xhs-hz-i3');
+    assert.equal(report.capabilities.send_messages.status, 'AVAILABLE');
+    assert.equal(report.capabilities.receive_messages.status, 'AVAILABLE');
+    assert.match(report.capabilities.send_messages.reason, /必须取得有效回执/);
+    assert.equal(report.capabilities.search_public_content.status, 'REQUIRES_AUTH');
+    assert.equal(report.capabilities.publish_content.status, 'REQUIRES_AUTH');
+    assert.equal(net.count('get_my_identity'), 1, 'one fresh identity shared by the capability projections');
+    const loginChecks = net.count('check_login_status');
+    const send = await provider.sendMessage('xhs-hz-i3', peerUid, 'hello');
+    assert.ok(send.ok && send.data.provider_message_id === 'xhs-dm:bubble-9');
+    assert.ok((await provider.listInboundMessages('xhs-hz-i3', null)).ok);
+    assert.equal(f.requests[0].senderPlatformUserId, ownUid);
+    assert.equal(reads, 1);
+    assert.equal(net.count('get_my_identity'), 3, 'actual operations always reverify identity');
+    assert.equal(net.count('check_login_status'), loginChecks, 'DM operations never consult weaker CSS evidence');
+    assert.equal(net.count('get_my_profile'), 0);
+    assert.equal((await provider.searchNotes('hello', {}, 'xhs-hz-i3')).ok, false);
+    assert.equal(net.count('search_feeds'), 0);
+  });
+
+  it('dedicated identity needs no legacy login tool and is never reused after a successful operation', async () => {
+    const f = fixture();
+    let identity = text(JSON.stringify(ownIdentity));
+    const { provider, net } = setup({ [I3]: {
+      loggedIn: false, tools: ['get_my_identity'], handlers: { get_my_identity: () => identity },
+    } }, { cfg: { dm_sender: f.cfg, dm_reader: f.cfg }, runDmSend: f.runner });
+    assert.equal((await provider.capabilities('xhs-hz-i3')).capabilities.send_messages.status, 'AVAILABLE');
+    assert.ok((await provider.sendMessage('xhs-hz-i3', peerUid, 'hello')).ok);
+    identity = text('{}');
+    assert.equal((await provider.sendMessage('xhs-hz-i3', peerUid, 'hello')).ok, false);
+    assert.equal((await provider.listInboundMessages('xhs-hz-i3', null)).ok, false);
+    const report = await provider.capabilities('xhs-hz-i3');
+    assert.equal(report.capabilities.send_messages.status, 'REQUIRES_AUTH');
+    assert.equal(report.capabilities.receive_messages.status, 'REQUIRES_AUTH');
+    assert.equal(f.requests.length, 1);
+    assert.equal(net.count('check_login_status'), 0);
+    assert.equal(net.count('get_my_identity'), 5);
+  });
+
+  it('authoritative identity failures never fall back to a logged-in legacy profile or note author', async () => {
+    const cases: Handler[] = [
+      () => text('{}'),
+      () => text(JSON.stringify(MY_PROFILE)), // A note author is not the authoritative own UID.
+      () => text(JSON.stringify({ ...MY_PROFILE, userId: 'synthetic' })),
+      () => text(JSON.stringify({ userId: ownUid })),
+      () => text(JSON.stringify(ownIdentity), true),
+      () => text('invalid JSON'),
+      () => { throw new Error('identity transport unavailable'); },
+    ];
+    for (const getIdentity of cases) {
+      const f = fixture();
+      let reads = 0;
+      const { provider, net } = setup({ [I3]: {
+        loggedIn: true, tools: [...TOOLS, 'get_my_identity'],
+        handlers: { get_my_identity: getIdentity, get_my_profile: () => text(JSON.stringify(MY_PROFILE)) },
+      } }, { cfg: { dm_sender: f.cfg, dm_reader: f.cfg }, runDmSend: f.runner,
+        runDmRead: async () => { reads++; throw new Error('must not run'); } });
+      const report = await provider.capabilities('xhs-hz-i3');
+      const send = await provider.sendMessage('xhs-hz-i3', peerUid, 'hello');
+      const read = await provider.listInboundMessages('xhs-hz-i3', null);
+      assert.ok(!send.ok && !read.ok);
+      assert.equal(report.capabilities.send_messages.status, send.status);
+      assert.equal(report.capabilities.receive_messages.status, read.status);
+      assert.equal(net.count('get_my_profile'), 0);
+      assert.equal(f.requests.length, 0);
+      assert.equal(reads, 0);
+    }
+  });
+
+  it('authoritative identity mismatch blocks both helpers and capability eligibility', async () => {
+    const f = fixture();
+    const { provider } = setup({ [I3]: {
+      loggedIn: true, tools: [...TOOLS, 'get_my_identity'], handlers: { get_my_identity: () => text(JSON.stringify(ownIdentity)) },
+    } }, {
+      cfg: { account_endpoints: {}, dm_sender: f.cfg, dm_reader: f.cfg, instance_pool: { 'xhs-hz-i3': { url: I3 } } },
+      resolveEndpoint: () => ({ url: I3 }), resolveAccount: () => 'aaaaaaaaaaaaaaaaaaaaaaaa', runDmSend: f.runner,
+      runDmRead: async () => { throw new Error('must not run'); },
+    });
+    const report = await provider.capabilities('internal');
+    for (const cap of ['send_messages', 'receive_messages'] as const) {
+      assert.equal(report.capabilities[cap].status, 'REQUIRES_AUTH');
+      assert.match(report.capabilities[cap].reason, /identity mismatch/);
+    }
+    for (const result of [await provider.sendMessage('internal', peerUid, 'hello'), await provider.listInboundMessages('internal', null)]) {
+      assert.ok(!result.ok && result.status === 'REQUIRES_AUTH');
+      assert.match(result.reason, /identity mismatch/);
+    }
+    assert.equal(f.requests.length, 0);
+  });
+
+  it('legacy connectors require both a fresh login check and a valid own-profile identity for capabilities and helpers', async () => {
+    for (const tools of [['get_my_profile'], ['check_login_status'], ['check_login_status', 'get_my_profile']]) {
+      const f = fixture();
+      const { provider } = setup({ [I3]: { loggedIn: true, tools, handlers: { get_my_profile: () => text('{}') } } }, {
+        cfg: { dm_sender: f.cfg, dm_reader: f.cfg }, runDmSend: f.runner,
+        runDmRead: async () => { throw new Error('must not run'); },
+      });
+      const report = await provider.capabilities('xhs-hz-i3');
+      const send = await provider.sendMessage('xhs-hz-i3', peerUid, 'hello');
+      const read = await provider.listInboundMessages('xhs-hz-i3', null);
+      assert.ok(!send.ok && !read.ok);
+      assert.equal(report.capabilities.send_messages.status, send.status);
+      assert.equal(report.capabilities.receive_messages.status, read.status);
+      assert.equal(f.requests.length, 0);
+    }
+  });
+
+  it('identity-first transport preserves reader participant guards and uncertain-send receipts', async () => {
+    const f = fixture({ state: 'unknown', message_id: null, peer_avatar_url: null, detail: 'receipt not confirmed' });
+    let wrongSender = true;
+    const { provider } = setup({ [I3]: {
+      loggedIn: false, tools: ['get_my_identity'], handlers: { get_my_identity: () => text(JSON.stringify(ownIdentity)) },
+    } }, {
+      cfg: { dm_sender: f.cfg, dm_reader: f.cfg }, runDmSend: f.runner,
+      runDmRead: async (req) => ({ ok: true, senderPlatformUserId: wrongSender ? peerUid : ownUid, messages: [{
+        account_id: req.accountId, provider_message_id: 'outside', from_user_id: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+        from_nickname: null, content: 'unexpected', sent_at: '2026-11-02T12:00:00.000Z',
+      }] }),
+    });
+    assert.equal((await provider.listInboundMessages('xhs-hz-i3', null)).ok, false);
+    wrongSender = false;
+    assert.equal((await provider.listInboundMessages('xhs-hz-i3', null)).ok, false);
+    const send = await provider.sendMessage('xhs-hz-i3', peerUid, 'hello');
+    assert.ok(!send.ok && send.status === 'REQUIRES_REVIEW' && !send.retryable);
+    assert.match(send.reason, new RegExp(DM_SEND_UNKNOWN_MARK));
+    assert.equal(f.requests.length, 1, 'no retry on missing receipt');
+  });
+
+  it('a failing CSS probe cannot veto authoritative DM capability, but unverified DM tools still do', async () => {
+    for (const unverified of [false, true]) {
+      const f = fixture();
+      const { provider, net } = setup({ [I3]: {
+        loggedIn: false, tools: [...TOOLS, 'get_my_identity', ...(unverified ? ['send_dm'] : [])], handlers: {
+          check_login_status: () => { throw new Error('CSS probe failed'); },
+          get_my_identity: () => text(JSON.stringify(ownIdentity)),
+        },
+      } }, { cfg: { dm_sender: f.cfg, dm_reader: f.cfg }, runDmSend: f.runner });
+      const report = await provider.capabilities('xhs-hz-i3');
+      for (const cap of ['send_messages', 'receive_messages'] as const) {
+        assert.equal(report.capabilities[cap].status, unverified ? 'REQUIRES_REVIEW' : 'AVAILABLE');
+      }
+      if (unverified) {
+        const send = await provider.sendMessage('xhs-hz-i3', peerUid, 'hello');
+        const read = await provider.listInboundMessages('xhs-hz-i3', null);
+        assert.ok(!send.ok && send.status === 'REQUIRES_REVIEW');
+        assert.ok(!read.ok && read.status === 'REQUIRES_REVIEW');
+      }
+      assert.equal(f.requests.length, 0);
+      assert.equal(net.count('send_dm'), 0);
+    }
+  });
+
   it('stays unavailable — with the documented reason — until a deployment opts in', async () => {
     const { provider } = setup({ [RESEARCH]: loggedOutServer(), [I3]: loggedOutServer() });
     const res = await provider.sendMessage('xhs-hz-i3', 'buyer-1', '您好');
@@ -1141,7 +1313,9 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
     let entered!: () => void;
     const started = new Promise<void>((resolve) => { entered = resolve; });
     const blocked = new Promise<void>((resolve) => { release = resolve; });
-    const { provider, net } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, {
+    const { provider, net } = setup({ [I3]: { loggedIn: false, tools: [...TOOLS, 'get_my_identity'], handlers: {
+      get_my_identity: () => text(JSON.stringify(ownIdentity)), get_my_profile: () => text(JSON.stringify(MY_PROFILE)),
+    } } }, {
       cfg: { dm_reader: f.cfg, dm_sender: f.cfg }, runDmSend: f.runner,
       runDmRead: async (req) => { assert.equal(req.accountId, 'xhs-hz-i3'); assert.equal(req.senderPlatformUserId, '687f3220000000001d00a4e4'); entered(); await blocked; return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', messages: [] }; },
     });
