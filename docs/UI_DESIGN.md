@@ -142,6 +142,13 @@ never a raw id; a record with nothing readable shows its title alone. Plus the n
   left with the edit form under it, **资料素材** (描述, 卖点, 适合人群, 竞品对比, 常见问题, 选题角度) on the right — the same
   split the prompts use, so it is visible which half may become a number in customer-facing text. 数据来源 and
   更新时间 sit under the hero, and a trim with no stock says 当前没有可售库存 rather than showing nothing.
+  Optional **车系** is a human-supplied grouping label, separate from the model name:
+  canonical brand → explicit series → model → year → trim. The series filter narrows the current dealer/group
+  and operating-brand scope. Blank series remains unclassified and retains the existing model layout; the UI
+  never guesses a series from model names or reference images. Create/edit and import/export accept a nullable,
+  trimmed label of at most 40 characters (migration 22); omitted imports preserve the existing label, while
+  empty/null clears it. Series never supplies inventory, prices or new vehicle identity facts.
+
 - **消息中心 tabs** (对话页顶部): 私信 · 评论和@ · 赞和收藏 · 新增关注 — the same four places the app's 消息 page has, as
   underline tabs with the unhandled count (`tab-n`). A notification tab replaces the two-column inbox with one wide
   list (`.ntf`): avatar, nickname, kind pill, the platform's own wording (赞了你的笔记 / 开始关注你了), the comment as a

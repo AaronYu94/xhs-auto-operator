@@ -1188,7 +1188,7 @@ actions, then goal step evidence (mixed daily work with discovery is primarily p
 Unknown workflows and operational checks remain in “其他运营”. Compact current-work
 summaries deliberately retain their recent scope; history uses the separate paged endpoint.
 
-Vehicle catalog presentation (T11): `/vehicles` groups canonical brand → model → model_year → trim. `listVehicleCards` accepts additive `model` and `model_year` filters and scopes cards to dealer operating brands; `VehicleCard.inventory_recorded` reports whether any dealer inventory row exists, independently of sellable quantity. Materials remain independent of catalog/price/stock. No series field or migration is introduced.
+Vehicle catalog presentation (T11): `/vehicles` groups canonical brand → model → model_year → trim. `listVehicleCards` accepts additive `model` and `model_year` filters and scopes cards to dealer operating brands; `VehicleCard.inventory_recorded` reports whether any dealer inventory row exists, independently of sellable quantity. Materials remain independent of catalog/price/stock. Optional human-supplied series grouping is defined below; it does not change model identity or invent stock/price facts.
 
 Reply approval is review only and persists exact-content/account authority in audit. Explicit `sendReply` / POST `/api/messages/:id/send` rechecks current state after capabilities, reserves durably before submission, and shares account exclusion with outreach. Receipt-free or thrown/unknown submission is never retried; active reservations block review/edit/manual registration across runtimes. Manual registration reconciles an unknown result only after the submission has completed.
 

@@ -164,12 +164,22 @@ describe('independent Workers', () => {
     ctx.db.table('xhs_accounts').update(same.id, { duties: ['discovery'], mcp_endpoint_url: 'http://127.0.0.1:19002/mcp' });
     ctx.xhs.endpointInfo = id => ({ source: ctx.db.table('xhs_accounts').require(id).mcp_endpoint_url ? 'db' : 'none', url: ctx.db.table('xhs_accounts').require(id).mcp_endpoint_url ?? null });
     const ids: (string | null | undefined)[] = [];
-    ctx.xhs.capabilities = async id => { ids.push(id); return buildReport('test', 'none', id ?? null, ctx.clock, {}); };
-    await runDiscovery(ctx, { dealer_id: account.dealer_id }); assert.equal(ids.at(-1), same.id);
+    ctx.xhs.capabilities = async id => { ids.push(id); return buildReport('test', 'none', id ?? null, ctx.clock, { search_public_content: { status: 'AVAILABLE', reason: 'test-ready' } }); };
+    ctx.xhs.searchNotes = async () => ({ ok: true, data: [] });
+    const assertRouting = async (expected: string | null) => {
+      ids.length = 0;
+      const result = await runDiscovery(ctx, { dealer_id: account.dealer_id });
+      assert.equal(result.blocked, null);
+      assert.ok(result.runs.length > 0);
+      assert.ok(result.runs.every(run => run.status === 'SUCCEEDED'));
+      assert.ok(ids.length > 0);
+      assert.ok(ids.every(id => id === expected));
+    };
+    await assertRouting(same.id);
     ctx.db.table('xhs_accounts').update(same.id, { mcp_endpoint_url: null });
-    await runDiscovery(ctx, { dealer_id: account.dealer_id }); assert.equal(ids.at(-1), account.id);
+    await assertRouting(account.id);
     ctx.db.table('xhs_accounts').update(account.id, { mcp_endpoint_url: null });
-    await runDiscovery(ctx, { dealer_id: account.dealer_id }); assert.equal(ids.at(-1), null);
+    await assertRouting(null);
     ctx.db.close();
   });
   it('blocked discovery keeps original details, fails its workflow, and can be retried after configuration', async () => {
@@ -265,7 +275,7 @@ describe('independent Workers', () => {
     seedAssignment(ctx, { lead_id: lead.id, account_id: account.id });
     const accountsBefore = ctx.db.table('xhs_accounts').findMany();
     const assignmentsBefore = ctx.db.table('lead_assignments').findMany();
-    assert.equal(MIGRATIONS.at(-1)?.version, 21);
+    assert.ok(MIGRATIONS.some(migration => migration.version === 14));
     assert.deepEqual(ctx.db.migrate(), [14]); assert.deepEqual(ctx.db.migrate(), []);
     assert.deepEqual(ctx.db.table('xhs_accounts').findMany(), accountsBefore);
     assert.deepEqual(ctx.db.table('lead_assignments').findMany(), assignmentsBefore);
