@@ -35,3 +35,9 @@ Reviewed migration safety, synchronous capture, duplicate-hit branch, dealer che
 ## Limits / handoff
 
 Migration 21 is required before running the new reader. It intentionally cannot reconstruct previously unrecorded per-task search terms. A no-JavaScript form still submits normally; changing the task without JS requires choosing 全部搜索词 or correcting the visible retained term. Task selector population is restricted to relevant dealer tasks but currently unbounded within that category. Root owns final browser QA, screenshots, final full-suite rerun, and any authorized release. Root-owned screenshot files are excluded from this implementation commit.
+
+## Review fix round 1 — hidden goal intersection
+
+Confirmed and fixed the review finding: changing source tasks retained the previous hidden `goal_id`, which could intersect the selected task with an unrelated goal and incorrectly produce no results. The shipped task-change handler now clears both `goal_id` and `search_term`, including when selecting the all-task pool, before submitting. Dealer, tier, closed status, contact, brand, discovery date, and page-size predicates remain unchanged. Extracted the handler into `lead-filters-js.ts`, embedded directly in the workspace bundle, so its behavior can be executed without a full browser fixture.
+
+Regression executes the exact embedded handler in a VM, verifies unrelated change events do not submit, and inspects the request-submit payload for both another-goal-task and all-task selection. Fresh focused run: 9 tests passed (`lead-filters-js`, `lead-scope-navigation`, `navigation-context`, and integration `lead-task-results`). Typecheck and diff check passed. Root reported the preceding complete suite had 1721 passing tests and build passed; this follow-up has its own focused evidence above.

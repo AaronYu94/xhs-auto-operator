@@ -1,16 +1,11 @@
+import { LEAD_FILTERS_JS } from './lead-filters-js.ts';
 import { readFileSync } from 'node:fs';
 /** UI-only enhancements. API calls, payload collection and business transitions remain in assets.ts. */
 export const WORKSPACE_JS = String.raw`
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  document.addEventListener('change', event => {
-    if (!event.target.matches('[data-lead-task-filter]')) return;
-    const form = event.target.form;
-    const term = form?.elements.namedItem('search_term');
-    if (term) term.value = '';
-    form?.requestSubmit();
-  });
+${LEAD_FILTERS_JS}
   // A 「?」 bubble opens beside its mark; wherever that mark sits, the bubble is moved back inside the screen.
   document.addEventListener('toggle', event => {
     const hint = event.target;
