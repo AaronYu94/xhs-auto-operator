@@ -11,7 +11,7 @@
  * guarantees around sending: the ten pre-send guards still run, the daily limits still apply, and an outreach only
  * becomes SENT with a provider-confirmed message id — here, the message read back inside the conversation.
  *
- * Helper protocol: `<helper> -profile <url> [-dry-run]` with COOKIES_PATH and DM_TEXT in the environment. Its output
+ * Helper protocol: `<helper> -profile <url> -sender-uid <verified uid> [-dry-run]` with COOKIES_PATH and DM_TEXT in the environment. Its output
  * contains exactly one of SEND_OK / SEND_FAILED / SEND_UNKNOWN / DRYRUN_OK / DRYRUN_FAILED. An unknown outcome is
  * never retried: the message may have reached a real person.
  */
@@ -23,6 +23,8 @@ export interface DmSendRequest {
   cookiesPath: string;
   /** recipient's public profile url */
   profileUrl: string;
+  /** Fresh own-session platform UID, independently rechecked by the helper before typing. */
+  senderPlatformUserId: string;
   /** the reviewed message (passed through the environment, never in argv) */
   text: string;
   timeoutMs: number;
@@ -86,14 +88,14 @@ export function parseSenderOutput(output: string, exitCode: number | null): DmSe
 /** Run the helper as a child process; silence and process failure never prove delivery. */
 export const runDmSendHelper: DmSendRunner = (req) =>
   new Promise((resolve) => {
-    if (!Number.isSafeInteger(req.timeoutMs) || req.timeoutMs < 1 || req.timeoutMs > 2_147_483_647) {
-      resolve({ state: 'failed', message_id: null, peer_avatar_url: null, detail: '发送助手超时配置无效，尚未启动' });
+    if (!/^[a-f0-9]{24}$/.test(req.senderPlatformUserId) || !Number.isSafeInteger(req.timeoutMs) || req.timeoutMs < 1 || req.timeoutMs > 2_147_483_647) {
+      resolve({ state: 'failed', message_id: null, peer_avatar_url: null, detail: '发送助手身份或超时配置无效，尚未启动' });
       return;
     }
     const env: NodeJS.ProcessEnv = { ...process.env, COOKIES_PATH: req.cookiesPath, DM_TEXT: req.text };
     delete env.XHS_PROXY;
     delete env.XHS_FP_SEED;
-    const args = ['-profile', req.profileUrl, '-timeout', `${Math.ceil(req.timeoutMs / 1000)}s`];
+    const args = ['-profile', req.profileUrl, '-sender-uid', req.senderPlatformUserId, '-timeout', `${Math.ceil(req.timeoutMs / 1000)}s`];
     if (req.dryRun) args.push('-dry-run');
     let output = '';
     let bytes = 0;

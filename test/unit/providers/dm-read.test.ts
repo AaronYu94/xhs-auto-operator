@@ -2,17 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseReaderOutput, runDmReadHelper } from '../../../src/providers/xhs/dm-read.ts';
 import { xhsProviderConfigFromEnv } from '../../../src/providers/xhs/index.ts';
+const sender = '687f3220000000001d00a4e4';
 const account = 'platform-account';
 const message = { provider_message_id: '12345678', account_id: account, from_user_id: 'abcdef123456', from_nickname: null, content: '你好', sent_at: '2026-11-02T12:00:00.000Z' };
-const payload = (messages: unknown[] = [message]) => JSON.stringify({ version: 1, account_id: account, status: 'ok', messages });
+const payload = (messages: unknown[] = [message]) => JSON.stringify({ version: 1, account_id: account, sender_user_id: sender, status: 'ok', messages });
 test('reader only accepts complete v1 account-bound JSON and valid platform evidence', () => {
-  assert.deepEqual(parseReaderOutput(payload(), 0, account), { ok: true, messages: [message] });
-  assert.deepEqual(parseReaderOutput(payload([]), 0, account), { ok: true, messages: [] });
-  for (const raw of ['', 'debug\n' + payload(), payload() + payload(), '{}', payload([message, message]), payload([{ ...message, account_id: 'other' }]), payload([{ ...message, provider_message_id: '' }]), payload([{ ...message, from_user_id: 'bad id' }]), payload([{ ...message, sent_at: 'yesterday' }]), payload([{ ...message, sent_at: '2026-02-30T12:00:00.000Z' }]), payload([{ ...message, content: '' }])]) assert.equal(parseReaderOutput(raw, 0, account).ok, false, raw);
-  assert.equal(parseReaderOutput(payload(), 1, account).ok, false);
-  assert.equal(parseReaderOutput(payload(), 0, 'other').ok, false);
-  assert.equal(parseReaderOutput(' '.repeat(1024 * 1024 + 1), 0, account).ok, false);
-  assert.deepEqual(parseReaderOutput(JSON.stringify({ version: 1, account_id: account, status: 'requires_auth', reason: 'login required' }), 0, account), { ok: false, status: 'REQUIRES_AUTH', reason: 'login required' });
+  assert.deepEqual(parseReaderOutput(payload(), 0, account, sender), { ok: true, senderPlatformUserId: sender, messages: [message] });
+  assert.deepEqual(parseReaderOutput(payload([]), 0, account, sender), { ok: true, senderPlatformUserId: sender, messages: [] });
+  for (const raw of ['', 'debug\n' + payload(), payload() + payload(), '{}', payload([message, message]), payload([{ ...message, account_id: 'other' }]), payload([{ ...message, provider_message_id: '' }]), payload([{ ...message, from_user_id: 'bad id' }]), payload([{ ...message, sent_at: 'yesterday' }]), payload([{ ...message, sent_at: '2026-02-30T12:00:00.000Z' }]), payload([{ ...message, content: '' }])]) assert.equal(parseReaderOutput(raw, 0, account, sender).ok, false, raw);
+  for (const actual of [undefined, 'synthetic', 'aaaaaaaaaaaaaaaaaaaaaaaa']) {
+    const envelope = { ...JSON.parse(payload()), sender_user_id: actual };
+    assert.equal(parseReaderOutput(JSON.stringify(envelope), 0, account, sender).ok, false);
+  }
+  assert.equal(parseReaderOutput(payload(), 1, account, sender).ok, false);
+  assert.equal(parseReaderOutput(payload(), 0, 'other', sender).ok, false);
+  assert.equal(parseReaderOutput(' '.repeat(1024 * 1024 + 1), 0, account, sender).ok, false);
+  assert.deepEqual(parseReaderOutput(JSON.stringify({ version: 1, account_id: account, sender_user_id: sender, status: 'requires_auth', reason: 'login required' }), 0, account, sender), { ok: false, status: 'REQUIRES_AUTH', reason: 'login required' });
 });
 test('reader disabled by default and configured independently of sender', () => {
   const base = { XHS_PROVIDER: 'mcp' };
@@ -22,7 +27,7 @@ test('reader disabled by default and configured independently of sender', () => 
   assert.ok(enabled.kind === 'mcp'); assert.equal(enabled.mcp.dm_reader?.helper_path, '/bin/reader'); assert.equal(enabled.mcp.dm_sender, undefined);
 });
 test('missing process fails explicitly', async () => {
-  const result = await runDmReadHelper({ helperPath: '/missing-reader', cookiesPath: '/cookies', accountId: account, since: null, timeoutMs: 50 });
+  const result = await runDmReadHelper({ helperPath: '/missing-reader', cookiesPath: '/cookies', accountId: account, senderPlatformUserId: sender, since: null, timeoutMs: 50 });
   assert.equal(result.ok, false);
 });
 
@@ -40,11 +45,11 @@ test('process runner rejects oversize stdout, failure exit and uncooperative tim
     ] as const) {
       const helperPath = join(dir, name);
       writeFileSync(helperPath, `#!${process.execPath}\n${source}\n`); chmodSync(helperPath, 0o755);
-      const result = await runDmReadHelper({ helperPath, cookiesPath: '/cookies', accountId: account, since: null, timeoutMs });
+      const result = await runDmReadHelper({ helperPath, cookiesPath: '/cookies', accountId: account, senderPlatformUserId: sender, since: null, timeoutMs });
       assert.equal(result.ok, false, name);
     }
     const helperPath = join(dir, 'valid');
-    writeFileSync(helperPath, `#!${process.execPath}\nconsole.log(${JSON.stringify(payload([]))});\n`); chmodSync(helperPath, 0o755);
-    assert.deepEqual(await runDmReadHelper({ helperPath, cookiesPath: '/cookies', accountId: account, since: null, timeoutMs: 2000 }), { ok: true, messages: [] });
+    writeFileSync(helperPath, `#!${process.execPath}\nif(process.argv[process.argv.indexOf("-sender-uid")+1]!==${JSON.stringify(sender)})process.exit(2);console.log(${JSON.stringify(payload([]))});\n`); chmodSync(helperPath, 0o755);
+    assert.deepEqual(await runDmReadHelper({ helperPath, cookiesPath: '/cookies', accountId: account, senderPlatformUserId: sender, since: null, timeoutMs: 2000 }), { ok: true, senderPlatformUserId: sender, messages: [] });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

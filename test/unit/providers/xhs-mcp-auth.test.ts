@@ -42,7 +42,7 @@ const FEED = {
   noteCard: { displayTitle: '宝马i3值得买吗', user: { userId: 'kol-1', nickname: '电车老司机阿杰' }, interactInfo: { likedCount: '12' } },
 };
 const LOGGED_IN_TEXT = '✅ 已登录\n用户名: i3电车研究所\n\n你可以使用其他功能了。';
-const MY_PROFILE = { userBasicInfo: { nickname: 'i3电车研究所', redId: '950001' }, interactions: [], feeds: [{ ...FEED, id: 'own-1', noteCard: { ...FEED.noteCard, user: { userId: 'self-001', nickname: 'i3电车研究所' } } }] };
+const MY_PROFILE = { userBasicInfo: { nickname: 'i3电车研究所', redId: '950001' }, interactions: [], feeds: [{ ...FEED, id: 'own-1', noteCard: { ...FEED.noteCard, user: { userId: '687f3220000000001d00a4e4', nickname: 'i3电车研究所' } } }] };
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
 type Handler = (args: Record<string, unknown>) => RawResult;
@@ -270,7 +270,7 @@ describe('auth API', () => {
     assert.ok(s2.ok && s2.data.logged_in);
     if (s2.ok) {
       assert.equal(s2.data.username, 'i3电车研究所');
-      assert.equal(s2.data.platform_user_id, 'self-001');
+      assert.equal(s2.data.platform_user_id, '687f3220000000001d00a4e4');
       assert.equal(s2.data.red_id, '950001');
       assert.match(s2.data.detail, /verified via get_my_profile/);
       assert.equal(s2.data.profile?.nickname, 'i3电车研究所');
@@ -289,7 +289,7 @@ describe('auth API', () => {
     const status = await provider.auth.status('xhs-hz-i3');
     assert.ok(status.ok && status.data.logged_in);
     if (status.ok) {
-      assert.equal(status.data.platform_user_id, 'self-001');
+      assert.equal(status.data.platform_user_id, '687f3220000000001d00a4e4');
       assert.equal(status.data.red_id, '950001');
       assert.match(status.data.detail, /verified via get_my_profile/);
     }
@@ -443,7 +443,7 @@ describe('DB-configured endpoints', () => {
   });
 
   it('identityFromMyProfile reads redId and the user id of own notes', () => {
-    assert.deepEqual(identityFromMyProfile(MY_PROFILE), { nickname: 'i3电车研究所', red_id: '950001', platform_user_id: 'self-001' });
+    assert.deepEqual(identityFromMyProfile(MY_PROFILE), { nickname: 'i3电车研究所', red_id: '950001', platform_user_id: '687f3220000000001d00a4e4' });
     assert.deepEqual(identityFromMyProfile({ data: { userBasicInfo: { nickname: 'n' }, feeds: [] } }), { nickname: 'n', red_id: null, platform_user_id: null });
   });
 });
@@ -506,7 +506,7 @@ describe('one call at a time per instance', () => {
     const server: Server = { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } };
     const { provider, net } = setup({ [I3]: server });
     const all = await Promise.all([provider.auth.status('xhs-hz-i3'), provider.auth.status('xhs-hz-i3'), provider.auth.status('xhs-hz-i3')]);
-    assert.ok(all.every((r) => r.ok && r.data.logged_in && r.data.platform_user_id === 'self-001'));
+    assert.ok(all.every((r) => r.ok && r.data.logged_in && r.data.platform_user_id === '687f3220000000001d00a4e4'));
     assert.equal(net.count('check_login_status'), 1);
     assert.equal(net.count('get_my_profile'), 1);
     await provider.auth.status('xhs-hz-i3');
@@ -553,7 +553,7 @@ describe('pending login', () => {
     await provider.auth.loginQrcode('xhs-hz-i3');
     server.loggedIn = true;
     const s = await provider.auth.status('xhs-hz-i3');
-    assert.ok(s.ok && s.data.logged_in && s.data.platform_user_id === 'self-001');
+    assert.ok(s.ok && s.data.logged_in && s.data.platform_user_id === '687f3220000000001d00a4e4');
     server.loggedIn = false; // logged out again later: back to the normal stale-selector verification
     await provider.auth.status('xhs-hz-i3');
     assert.equal(net.count('get_my_profile'), 2);
@@ -965,7 +965,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
 
   it('sends through the account’s own cookies and only reports SENT with the id read back in the conversation', async () => {
     const f = fixture();
-    const { provider } = setup({ [RESEARCH]: loggedOutServer(), [I3]: { loggedIn: true, handlers: {} } }, { cfg: { dm_sender: f.cfg }, runDmSend: f.runner });
+    const { provider } = setup({ [RESEARCH]: loggedOutServer(), [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, { cfg: { dm_sender: f.cfg }, runDmSend: f.runner });
     const cap = await capabilityOf(provider, 'xhs-hz-i3');
     assert.equal(cap?.status, 'AVAILABLE');
     assert.match(cap?.reason ?? '', /自己的登录会话/);
@@ -973,8 +973,9 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
     const res = await provider.sendMessage('xhs-hz-i3', 'buyer-1', '  您好，看到您在看宝马i3  ');
     assert.ok(res.ok);
     if (res.ok) assert.equal(res.data.provider_message_id, 'xhs-dm:bubble-9');
-    assert.deepEqual(f.requests.map((r) => ({ cookies: r.cookiesPath, profile: r.profileUrl, text: r.text })), [
+    assert.deepEqual(f.requests.map((r) => ({ sender: r.senderPlatformUserId, cookies: r.cookiesPath, profile: r.profileUrl, text: r.text })), [
       {
+        sender: '687f3220000000001d00a4e4',
         cookies: join(f.dataDir, 'xhs-hz-i3', 'cookies.json'),
         profile: 'https://www.xiaohongshu.com/user/profile/buyer-1',
         text: '您好，看到您在看宝马i3',
@@ -984,13 +985,13 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
 
   it('an unknown outcome is REQUIRES_REVIEW and never retryable; a pre-send failure may be retried', async () => {
     const unknown = fixture({ state: 'unknown', message_id: null, peer_avatar_url: null, detail: '提交后未能在会话中读回' });
-    const a = setup({ [RESEARCH]: loggedOutServer(), [I3]: { loggedIn: true, handlers: {} } }, { cfg: { dm_sender: unknown.cfg }, runDmSend: unknown.runner });
+    const a = setup({ [RESEARCH]: loggedOutServer(), [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, { cfg: { dm_sender: unknown.cfg }, runDmSend: unknown.runner });
     const r1 = await a.provider.sendMessage('xhs-hz-i3', 'buyer-1', '您好');
     assert.ok(!r1.ok && r1.status === 'REQUIRES_REVIEW' && r1.retryable === false);
     if (!r1.ok) assert.match(r1.reason, new RegExp(DM_SEND_UNKNOWN_MARK));
 
     const failed = fixture({ state: 'failed', message_id: null, peer_avatar_url: null, detail: '主页上没有私信入口' });
-    const b = setup({ [RESEARCH]: loggedOutServer(), [I3]: { loggedIn: true, handlers: {} } }, { cfg: { dm_sender: failed.cfg }, runDmSend: failed.runner });
+    const b = setup({ [RESEARCH]: loggedOutServer(), [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, { cfg: { dm_sender: failed.cfg }, runDmSend: failed.runner });
     const r2 = await b.provider.sendMessage('xhs-hz-i3', 'buyer-1', '您好');
     assert.ok(!r2.ok && r2.status === 'UNAVAILABLE' && r2.retryable === true, 'nothing was sent: this one may be tried again');
   });
@@ -1017,9 +1018,9 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
 
   it('expired login prevents both configured helpers despite existing cookies', async () => {
     const f = fixture();
-    const server = { loggedIn: true, handlers: {} };
+    const server = { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } };
     let reads = 0;
-    const { provider } = setup({ [I3]: server }, { cfg: { dm_sender: f.cfg, dm_reader: f.cfg }, runDmSend: f.runner, runDmRead: async () => { reads++; return { ok: true, messages: [] }; } });
+    const { provider } = setup({ [I3]: server }, { cfg: { dm_sender: f.cfg, dm_reader: f.cfg }, runDmSend: f.runner, runDmRead: async () => { reads++; return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', messages: [] }; } });
     assert.equal((await provider.capabilities('xhs-hz-i3')).capabilities.receive_messages?.status, 'AVAILABLE');
     server.loggedIn = false;
     const send = await provider.sendMessage('xhs-hz-i3', 'buyer', 'hello');
@@ -1031,17 +1032,59 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
 
   it('maps validated platform inbox identity back to the internal account id', async () => {
     const f = fixture();
-    const { provider } = setup({ [I3]: { loggedIn: true, handlers: {} } }, {
+    const { provider } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, {
       cfg: { dm_reader: f.cfg }, resolveAccount: (id) => id === 'acc_internal' ? 'xhs-hz-i3' : null,
       runDmRead: async (req) => {
-        assert.equal(req.accountId, 'xhs-hz-i3');
-        return { ok: true, messages: [{ account_id: req.accountId, provider_message_id: 'msg-platform-123', from_user_id: 'buyer-456', from_nickname: null, content: '你好', sent_at: '2026-11-02T12:00:00.000Z' }] };
+        assert.equal(req.accountId, 'xhs-hz-i3'); assert.equal(req.senderPlatformUserId, '687f3220000000001d00a4e4');
+        return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', messages: [{ account_id: req.accountId, provider_message_id: 'msg-platform-123', from_user_id: 'buyer-456', from_nickname: null, content: '你好', sent_at: '2026-11-02T12:00:00.000Z' }] };
       },
     });
     const result = await provider.listInboundMessages('acc_internal', null);
     assert.ok(result.ok);
     assert.equal(result.data[0].account_id, 'acc_internal');
     assert.equal(result.data[0].provider_message_id, 'msg-platform-123');
+  });
+
+  it('refuses both helpers when own-session identity is missing, malformed, or an error', async () => {
+    for (const response of [text('{}'), text(JSON.stringify({ userBasicInfo: {}, userId: 'synthetic' })), text(JSON.stringify(MY_PROFILE), true), text('invalid JSON')]) {
+      const f = fixture();
+      let reads = 0;
+      const { provider } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => response } } }, {
+        cfg: { dm_sender: f.cfg, dm_reader: f.cfg }, runDmSend: f.runner,
+        runDmRead: async () => { reads++; return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', messages: [] }; },
+      });
+      assert.equal((await provider.sendMessage('xhs-hz-i3', 'buyer', 'hello')).ok, false);
+      assert.equal((await provider.listInboundMessages('xhs-hz-i3', null)).ok, false);
+      assert.equal(f.requests.length, 0);
+      assert.equal(reads, 0);
+    }
+  });
+
+  it('refuses a real configured UID that differs from the freshly authenticated sender', async () => {
+    const f = fixture();
+    let reads = 0;
+    const { provider } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, {
+      cfg: { account_endpoints: {}, dm_sender: f.cfg, dm_reader: f.cfg, instance_pool: { 'xhs-hz-i3': { url: I3 } } },
+      resolveEndpoint: () => ({ url: I3 }), resolveAccount: () => 'aaaaaaaaaaaaaaaaaaaaaaaa',
+      runDmSend: f.runner,
+      runDmRead: async () => { reads++; return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', messages: [] }; },
+    });
+    for (const result of [await provider.sendMessage('internal', 'buyer', 'hello'), await provider.listInboundMessages('internal', null)]) {
+      assert.ok(!result.ok && result.status === 'REQUIRES_AUTH');
+      assert.match(result.reason, /identity mismatch/);
+    }
+    assert.equal(reads, 0);
+    assert.equal(f.requests.length, 0);
+  });
+
+  it('rejects reader evidence from another session even for the same configured account label', async () => {
+    const f = fixture();
+    const { provider } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, {
+      cfg: { dm_reader: f.cfg },
+      runDmRead: async () => ({ ok: true, senderPlatformUserId: 'aaaaaaaaaaaaaaaaaaaaaaaa', messages: [] }),
+    });
+    const result = await provider.listInboundMessages('xhs-hz-i3', null);
+    assert.ok(!result.ok && result.status === 'UNAVAILABLE');
   });
 
   it('logged-in-looking error response never invokes the sender', async () => {
@@ -1058,9 +1101,9 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
     let entered!: () => void;
     const started = new Promise<void>((resolve) => { entered = resolve; });
     const blocked = new Promise<void>((resolve) => { release = resolve; });
-    const { provider, net } = setup({ [I3]: { loggedIn: true, handlers: {} } }, {
+    const { provider, net } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, {
       cfg: { dm_reader: f.cfg, dm_sender: f.cfg }, runDmSend: f.runner,
-      runDmRead: async (req) => { assert.equal(req.accountId, 'xhs-hz-i3'); entered(); await blocked; return { ok: true, messages: [] }; },
+      runDmRead: async (req) => { assert.equal(req.accountId, 'xhs-hz-i3'); assert.equal(req.senderPlatformUserId, '687f3220000000001d00a4e4'); entered(); await blocked; return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', messages: [] }; },
     });
     const reading = provider.listInboundMessages('xhs-hz-i3', null);
     await started;

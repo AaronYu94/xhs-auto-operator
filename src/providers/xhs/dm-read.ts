@@ -5,12 +5,14 @@ import type { XhsInboundMessage } from './types.ts';
 export interface DmReadRequest {
   helperPath: string;
   cookiesPath: string;
-  /** Expected platform account identity, never the internal database id. */
+  /** Configured account label (may be synthetic), never the internal database id. */
   accountId: string;
+  /** Fresh own-session platform UID; helper must recheck it and return sender_user_id. */
+  senderPlatformUserId: string;
   since: string | null;
   timeoutMs: number;
 }
-export type DmReadOutcome = { ok: true; messages: XhsInboundMessage[] } | { ok: false; status: 'UNAVAILABLE' | 'REQUIRES_AUTH'; reason: string };
+export type DmReadOutcome = { ok: true; senderPlatformUserId: string; messages: XhsInboundMessage[] } | { ok: false; status: 'UNAVAILABLE' | 'REQUIRES_AUTH'; reason: string };
 export type DmReadRunner = (request: DmReadRequest) => Promise<DmReadOutcome>;
 export const DEFAULT_DM_READ_TIMEOUT_MS = 120_000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -22,13 +24,13 @@ const timestamp = (value: unknown): value is string => {
   return Number.isFinite(ms) && ms > 0 && new Date(ms).toISOString() === value.replace(/(?<=:\d{2})Z$/, '.000Z');
 };
 /** Stdout is exactly one complete JSON result. Stderr never supplies evidence. */
-export function parseReaderOutput(output: string, exitCode: number | null, accountId: string): DmReadOutcome {
+export function parseReaderOutput(output: string, exitCode: number | null, accountId: string, senderPlatformUserId: string): DmReadOutcome {
   if (exitCode !== 0 || Buffer.byteLength(output) > MAX_OUTPUT_BYTES) return failed('Inbox reader exited unsuccessfully or exceeded its output limit');
   let result: unknown;
   try { result = JSON.parse(output); } catch { return failed('Inbox reader returned invalid JSON'); }
   if (!result || typeof result !== 'object' || Array.isArray(result)) return failed('Inbox reader returned an invalid envelope');
   const r = result as Record<string, unknown>;
-  if (r.version !== 1 || !id(accountId) || r.account_id !== accountId) return failed('Inbox reader protocol or account identity mismatch');
+  if (r.version !== 1 || !id(accountId) || r.account_id !== accountId || !/^[a-f0-9]{24}$/.test(senderPlatformUserId) || r.sender_user_id !== senderPlatformUserId) return failed('Inbox reader protocol or account identity mismatch');
   if (r.status === 'requires_auth' || r.status === 'unavailable') {
     if (typeof r.reason !== 'string' || !r.reason.trim() || 'messages' in r) return failed('Inbox reader returned an invalid failure');
     return { ok: false, status: r.status === 'requires_auth' ? 'REQUIRES_AUTH' : 'UNAVAILABLE', reason: r.reason.slice(0, 300) };
@@ -43,17 +45,17 @@ export function parseReaderOutput(output: string, exitCode: number | null, accou
       || seen.has(m.provider_message_id)) return failed('Inbox reader returned invalid or duplicate message evidence');
     seen.add(m.provider_message_id);
   }
-  return { ok: true, messages: r.messages as XhsInboundMessage[] };
+  return { ok: true, senderPlatformUserId, messages: r.messages as XhsInboundMessage[] };
 }
 
 /** Bounded wall-clock deadline, including children holding inherited stdout open. Never throws. */
 export const runDmReadHelper: DmReadRunner = (req) => new Promise((resolve) => {
-  if (!Number.isSafeInteger(req.timeoutMs) || req.timeoutMs < 1 || req.timeoutMs > 2_147_483_647 || !id(req.accountId) || (req.since !== null && !timestamp(req.since))) {
+  if (!/^[a-f0-9]{24}$/.test(req.senderPlatformUserId) || !Number.isSafeInteger(req.timeoutMs) || req.timeoutMs < 1 || req.timeoutMs > 2_147_483_647 || !id(req.accountId) || (req.since !== null && !timestamp(req.since))) {
     resolve(failed('Invalid inbox reader request')); return;
   }
   const env: NodeJS.ProcessEnv = { ...process.env, COOKIES_PATH: req.cookiesPath, XHS_ACCOUNT_ID: req.accountId };
   delete env.XHS_PROXY; delete env.XHS_FP_SEED;
-  const args = ['-account-id', req.accountId, '-timeout', `${Math.ceil(req.timeoutMs / 1000)}s`];
+  const args = ['-account-id', req.accountId, '-sender-uid', req.senderPlatformUserId, '-timeout', `${Math.ceil(req.timeoutMs / 1000)}s`];
   if (req.since !== null) args.push('-since', req.since);
   let settled = false;
   let output = '';
@@ -86,5 +88,5 @@ export const runDmReadHelper: DmReadRunner = (req) => new Promise((resolve) => {
     if (bytes > MAX_OUTPUT_BYTES) stop('Inbox reader output limit exceeded');
   });
   child.on('error', () => done(failed('Unable to start inbox reader')));
-  child.on('close', (code) => done(parseReaderOutput(output, code, req.accountId)));
+  child.on('close', (code) => done(parseReaderOutput(output, code, req.accountId, req.senderPlatformUserId)));
 });

@@ -1214,9 +1214,11 @@ export class McpXhsProvider implements XhsProvider {
         // Already holding the endpoint lane: calling the queued wrapper here would deadlock.
         const login = await ep.client.callTool('check_login_status', {});
         if (login.isError || !parseLoginStatusText(login.text).logged_in) return fail('REQUIRES_AUTH', 'Inbox reader requires a fresh authenticated session');
-        const outcome = await this.runDmRead({ helperPath: cfg.helper_path, cookiesPath: join(cfg.data_dir, ready, 'cookies.json'), accountId: platformAccount, since, timeoutMs: cfg.timeout_ms ?? DEFAULT_DM_READ_TIMEOUT_MS });
+        const sender = await this.dmSessionIdentity(ep, tools, platformAccount);
+        if (!sender.ok) return sender;
+        const outcome = await this.runDmRead({ senderPlatformUserId: sender.data, helperPath: cfg.helper_path, cookiesPath: join(cfg.data_dir, ready, 'cookies.json'), accountId: platformAccount, since, timeoutMs: cfg.timeout_ms ?? DEFAULT_DM_READ_TIMEOUT_MS });
         if (!outcome.ok) return fail(outcome.status, outcome.reason);
-        if (outcome.messages.some((message) => message.account_id !== platformAccount)) return fail('UNAVAILABLE', 'Inbox reader account identity mismatch');
+        if (outcome.senderPlatformUserId !== sender.data || outcome.messages.some((message) => message.account_id !== platformAccount)) return fail('UNAVAILABLE', 'Inbox reader account identity mismatch');
         // The helper validates platform identity; the provider API uses the caller’s internal account id.
         return { ok: true, data: outcome.messages.map((message) => ({ ...message, account_id: accountId })) };
       } catch (err) { return this.toFailure(ep, err); }
@@ -1250,14 +1252,17 @@ export class McpXhsProvider implements XhsProvider {
       try {
         const login = await ep.client.callTool('check_login_status', {});
         if (login.isError || !parseLoginStatusText(login.text).logged_in) return fail('REQUIRES_AUTH', 'DM sending requires a fresh authenticated session');
+        const sender = await this.dmSessionIdentity(ep, tools, this.resolveAccount(accountId));
+        if (!sender.ok) return sender;
+        return await this.runDmSend({
+          senderPlatformUserId: sender.data,
+          helperPath: cfg.helper_path,
+          cookiesPath: join(cfg.data_dir, ready, 'cookies.json'),
+          profileUrl: xhsProfileUrl(target),
+          text: body,
+          timeoutMs: cfg.timeout_ms ?? DEFAULT_DM_SEND_TIMEOUT_MS,
+        });
       } catch (err) { return this.toFailure(ep, err); }
-      return this.runDmSend({
-        helperPath: cfg.helper_path,
-        cookiesPath: join(cfg.data_dir, ready, 'cookies.json'),
-        profileUrl: xhsProfileUrl(target),
-        text: body,
-        timeoutMs: cfg.timeout_ms ?? DEFAULT_DM_SEND_TIMEOUT_MS,
-      });
     });
     if ('ok' in outcome) return outcome;
     if (outcome.state === 'sent' && outcome.message_id) {
@@ -1267,6 +1272,21 @@ export class McpXhsProvider implements XhsProvider {
     }
     if (outcome.state === 'failed') return fail('UNAVAILABLE', `私信未发出：${outcome.detail}`, true);
     return fail('REQUIRES_REVIEW', `私信${DM_SEND_UNKNOWN_MARK}，请在小红书中确认后再登记，不要重试：${outcome.detail}`);
+  }
+
+  /** Caller holds the endpoint lane; use the raw client to avoid recursively queueing on it. */
+  private async dmSessionIdentity(ep: Endpoint, tools: McpToolInfo[], configuredAccount: string | null): Promise<ProviderResult<string>> {
+    const tool = tools.some((item) => item.name === 'get_my_identity') ? 'get_my_identity' : 'get_my_profile';
+    if (!tools.some((item) => item.name === tool)) return fail('UNAVAILABLE', 'DM transport requires a fresh own-session identity probe');
+    const response = await ep.client.callTool(tool, tool === 'get_my_profile' ? { tab: 'note' } : {});
+    if (response.isError) return fail('REQUIRES_AUTH', 'DM transport could not verify the sender identity');
+    const uid = identityFromMyProfile(parseToolJson(response.text)).platform_user_id;
+    if (!uid || !/^[a-f0-9]{24}$/.test(uid)) return fail('REQUIRES_AUTH', 'DM transport requires a verified platform sender UID');
+    // Existing accounts may use an app-generated label; only real UIDs can be compared to the session.
+    if (configuredAccount && /^[a-f0-9]{24}$/.test(configuredAccount) && configuredAccount !== uid) {
+      return fail('REQUIRES_AUTH', 'DM transport sender account identity mismatch');
+    }
+    return { ok: true, data: uid };
   }
 
   private actualSite(url: string): 'mainland' | 'rednote' | null {
