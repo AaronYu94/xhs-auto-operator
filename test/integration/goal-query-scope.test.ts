@@ -147,3 +147,26 @@ it('natural unresolved brand requests require correction while plain geographic 
     assert.ok(generateQueries(ctx, { dealer_id: dealerId, goal }).length > 0);
   } finally { ctx.db.close(); }
 });
+
+for (const empty of [false, true]) it(`goal-only discovery honors confirmed membership including empty=${empty}`, async () => {
+  const ctx = createTestContext();
+  try {
+    const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+    const dealer = ctx.db.table('dealers').require(dealerId);
+    const spec = parseGoal('浙江岚图客户', dealer, ctx.clock.now());
+    const defaults = generateQueries(ctx, { dealer_id: dealerId, goal: spec });
+    const template = defaults[0]!;
+    const selected = empty ? [] : [template.text, '岚图落地价 价格'];
+    spec.confirmed_search = { fingerprint: 'a'.repeat(64), queries: selected.map(text => ({ text, query_class: 'transaction_intent' as const,
+      brand: template.brand, model: template.model, location: template.location, priority: 1, generation_reason: 'confirmed' })) };
+    const at = ctx.clock.iso();
+    const goal = ctx.db.table('operator_goals').insert({ id: newId('goal'), dealer_id: dealerId, text: '浙江岚图客户', spec, status: 'active', plan: [], created_at: at, updated_at: at });
+    if (!empty) generateQueries(ctx, { dealer_id: dealerId, goal: spec, goal_id: goal.id });
+    const calls: string[] = [];
+    const provider = new SimulationXhsProvider(ctx.clock, { notes: [], profiles: [], inbox_scripts: [] });
+    provider.searchNotes = async query => { calls.push(query); return { ok: true, data: [] }; }; ctx.xhs = provider;
+    const result = await runDiscovery(ctx, { dealer_id: dealerId, goal_id: goal.id, max_queries: 50 });
+    assert.deepEqual([...calls].sort(), [...selected].sort());
+    if (empty) assert.ok(result.blocked);
+  } finally { ctx.db.close(); }
+});

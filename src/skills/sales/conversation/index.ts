@@ -1,3 +1,4 @@
+import { requireAccountSendIdle } from '../send-lock.ts';
 import { updateLeadContact } from '../../operations/crm/contact.ts';
 import { requireAccountDuty } from '../../../operator/account-duties.ts';
 /**
@@ -6,7 +7,7 @@ import { requireAccountDuty } from '../../../operator/account-duties.ts';
  * processInboundMessage  a user's DM reply (from the provider inbox, or typed in by a salesperson who received it in
  *                        the Xiaohongshu app) → conversation + message, lead signal, funnel stage, global do-not-contact,
  *                        voluntarily provided contact, appointment, sales qualification and a FACT-GROUNDED reply draft.
- * approveReply / markReplySentManually  the human review path. A reply is `sent` ONLY with a provider-confirmed id;
+ * approveReply / sendReply / markReplySentManually  the human review and explicit delivery path. A reply is `sent` ONLY with a provider-confirmed id;
  *                        when the provider cannot send DMs (Xiaohongshu has no authorized DM API) a human sends it in the
  *                        app and records `sent_manually` with `sent_by`.
  * pollInbox              honest inbox polling: UNAVAILABLE / REQUIRES_AUTH are reported, never simulated.
@@ -396,30 +397,52 @@ function finalizeSent(ctx: AppContext, message: ConversationMessage, providerMes
   });
 }
 
-async function trySend(
-  ctx: AppContext,
-  message: ConversationMessage,
-  lead: Lead,
-  account: XhsAccount,
-  actor: string,
-): Promise<{ sent: ConversationMessage | null; status: CapabilityStatus; reason: string }> {
-  const report = await ctx.xhs.capabilities(account.id);
-  const cap = report.capabilities.send_messages;
-  if (cap.status !== 'AVAILABLE') return { sent: null, status: cap.status, reason: cap.reason };
-  if (leadSuppressed(ctx, requireLead(ctx, lead.id))) return { sent: null, status: 'UNAVAILABLE', reason: 'contact suppressed before sending' };
-  requireAccountDuty(ctx, account.id, 'sales');
-  const res = await ctx.xhs.sendMessage(account.id, lead.platform_user_id, message.content);
-  if (!res.ok) {
-    ctx.audit.event({
-      actor,
-      action: 'reply.send_failed',
-      entity_type: 'conversation_message',
-      entity_id: message.id,
-      details: { status: res.status, reason: res.reason, retryable: res.retryable ?? false },
-    });
-    return { sent: null, status: res.status, reason: res.reason };
-  }
-  return { sent: finalizeSent(ctx, message, res.data.provider_message_id, actor), status: 'AVAILABLE', reason: 'provider confirmed' };
+/** Durable reply state: rowid breaks ties under the injected clock. */
+export function replyDeliveryEvidence(ctx: AppContext, messageId: string): { action: string; details: Record<string, unknown> } | null {
+  const row = ctx.db.get<{ action: string; details: string }>(`SELECT action, details FROM audit_events WHERE entity_type='conversation_message' AND entity_id=? AND action IN ('reply.approved','reply.send_started','reply.send_failed','reply.sent','reply.sent_manually') ORDER BY rowid DESC LIMIT 1`, messageId);
+  return row ? { action: row.action, details: JSON.parse(row.details) as Record<string, unknown> } : null;
+}
+
+function requireReplyMutable(ctx: AppContext, id: string): void {
+  const state = replyDeliveryEvidence(ctx, id);
+  if (state?.action === 'reply.send_started') throw new PolicyError('reply_send_in_progress', '这条回复正在发送，请等待结果');
+}
+
+function requireReplyKnown(ctx: AppContext, id: string): void {
+  requireReplyMutable(ctx, id);
+  const state = replyDeliveryEvidence(ctx, id);
+  if (state?.action === 'reply.send_failed' && state.details.status === 'REQUIRES_REVIEW') throw new PolicyError('reply_send_unknown', '发送结果尚未核实，请先到小红书核实再人工登记，不能重复发送或修改');
+}
+
+export async function sendReply(ctx: AppContext, messageId: string, actor: string): Promise<ConversationMessage> {
+  const who = requireText(actor, 'actor');
+  const original = pendingDraft(ctx, messageId);
+  requireReplyKnown(ctx, messageId);
+  const approval = replyDeliveryEvidence(ctx, messageId);
+  if (approval?.action !== 'reply.approved' || approval.details.content !== original.message.content || approval.details.account_id !== original.account.id)
+    throw new PolicyError('reply_not_approved', '请先审核这条回复');
+  const report = await ctx.xhs.capabilities(original.account.id);
+  const current = pendingDraft(ctx, messageId);
+  if (JSON.stringify(current) !== JSON.stringify(original) || JSON.stringify(replyDeliveryEvidence(ctx, messageId)) !== JSON.stringify(approval))
+    throw new PolicyError('reply_changed', '回复或负责账号已发生变化，请刷新后重新确认');
+  requireReplyKnown(ctx, messageId);
+  guardReply(ctx, { lead: current.lead, account: current.account, text: current.message.content, facts: current.message.fact_refs });
+  requireAccountDuty(ctx, current.account.id, 'sales');
+  if (report.capabilities.send_messages.status !== 'AVAILABLE') return current.message;
+  ctx.db.tx(() => {
+    requireReplyKnown(ctx, messageId);
+    requireAccountSendIdle(ctx, current.account.id);
+    ctx.audit.event({ actor: who, action: 'reply.send_started', entity_type: 'conversation_message', entity_id: messageId, details: { account_id: current.account.id } });
+  });
+  let result: Awaited<ReturnType<AppContext['xhs']['sendMessage']>>;
+  try { result = await ctx.xhs.sendMessage(current.account.id, current.lead.platform_user_id, current.message.content); }
+  catch { result = { ok: false, status: 'REQUIRES_REVIEW', reason: '发送过程被中断，请先核实', retryable: false }; }
+  if (result.ok && typeof result.data.provider_message_id === 'string' && result.data.provider_message_id.trim())
+    return finalizeSent(ctx, current.message, result.data.provider_message_id, who);
+  ctx.audit.event({ actor: who, action: 'reply.send_failed', entity_type: 'conversation_message', entity_id: messageId,
+    details: { status: result.ok ? 'REQUIRES_REVIEW' : result.status, reason: result.ok ? '未返回消息凭证，请先核实' : result.reason, retryable: !result.ok && result.status !== 'REQUIRES_REVIEW' && result.retryable === true } });
+  refreshNextAction(ctx, current.lead.id);
+  return ctx.db.table('conversation_messages').require(messageId);
 }
 
 function duplicateResult(ctx: AppContext, message: ConversationMessage): InboundResult {
@@ -770,47 +793,30 @@ function pendingDraft(ctx: AppContext, messageId: string): { message: Conversati
       message_id: message.id,
     });
   const conversation = ctx.db.table('conversations').require(message.conversation_id);
+  if (conversation.status === 'closed') throw new PolicyError('conversation_closed', '对话已关闭，不能再操作回复');
   return { message, conversation, lead: requireLead(ctx, conversation.lead_id), account: requireAccount(ctx, conversation.account_id) };
 }
 
-/**
- * Human approval of a reply draft (optionally edited). The (edited) text is re-verified. When the provider can send
- * DMs the reply is sent and becomes `sent` only on provider confirmation; otherwise it stays `draft` with an
- * `reply.approved` audit event (MESSAGE_STATUSES has no approved state) and must be sent by hand, then recorded with
- * `markReplySentManually`.
- */
+/** Review only; authority is bound to the exact saved content. */
 export async function approveReply(ctx: AppContext, messageId: string, actor: string, editedText?: string): Promise<ConversationMessage> {
   const who = requireText(actor, 'actor');
   const { message, lead, account } = pendingDraft(ctx, messageId);
+  requireReplyKnown(ctx, messageId);
   const text = editedText !== undefined ? requireText(editedText, 'edited_text') : message.content;
   guardReply(ctx, { lead, account, text, facts: message.fact_refs });
-  const edited = text !== message.content;
-  const current = edited ? ctx.db.table('conversation_messages').update(message.id, { content: text, engine: 'human' }) : message;
-  const report = await ctx.xhs.capabilities(account.id);
-  const cap = report.capabilities.send_messages;
-  ctx.audit.event({
-    actor: who,
-    action: 'reply.approved',
-    entity_type: 'conversation_message',
-    entity_id: message.id,
-    details: {
-      edited,
-      capability_status: cap.status,
-      capability_reason: cap.reason,
-      manual_send_required: cap.status !== 'AVAILABLE',
-    },
-  });
-  if (cap.status !== 'AVAILABLE') {
+  return ctx.db.tx(() => {
+    const current = text !== message.content ? ctx.db.table('conversation_messages').update(message.id, { content: text, engine: 'human' }) : message;
+    ctx.audit.event({ actor: who, action: 'reply.approved', entity_type: 'conversation_message', entity_id: message.id,
+      details: { content: text, account_id: account.id, manual_send_required: true } });
     refreshNextAction(ctx, lead.id);
     return current;
-  }
-  const res = await trySend(ctx, current, lead, account, who);
-  return res.sent ?? ctx.db.table('conversation_messages').require(message.id);
+  });
 }
 
 /** A human sent the draft in the Xiaohongshu app: blocking checks are re-run, then `sent_manually` + `sent_by`. */
 export function markReplySentManually(ctx: AppContext, messageId: string, actor: string): ConversationMessage {
   const who = requireText(actor, 'actor');
+  requireReplyMutable(ctx, messageId);
   const { message, conversation, lead, account } = pendingDraft(ctx, messageId);
   guardReply(ctx, { lead, account, text: message.content, facts: message.fact_refs });
   return ctx.db.tx(() => {
@@ -1030,7 +1036,7 @@ export function ingestJuguangLeads(ctx: AppContext, leads: JuguangLead[], opts: 
 // Skill
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const CONVERSATION_ACTIONS = ['process_inbound', 'poll_inbox', 'approve_reply', 'mark_sent_manually'] as const;
+export const CONVERSATION_ACTIONS = ['process_inbound', 'poll_inbox', 'approve_reply', 'send_reply', 'mark_sent_manually'] as const;
 
 const skillInput = v.object({
   action: v.literal(CONVERSATION_ACTIONS),
@@ -1068,6 +1074,8 @@ export const skill = defineSkill<ConversationSkillInput, unknown>({
         });
       case 'poll_inbox':
         return pollInbox(ctx, requireText(input.account_id, 'account_id'));
+      case 'send_reply':
+        return sendReply(ctx, requireText(input.message_id, 'message_id'), requireText(input.actor, 'actor'));
       case 'approve_reply':
         return approveReply(ctx, requireText(input.message_id, 'message_id'), requireText(input.actor, 'actor'), input.edited_text);
       case 'mark_sent_manually':

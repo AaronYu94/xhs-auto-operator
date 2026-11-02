@@ -1,3 +1,4 @@
+import { requireAccountSendIdle } from '../send-lock.ts';
 import { createHash } from 'node:crypto';
 import { DM_SEND_IN_PROGRESS_MARK, DM_SEND_UNKNOWN_MARK } from '../../../providers/xhs/dm-send.ts';
 import { requireAccountDuty } from '../../../operator/account-duties.ts';
@@ -483,8 +484,7 @@ export async function sendOutreach(ctx: AppContext, outreachId: string): Promise
   // Durable reservation is committed before the external side effect. A crash cannot make this retryable.
   ctx.db.tx(() => {
     requireUnchanged(ctx, o);
-    if (ctx.db.table('outreach').findOne({ account_id: o.account_id, blocked_reason: DM_SEND_IN_PROGRESS_MARK }))
-      throw new PolicyError('outreach_send_in_progress', '这个账号正在发送另一条私信，请等待结果后再操作');
+    requireAccountSendIdle(ctx, o.account_id);
     ctx.db.table('outreach').update(o.id, { blocked_reason: DM_SEND_IN_PROGRESS_MARK });
     ctx.audit.event({ actor, action: 'outreach.send_started', entity_type: 'outreach', entity_id: o.id, details: { account_id: o.account_id } });
   });

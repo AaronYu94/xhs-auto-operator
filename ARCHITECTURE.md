@@ -729,6 +729,7 @@ export async function processInboundMessage(ctx, input: {account_id: string; pla
   content: string; received_at?: string; provider_message_id?: string|null; source: 'provider'|'manual'}): Promise<InboundResult>
 export async function pollInbox(ctx, accountId: string): Promise<{ status: CapabilityStatus; processed: number; reason: string }>
 export async function approveReply(ctx, messageId: string, actor: string, editedText?: string): Promise<ConversationMessage>
+export async function sendReply(ctx, messageId: string, actor: string): Promise<ConversationMessage>
 export function markReplySentManually(ctx, messageId: string, actor: string): ConversationMessage
 export function qualifyLead(ctx, leadId: string): { sales_qualified: boolean; reasons: string[]; missing: string[] }
 export function upsertAppointment(ctx, input: {lead_id: string; account_id: string; conversation_id?: string|null;
@@ -1181,3 +1182,5 @@ Unknown workflows and operational checks remain in “其他运营”. Compact c
 summaries deliberately retain their recent scope; history uses the separate paged endpoint.
 
 Vehicle catalog presentation (T11): `/vehicles` groups canonical brand → model → model_year → trim. `listVehicleCards` accepts additive `model` and `model_year` filters and scopes cards to dealer operating brands; `VehicleCard.inventory_recorded` reports whether any dealer inventory row exists, independently of sellable quantity. Materials remain independent of catalog/price/stock. No series field or migration is introduced.
+
+Reply approval is review only and persists exact-content/account authority in audit. Explicit `sendReply` / POST `/api/messages/:id/send` rechecks current state after capabilities, reserves durably before submission, and shares account exclusion with outreach. Receipt-free or thrown/unknown submission is never retried; active reservations block review/edit/manual registration across runtimes. Manual registration reconciles an unknown result only after the submission has completed.

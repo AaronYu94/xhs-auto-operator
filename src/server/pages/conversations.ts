@@ -354,11 +354,12 @@ function draftEditor(ctx: AppContext, draft: ConversationMessage, dealerId: stri
       ${state.kind !== 'draft' ? `<div class="cv-send-notice is-${state.kind}" role="status"><strong>${esc(state.title)}</strong><p>${esc(state.description)}</p><a href="${esc(href('/accounts', { dealer: dealerId }))}#account-${esc(accountId)}">查看负责账号</a></div>` : '<p class="cv-draft-hint">核对内容后再发出。发送前会重新校验门店资料和账号状态。</p>'}
       <label class="sr-only" for="reply-text-${esc(draft.id)}">回复草稿</label><textarea name="text" id="reply-text-${esc(draft.id)}" required maxlength="${DM_MAX_LENGTH}" ${locked ? 'readonly' : ''}>${esc(draft.content)}</textarea>
       <div class="cv-reply-feedback" role="alert" tabindex="-1" hidden></div>
-      <p class="cv-edit-warning" hidden>文字尚未保存，不能登记为已发送。审核会尝试实际发送，请先核对。</p>
+      <p class="cv-edit-warning" hidden>文字尚未保存，不能登记为已发送。请先保存审核，再单独发送。</p>
       <div class="cv-draft-actions"><button class="btn btn-ghost btn-sm" type="button" data-action="copy" data-target="#reply-text-${esc(draft.id)}">复制文字</button>
         <a class="btn btn-ghost btn-sm" href="https://www.xiaohongshu.com/explore" target="_blank" rel="noopener noreferrer">去小红书粘贴</a>
-        <button class="btn btn-ghost btn-sm" type="button" data-conversation-action="mark-sent" data-url="/api/messages/${esc(draft.id)}/mark-sent">我已在小红书发送</button>
-        ${state.canSend ? `<button class="btn btn-primary btn-sm" type="button" data-conversation-action="approve" data-url="/api/messages/${esc(draft.id)}/approve">${state.kind === 'failed' ? '重试发送' : '审核并尝试发送'}</button>` : ''}
+        <button class="btn btn-ghost btn-sm" type="button" data-conversation-action="mark-sent" data-url="/api/messages/${esc(draft.id)}/mark-sent" ${state.submitting ? 'disabled' : ''}>我已在小红书发送</button>
+        ${state.canSend ? `<button class="btn btn-primary btn-sm" type="button" data-conversation-action="approve" data-url="/api/messages/${esc(draft.id)}/approve">审核通过</button>` : ''}
+        ${state.kind === 'manual' ? `<button class="btn btn-primary btn-sm" type="button" data-conversation-action="send" data-url="/api/messages/${esc(draft.id)}/send">发送给客户</button>` : ''}
       </div>
       <div class="cv-manual-confirm" hidden><p>仅在已用负责账号发出这份原文后登记。此操作不会替你发送消息。</p><div class="row"><button type="button" class="btn btn-ghost btn-sm" data-conversation-action="cancel-manual">取消</button><button type="button" class="btn btn-ink btn-sm" data-conversation-action="confirm-manual" data-url="/api/messages/${esc(draft.id)}/mark-sent">确认已发出原文</button></div></div>
     </div>

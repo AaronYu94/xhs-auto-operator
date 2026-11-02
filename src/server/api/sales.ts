@@ -35,6 +35,7 @@ import {
 import { getAccountsOverview } from '../../skills/operations/analytics/index.ts';
 import {
   approveReply,
+  sendReply,
   ingestJuguangLeads,
   listConversations,
   markReplySentManually,
@@ -379,6 +380,7 @@ export function registerSalesRoutes(router: Router, runtime: ServerRuntime, opti
     return json({ message: await approveReply(ctx, rc.params.id, rc.actor, text) });
   });
 
+  router.post('/api/messages/:id/send', async (rc) => json({ message: await sendReply(ctx, rc.params.id, rc.actor) }));
   router.post('/api/messages/:id/mark-sent', (rc) => json({ message: markReplySentManually(ctx, rc.params.id, rc.actor) }));
 
   // ── 聚光 私信API对接 lead push ──────────────────────────────────────────────────

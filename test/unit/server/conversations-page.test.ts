@@ -197,7 +197,7 @@ describe('对话 inbox', () => {
     assert.doesNotMatch(html, /msg_secret123|XHS_DM_SENDER|127\.0\.0\.1:18060/);
   });
 
-  it('offers the existing approval action as retry only after a confirmed retryable failure', () => {
+  it('requires review before a separate send after a confirmed retryable failure', () => {
     const ctx = createTestContext();
     const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
     const { conversationId } = seedContacted(ctx, dealerId, 'u-retry-send', '现在可以来吗');
@@ -209,7 +209,7 @@ describe('对话 inbox', () => {
 
     const html = renderThread(ctx, conversationId);
     assert.match(html, /发送失败/);
-    assert.match(html, /data-conversation-action="approve" data-url="\/api\/messages\/msg_retry_send\/approve">重试发送/);
+    assert.match(html, /data-conversation-action="approve" data-url="\/api\/messages\/msg_retry_send\/approve">审核通过/);
     assert.match(html, /\/api\/messages\/msg_retry_send\/mark-sent/);
     assert.doesNotMatch(html, /稍后会自动重试/);
   });

@@ -1,3 +1,4 @@
+import { approveReply, processInboundMessage, sendReply } from '../../../src/skills/sales/conversation/index.ts';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { PolicyError } from '../../../src/core/errors.ts';
@@ -360,6 +361,20 @@ describe('send concurrency and interrupted outcomes', () => {
     await first;
     assert.equal(calls, 1);
     assert.equal(w.ctx.db.table('outreach').require(second.id).blocked_reason, null);
+  });
+
+  for (const first of ['reply', 'outreach'] as const) it(`shares account exclusion when ${first} submits first`, async () => {
+    const { w, o } = await approved();
+    const inbound = await processInboundMessage(w.ctx, { account_id: o.account_id, platform_user_id: 'other-reply-user', content: '想了解一下', source: 'manual' });
+    const id = inbound.reply_draft!.id;
+    await approveReply(w.ctx, id, 'operator:test');
+    let release!: () => void; let entered!: () => void; let calls = 0;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    withSend(w, async () => { calls++; entered(); await new Promise<void>(resolve => { release = resolve; }); return { ok: true, data: { provider_message_id: 'receipt' } }; });
+    const pending = first === 'reply' ? sendReply(w.ctx, id, 'operator:test') : sendOutreach(w.ctx, o.id);
+    await started;
+    await assert.rejects(first === 'reply' ? sendOutreach(w.ctx, o.id) : sendReply(w.ctx, id, 'operator:test'), err => err instanceof PolicyError && err.code === 'message_send_in_progress');
+    release(); await pending; assert.equal(calls, 1);
   });
 
   it('does not submit after cancellation while capability is pending', async () => {

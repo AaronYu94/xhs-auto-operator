@@ -1035,7 +1035,7 @@ export async function runDiscovery(ctx: AppContext, input: DiscoveryInput, onPro
   if (req.goal_id && (!goal || goal.dealer_id !== dealer.id)) throw new ValidationError('goal_id', 'goal does not belong to dealer');
   let queryIds = req.query_ids;
   if (queryIds === undefined && goal) {
-    const keys = new Set(buildQueryPlan(ctx, dealer, goal.spec).queries.map((q) => queryKey(q.text)));
+    const keys = new Set((goal.spec.confirmed_search?.queries ?? buildQueryPlan(ctx, dealer, goal.spec).queries).map((q) => queryKey(q.text)));
     queryIds = ctx.db.table('search_queries').findMany({ dealer_id: dealer.id }).filter((q) => keys.has(queryKey(q.text))).map((q) => q.id);
   }
   for (const id of queryIds ?? []) {

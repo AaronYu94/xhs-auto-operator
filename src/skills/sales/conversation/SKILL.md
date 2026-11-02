@@ -46,9 +46,9 @@ factual and compliant (spec §13):
 - Inputs validated (`v.*`); timestamps normalized to ISO; our own managed accounts can never be treated as customers.
 - Idempotent: a repeated `provider_message_id` (also under a UNIQUE race) or the same manually entered text within two
   minutes returns `duplicate: true` without writing.
-- A reply is `sent` ONLY with a provider-confirmed message id. Without an AVAILABLE `send_messages` capability the approved
-  draft stays `draft` (with a `reply.approved` audit event, since `MESSAGE_STATUSES` has no approved state) and a human
-  records `sent_manually`. Auto-send happens only under approval policy AUTO, an operable account and an AVAILABLE capability.
+- A reply is `sent` ONLY with a provider-confirmed message id. Approval always keeps the
+  draft as `draft` (with a `reply.approved` audit event, since `MESSAGE_STATUSES` has no approved state) and a human
+  records `sent_manually`. Generation never auto-sends.
 - Before approving or recording a send the blocking checks are re-run: do-not-contact, ownership (active assignment),
   blocking account health, `verifyClaims` against the draft's FactRefs (edits that add unverifiable numbers are refused) and
   DM platform rules (no phone / WeChat / QQ / links).
@@ -104,3 +104,6 @@ expected_contact_version returned as contact_version by lead GET/PATCH. See ARCH
 Phone ambiguity uses `contactPhoneCandidates(text)` from conversation/nlu.ts, sharing the exact existing phone
 pattern and text/digit normalization. Distinct formatted numbers require review; one normalized phone repeated as
 WeChat is unambiguous. This helper does not change accepted phone recognition.
+
+## Explicit reply delivery safety
+`approveReply` is always review only, binding exact content and account in audit; `sendReply(ctx, messageId, actor)` (skill action `send_reply`, POST `/api/messages/:id/send`) alone submits. It revalidates current draft, approval, ownership and facts after capability checks. Both DM paths share durable account exclusion. Active submissions block review and manual registration; unknown/receipt-free/thrown submissions block further send/review until human reconciliation. No automatic send behavior is restored.

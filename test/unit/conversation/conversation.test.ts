@@ -1,3 +1,8 @@
+import { messageQueue } from '../../../src/server/message-queue.ts';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createAppContext } from '../../../src/app/context.ts';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { PolicyError } from '../../../src/core/errors.ts';
@@ -10,6 +15,7 @@ import { getDealerProfile, verifyClaims } from '../../../src/skills/operations/d
 import {
   HANDOFF_REASONS,
   approveReply,
+  sendReply,
   colourOfMessage,
   ingestJuguangLeads,
   listConversations,
@@ -240,12 +246,17 @@ describe('human review path', () => {
     contactedLead(s);
     const r = await inbound(s, '35L现在什么价？');
     const draft = r.reply_draft!;
+    let sends = 0;
+    const originalSend = s.ctx.xhs.sendMessage.bind(s.ctx.xhs);
+    s.ctx.xhs.sendMessage = async (...args) => { sends++; return originalSend(...args); };
     await assert.rejects(approveReply(s.ctx, draft.id, 'operator:wang', `${draft.content}再额外优惠20万`), policyCode('reply_verification_failed'));
     await assert.rejects(approveReply(s.ctx, draft.id, 'operator:wang', '您好，加我微信 wxid_abc12345 细聊'), policyCode('reply_verification_failed'));
     const approved = await approveReply(s.ctx, draft.id, 'operator:wang');
     assert.equal(approved.status, 'draft');
+    assert.equal(messageQueue(s.ctx, s.hz).find(item => item.id === approved.id)?.bucket, 'ready');
     const event = s.ctx.db.table('audit_events').findOne({ action: 'reply.approved', entity_id: draft.id });
     assert.equal(event?.details.manual_send_required, true);
+    assert.equal(sends, 0);
 
     const sent = markReplySentManually(s.ctx, draft.id, 'operator:wang');
     assert.equal(sent.status, 'sent_manually');
@@ -263,12 +274,16 @@ describe('human review path', () => {
     assert.throws(() => markReplySentManually(s.ctx, r.reply_draft!.id, 'operator:wang'), policyCode('contact_suppressed'));
   });
 
-  it('approve with a provider that can send → sent only with the provider-confirmed id', async () => {
+  it('available provider approval is review only; explicit send requires a confirmed id', async () => {
     const s = setup();
     s.ctx.xhs = SimulationXhsProvider.fromFile(s.ctx.clock, undefined, { send_messages: true, account_platform_ids: s.internalToPlatform });
     contactedLead(s);
     const r = await inbound(s, '35L现在什么价？');
-    const sent = await approveReply(s.ctx, r.reply_draft!.id, 'operator:wang');
+    const approved = await approveReply(s.ctx, r.reply_draft!.id, 'operator:wang');
+    assert.equal(approved.status, 'draft');
+    assert.equal(messageQueue(s.ctx, s.hz).find(item => item.id === approved.id)?.bucket, 'ready');
+    assert.equal(s.ctx.db.table('audit_events').findMany({ action: 'reply.send_started' }).length, 0);
+    const sent = await sendReply(s.ctx, r.reply_draft!.id, 'operator:wang');
     assert.equal(sent.status, 'sent');
     assert.match(sent.provider_message_id ?? '', /^sim-msg-/);
     assert.equal(s.ctx.db.table('conversations').require(r.conversation.id).ai_turns, 1);
@@ -377,4 +392,63 @@ describe('listConversations & skill', () => {
     const out = (await skill.run(s.ctx, skill.input({ action: 'process_inbound', account_id: s.wang, platform_user_id: 'u-conv-1', content: '有现车吗' }))) as { reply_draft: unknown };
     assert.ok(out.reply_draft);
   });
+});
+
+
+describe('durable reply delivery safety', () => {
+  for (const outcome of ['empty', 'whitespace', 'throw', 'unknown'] as const) it(`fails closed on ${outcome} and blocks repeat and editing`, async () => {
+    const s = setup(); contactedLead(s);
+    s.ctx.xhs = SimulationXhsProvider.fromFile(s.ctx.clock, undefined, { send_messages: true, account_platform_ids: s.internalToPlatform });
+    const r = await inbound(s, '35L现在什么价？'); const id = r.reply_draft!.id;
+    let calls = 0;
+    s.ctx.xhs.sendMessage = async () => { calls++;
+      if (outcome === 'throw') throw new Error('interrupted');
+      if (outcome === 'unknown') return { ok: false, status: 'REQUIRES_REVIEW', reason: 'unknown' };
+      return { ok: true, data: { provider_message_id: outcome === 'empty' ? '' : '   ' } };
+    };
+    await approveReply(s.ctx, id, 'operator:test');
+    assert.equal((await sendReply(s.ctx, id, 'operator:test')).status, 'draft');
+    await assert.rejects(sendReply(s.ctx, id, 'operator:test'), policyCode('reply_send_unknown'));
+    await assert.rejects(approveReply(s.ctx, id, 'operator:test'), policyCode('reply_send_unknown'));
+    assert.equal(calls, 1);
+    assert.equal(markReplySentManually(s.ctx, id, 'operator:test').status, 'sent_manually');
+  });
+  it('persists reservation across fresh context and blocks concurrent sends and mutation', async () => {
+    const s = setup(); contactedLead(s);
+    s.ctx.xhs = SimulationXhsProvider.fromFile(s.ctx.clock, undefined, { send_messages: true, account_platform_ids: s.internalToPlatform });
+    const r = await inbound(s, '35L现在什么价？'); const id = r.reply_draft!.id;
+    await approveReply(s.ctx, id, 'operator:test');
+    let release!: () => void; let entered!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    s.ctx.xhs.sendMessage = async () => { entered(); await new Promise<void>(resolve => { release = resolve; }); return { ok: true, data: { provider_message_id: 'receipt' } }; };
+    const pending = sendReply(s.ctx, id, 'operator:test'); await started;
+    const dir = mkdtempSync(join(tmpdir(), 'reply-reservation-'));
+    const path = join(dir, 'restart.db');
+    s.ctx.db.raw.exec(`VACUUM INTO '${path}'`);
+    const fresh = createAppContext({ dbPath: path, clock: s.ctx.clock, xhs: s.ctx.xhs });
+    await assert.rejects(sendReply(fresh, id, 'operator:test'), policyCode('reply_send_in_progress'));
+    await assert.rejects(approveReply(fresh, id, 'operator:test'), policyCode('reply_send_in_progress'));
+    assert.throws(() => markReplySentManually(fresh, id, 'operator:test'), policyCode('reply_send_in_progress'));
+    const { requireAccountSendIdle } = await import('../../../src/skills/sales/send-lock.ts');
+    assert.throws(() => requireAccountSendIdle(fresh, s.wang), policyCode('message_send_in_progress'));
+    release(); assert.equal((await pending).status, 'sent');
+    assert.throws(() => requireAccountSendIdle(fresh, s.wang), policyCode('message_send_in_progress'));
+    fresh.db.close(); rmSync(dir, { recursive: true, force: true });
+    requireAccountSendIdle(s.ctx, s.wang);
+  });
+});
+
+
+it('does not submit stale approval or mutated draft after async capability check', async () => {
+  const s = setup(); contactedLead(s);
+  s.ctx.xhs = SimulationXhsProvider.fromFile(s.ctx.clock, undefined, { send_messages: true, account_platform_ids: s.internalToPlatform });
+  const r = await inbound(s, '35L现在什么价？'); const id = r.reply_draft!.id;
+  await approveReply(s.ctx, id, 'operator:test');
+  const base = s.ctx.xhs.capabilities.bind(s.ctx.xhs); let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  s.ctx.xhs.capabilities = async account => { await gate; return base(account); };
+  let calls = 0; s.ctx.xhs.sendMessage = async () => { calls++; return { ok: true, data: { provider_message_id: 'bad' } }; };
+  const pending = sendReply(s.ctx, id, 'operator:test');
+  await approveReply(s.ctx, id, 'operator:other', '欢迎到店看看。');
+  release(); await assert.rejects(pending, policyCode('reply_changed')); assert.equal(calls, 0);
 });

@@ -165,10 +165,11 @@ export const CONVERSATION_JS = String.raw`
     const confirmation = draft.querySelector('.cv-manual-confirm');
     if (action === 'cancel-manual') { confirmation.hidden = true; draft.querySelector('[data-conversation-action=mark-sent]').focus(); return; }
     if (action === 'mark-sent') { confirmation.hidden = false; confirmation.querySelector('[data-conversation-action=confirm-manual]').focus(); return; }
-    if (!['approve','confirm-manual'].includes(action)) return;
+    if (!['approve','send','confirm-manual'].includes(action)) return;
     const input = draft.querySelector('textarea');
+    if (action === 'send' && input.value !== originals.get(draft)) { sync(draft); return; }
     if (action === 'confirm-manual' && input.value !== originals.get(draft)) { sync(draft); return; }
-    if (action === 'approve') {
+    if (action === 'send') {
       if (!input.value.trim()) input.setCustomValidity('请填写回复，不能只输入空格。');
       if (!input.reportValidity()) { input.focus(); return; }
       if (button.dataset.confirmText !== input.value) {
@@ -185,7 +186,7 @@ export const CONVERSATION_JS = String.raw`
     const text = button.textContent;
     draft.dataset.busy = 'true'; draft.setAttribute('aria-busy','true');
     controls.forEach(x => x.disabled = true); input.readOnly = true;
-    button.setAttribute('aria-busy','true'); button.textContent = action === 'approve' ? '正在核验并发送…' : '正在登记…';
+    button.setAttribute('aria-busy','true'); button.textContent = action === 'approve' ? '正在审核…' : action === 'send' ? '正在发送…' : '正在登记…';
     let uncertain = false;
     try {
       const response = await fetch(button.dataset.url, {method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-console-request':'1'},body:JSON.stringify(action === 'approve' ? {text:input.value} : {})});

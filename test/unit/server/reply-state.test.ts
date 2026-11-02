@@ -27,7 +27,7 @@ describe('pending reply state from audit evidence', () => {
     const state = replyState(ctx, MESSAGE_ID);
     assert.equal(state.kind, 'manual');
     assert.equal(state.canSend, true);
-    assert.match(state.title, /待人工发送/);
+    assert.match(state.title, /待发送/);
     assert.match(state.description, /发出后再登记/);
     ctx.db.close();
   });

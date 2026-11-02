@@ -107,3 +107,5 @@ Optional expected versions on approve/cancel provide stale protection; full-row 
 same-timestamp edits. Approval also rechecks inside its synchronous transaction. Old replay
 snapshots conflict; unchanged current processed rows produce no write/audit. Unknown outcomes
 and in-progress sends cannot be batch reviewed or cancelled. Test: `test/integration/outreach-batch.test.ts`.
+
+Before provider submission, outreach and conversation replies share `requireAccountSendIdle` inside the synchronous durable reservation transaction. A pending reply reservation survives runtime restart and prevents outreach on that account until reconciliation; no process-local mutex is relied on.

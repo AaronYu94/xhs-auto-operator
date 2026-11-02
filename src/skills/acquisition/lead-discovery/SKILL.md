@@ -100,3 +100,5 @@ fail validation. Workflows supply the persisted ensure_queries membership and ar
 Before provider calls, `discovery.scope_selected` records selected IDs/texts and area in the run-bound audit event;
 ensure_queries retains the original goal spec. Query texts and area remain fixed during the batch. Historical snapshots
 are read directly, never rebuilt from current dealer vocabulary. Search geography does not change service-area scoring.
+
+Goal-only discovery resolves membership from persisted `confirmed_search.queries` when present, including an empty collection; only legacy goals without it rebuild defaults. Membership and explicit query IDs remain dealer-scoped.

@@ -6,6 +6,7 @@ export interface ReplyState {
   title: string;
   description: string;
   canSend: boolean;
+  submitting?: boolean;
 }
 
 const RETRY_FALLBACK = '这条回复未发出，可以重试发送。';
@@ -40,18 +41,19 @@ export function replyState(ctx: AppContext, messageId: string): ReplyState {
   const [event] = ctx.db.all<{ action: string; details: string }>(
     `SELECT action, details FROM audit_events
       WHERE entity_type = 'conversation_message' AND entity_id = ?
-        AND action IN ('reply.approved', 'reply.send_failed')
+        AND action IN ('reply.approved', 'reply.send_failed', 'reply.send_started')
       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
     messageId,
   );
   if (!event) return { kind: 'draft', title: '待审核', description: '回复草稿尚未发送。', canSend: true };
 
   const details = parseDetails(event.details);
+  if (event.action === 'reply.send_started') return { kind: 'uncertain', title: '正在发送，等待结果', description: '这条回复正在提交，请等待结果，不要另发或登记。', canSend: false, submitting: true };
   if (event.action === 'reply.approved' && details.manual_send_required === true) {
     return {
       kind: 'manual',
-      title: '已审核 · 待人工发送',
-      description: '复制回复到小红书，发出后再登记。',
+      title: '已审核 · 待发送',
+      description: '可单独发送；也可复制到小红书，发出后再登记。',
       canSend: true,
     };
   }
