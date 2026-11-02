@@ -60,3 +60,20 @@ Verification after these product changes:
 - New tests execute the actual client JavaScript in a VM, trigger a network failure after explicit-send confirmation, attempt another click, and verify only one request plus frozen send/manual/copy/paste. Renderer tests cover submitting/unknown tool hiding and all three refusal statuses without raw internals or false unknown-delivery wording. Skill test verifies zero submission on capability refusal, persisted non-submitted evidence, ready classification, and successful later explicit capability recheck.
 
 Self-review rechecked that capability refusals do not terminate/overwrite approval authority, and that unknown freezes run after control restoration/sync. No new unresolved concern, real send, QA data mutation, or root-owned acceptance/evidence edit. Root retains final reviewer/CUA/all-suite acceptance ownership.
+
+## Final P3: retain persisted submission lock through batch refresh
+
+After root acceptance/review commit `e1e2ede`, root dispatched the remaining P3 UI issue. Product fix: `556e8966499cea3738dec267c3b59d9e98ba7f25` (`console: retain reply submission lock after batch refresh`).
+
+The renderer now emits `data-reply-submitting="true"` only for persisted active submissions and `false` for completed unknown outcomes. Client `sync` includes this flag when calculating manual registration's disabled state, so the batch-review detail replacement cannot enable registration for a still-running submission. The click entry independently rejects this flag, including a stale/programmatic handler invocation. Completed unknown outcomes remain eligible for the existing human verification/registration flow.
+
+Verification:
+
+- `npm run typecheck`: exit 0.
+- `node --test test/unit/server/outreach-batch-ui.test.ts test/unit/server/conversations-page.test.ts test/unit/server/reply-state.test.ts test/unit/server/message-queue.test.ts test/unit/server/no-internals.test.ts`: **58 passed, 0 failed**.
+- Actual client VM regression executes batch applied/blocked results, replaces the detail projection, and invokes its real `sync` path. Both persisted submitting and completed unknown variants are tested: submitting remains disabled and its forced click cannot open confirmation; completed unknown enables confirmation without sending a request.
+- Renderer assertions verify the true/false marker and registration disabled state for persisted active versus completed unknown evidence.
+- Red/green: temporarily removed only the new client flag guards; both submitting batch variants failed (exit 1), while restored code passed the focused suite above.
+- `git diff --check`: clean. Self-review confirms only rendering/client guards and regression tests changed; server delivery policy and reconciliation semantics remain intact.
+
+No agents, real sends, QA data or root-owned acceptance/evidence edits. No new concern; root retains final reviewer/CUA acceptance ownership.
