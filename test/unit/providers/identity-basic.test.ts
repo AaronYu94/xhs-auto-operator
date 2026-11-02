@@ -55,7 +55,7 @@ it('does not infer current identity from missing state, nickname, UID, public pr
   assert.equal(feedOnly.link, '');
 });
 
-it('requires a unique own navigation link on the same allowlisted actual origin', () => {
+it('requires a unique own navigation identity on the same allowlisted actual origin', () => {
   for (const options of [
     {href: 'https://evil.test/'},
     {href: 'https://www.xiaohongshu.com/explore'},
@@ -81,4 +81,22 @@ it('fallback supports plain and Vue ref profile data without notes, on only the 
     assert.equal(read({userPageData: profile}, {href}).basic, '');
   }
   assert.ok(JSON.parse(read({userPageData: {basicInfo: {...profile.basicInfo, userId: otherUID}}}).basic).identityError);
+});
+
+it('accepts responsive sidebar duplicates only when every link resolves to the same own UID and origin', () => {
+  const duplicates = [own, {...own, href: expected + '/?xsec_source=pc_user'}];
+  for (const current of [true, false]) {
+    const result = read({userInfo: {value: info}, userPageData: {value: profile}}, {current, links: duplicates});
+    assert.equal(JSON.parse(result.basic).userId, uid);
+    assert.equal(result.link, expected);
+  }
+  for (const conflicting of [
+    {...own, href: expected.replace(uid, otherUID)},
+    {...own, href: expected.replace('www.rednote.com', 'www.xiaohongshu.com')},
+    {...own, href: expected + '/extra'},
+  ]) {
+    const result = read({userInfo: info}, {current: true, links: [own, conflicting]});
+    assert.equal(result.basic, '');
+    assert.equal(result.link, '');
+  }
 });

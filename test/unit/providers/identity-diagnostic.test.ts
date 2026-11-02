@@ -39,3 +39,17 @@ it('diagnostic redacts foreign origins and unknown paths and refuses foreign nav
   assert.deepEqual(data, {origin: '[other origin]', sameOrigin: false, path: '[other path]'});
   assert.equal(runInNewContext(`(${navigation})(origin,uid)`, foreign), '');
 });
+
+it('diagnostic navigation accepts identical responsive links and rejects conflicting own identities', () => {
+  const own = {href: origin + ownPath, textContent: '我'};
+  for (const links of [[own, {...own, href: own.href + '/?xsec_source=pc_user'}], [own, own]]) {
+    const ctx = context();
+    ctx.document.querySelectorAll = () => links;
+    assert.equal(runInNewContext(`(${navigation})(origin,uid)`, ctx), ownPath);
+  }
+  for (const href of [origin + '/user/profile/6a5ad21f4eacab4fe4b19852', 'https://www.rednote.com' + ownPath, own.href + '/extra']) {
+    const ctx = context();
+    ctx.document.querySelectorAll = () => [own, {...own, href}];
+    assert.equal(runInNewContext(`(${navigation})(origin,uid)`, ctx), '');
+  }
+});

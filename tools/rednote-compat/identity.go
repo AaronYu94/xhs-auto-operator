@@ -14,15 +14,17 @@ import (
 // The signed-in navigation identifies the account, including accounts with zero notes.
 const identityLinkScript = `() => {
  if (!['https://www.rednote.com','https://www.xiaohongshu.com'].includes(location.origin)) return '';
- const a=[...document.querySelectorAll('.main-container .user a[href]')].find(a=>a.textContent.trim()==='我' && /^\/user\/profile\/[a-f0-9]{24}\/?$/.test(new URL(a.href).pathname));
- if(!a)return '';const u=new URL(a.href);return u.origin===location.origin?u.href:'';
+ const links=[...document.querySelectorAll('.main-container .user a[href]')].filter(a=>a.textContent.trim()==='我').map(a=>new URL(a.href));
+ if(!links.length||links.some(u=>u.origin!==location.origin||!/^\/user\/profile\/[a-f0-9]{24}\/?$/.test(u.pathname)||u.pathname.replace(/\/$/,'')!==links[0].pathname.replace(/\/$/,'')))return '';
+ return links[0].href;
 }`
 const identityBasicScript = `(expected, currentUserOnly = false) => {
  const current=new URL(location.href),target=new URL(expected);
  const match=target.pathname.match(/^\/user\/profile\/([a-f0-9]{24})\/?$/);
  if(!['https://www.rednote.com','https://www.xiaohongshu.com'].includes(target.origin)||current.origin!==target.origin||!match)return '';
  const own=[...document.querySelectorAll('.main-container .user a[href]')].filter(a=>a.textContent.trim()==='我').map(a=>new URL(a.href));
- if(own.length!==1||own[0].origin!==target.origin||own[0].pathname.replace(/\/$/,'')!==target.pathname.replace(/\/$/,''))return '';
+ // Responsive layouts can render the same own identity more than once.
+ if(!own.length||own.some(u=>u.origin!==target.origin||u.pathname.replace(/\/$/,'')!==target.pathname.replace(/\/$/,'')))return '';
  const unwrap=o=>o?.value!==undefined?o.value:o?._value!==undefined?o._value:o;
  const user=window.__INITIAL_STATE__?.user, info=unwrap(user?.userInfo);
  const invalid=()=>JSON.stringify({identityError:'authenticated current-user identity mismatch'});

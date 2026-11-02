@@ -50,7 +50,7 @@ const shapeScript = `(expectedOrigin, expectedUID) => {
 const ownPathScript = `(origin,uid) => {
  if(location.origin!==origin)return '';
  const links=[...document.querySelectorAll('.main-container .user a[href]')].filter(a=>a.textContent.trim()==='我').map(a=>new URL(a.href));
- if(links.length!==1||links[0].origin!==origin||links[0].pathname.replace(/\/$/,'')!=='/user/profile/'+uid)return '';
+ if(!links.length||links.some(u=>u.origin!==origin||u.pathname.replace(/\/$/,'')!=='/user/profile/'+uid))return '';
  return '/user/profile/'+uid;
 }`
 
