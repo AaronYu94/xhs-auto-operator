@@ -139,9 +139,9 @@ Use control and surface radius roles where the component needs a boundary. Conti
 
 **Creative North Star: "Product clarity through real evidence"**
 
-Status: local desktop/mobile review implementation, not deployed or approved as a new production default. `docs/design-review/landing-screenshot-led-plan.md` is the current direction and supersedes earlier cinematic/video-first compositions. Ground truth is `src/server/pages/landing.ts`, `src/server/site-css.ts` and registered assets in `src/server/site-images.ts`.
+Status: deployed to yuke-ai.com after desktop/mobile review and explicit deployment approval. `docs/design-review/landing-screenshot-led-plan.md` is the current direction and supersedes earlier cinematic/video-first compositions. Ground truth is `src/server/pages/landing.ts`, `src/server/site-css.ts` and registered assets in `src/server/site-images.ts`.
 
-This is a public marketing extension. Preserve the production workspace frontmatter, tokens, component rules and commitments above. The public surface uses an Attio-like light composition and Linear-like product layering while retaining the existing vector STEER wordmark, mark, Chinese product positioning, appointment action and login. The actual interface now leads the story; supplied video remains available in an expandable demonstration.
+This is a public marketing extension. Preserve the production workspace frontmatter, tokens, component rules and commitments above. The public surface uses an Attio-like light composition and Linear-like product layering while retaining the existing vector STEER wordmark, mark, Chinese product positioning, appointment action and login. The actual interface supports the story; the supplied video is always visible at full width directly beneath the hero copy, before the screenshot tour; never hide it in a disclosure.
 
 **Key Characteristics:**
 - Immediate positioning and appointment action above a large real workspace.
@@ -192,7 +192,7 @@ Use the shared (12px) screenshot shell consistently for workspace, draft, lead t
 - Do keep the complete hero workspace source and full-image links available.
 - Do connect every magnification to its real original cell.
 - Do retain review, privacy, AI-image and messaging capability limits.
-- Do identify this version as local review until desktop/mobile review is completed.
+- Keep the real-source evidence and reviewed responsive crops consistent with the deployed version.
 
 ### Don't:
 - Don't apply marketing display, palette, scale or framing to console screens.

@@ -111,5 +111,149 @@
       "Don't treat every mock-specific layout as implemented in the server-rendered console.",
       "Don't replace existing business handlers or API payloads during visual work."
     ]
+  },
+  "publicLanding": {
+    "scope": "Public landing only; does not override production-workspace frontmatter, components or narrative.",
+    "document": "DESIGN.md#public-landing--cinematic-product-clarity",
+    "surface": ".impeccable/surfaces/welcome.md",
+    "sources": [
+      "src/server/pages/landing.ts",
+      "src/server/site-css.ts",
+      "src/server/site-images.ts"
+    ],
+    "narrative": {
+      "northStar": "Product clarity through real evidence",
+      "overview": "Deployed screenshot-led landing: centered positioning and appointment above real full8:5 desktop workspace, light framed draft proof, source-linked lead reason zoom and honest responsible-account/next-step correlation. Full-width supplied video is directly visible beneath hero copy, before the screenshot tour.",
+      "keyCharacteristics": [
+        "Immediate positioning and appointment action above a large real workspace.",
+        "White/lilac fields and a consistent pale-border screenshot shell.",
+        "Actual draft, lead reason and responsible-account evidence, with complete-source links."
+      ]
+    },
+    "extensions": {
+      "colorMeta": {
+        "canvas": {
+          "displayName": "White",
+          "canonical": "#fff",
+          "role": "neutral"
+        },
+        "lead-ground": {
+          "displayName": "Faint lilac",
+          "canonical": "#faf9fe",
+          "role": "neutral"
+        },
+        "frame": {
+          "displayName": "Pale lilac border",
+          "canonical": "#e5e2ed",
+          "role": "neutral"
+        },
+        "text": {
+          "displayName": "Ink",
+          "canonical": "#17202a",
+          "role": "neutral"
+        },
+        "primary": {
+          "displayName": "Violet action",
+          "canonical": "#5a4fe3",
+          "role": "primary"
+        }
+      },
+      "typographyMeta": {
+        "display": {
+          "displayName": "Noto Sans SC 600 subset",
+          "purpose": "Public headings only; self-hosted as Steer Display with OFL license."
+        },
+        "body": {
+          "displayName": "Existing Chinese system stack",
+          "purpose": "Public prose, navigation and controls retain --st-font."
+        }
+      },
+      "shadows": [
+        {
+          "name": "screenshot-shell",
+          "value": "0 28px 80px rgba(34,26,70,.10)",
+          "purpose": "Consistent real screenshot and source zoom depth."
+        },
+        {
+          "name": "navigation",
+          "value": "0 14px 40px #00152426",
+          "purpose": "Mobile disclosure menu."
+        }
+      ],
+      "motion": [
+        {
+          "name": "ease-out",
+          "value": "cubic-bezier(.23,1,.32,1)",
+          "purpose": "Public actions and proof arrival."
+        },
+        {
+          "name": "interface-arrive",
+          "value": "800ms once; perspective1600px translateY28px rotateX6deg scale.97 to flat",
+          "purpose": "Real hero proof arrival; reduced-motion static."
+        },
+        {
+          "name": "rovi-review-presence",
+          "value": "3.8s one cycle",
+          "purpose": "Existing float/shadow on first viewport entry beside draft review; reduced-motion/noJS static."
+        }
+      ],
+      "breakpoints": [
+        {
+          "name": "large-min",
+          "value": "1600px"
+        },
+        {
+          "name": "menu-max",
+          "value": "1100px"
+        },
+        {
+          "name": "stacked-max",
+          "value": "760px"
+        },
+        {
+          "name": "phone-max",
+          "value": "480px"
+        }
+      ]
+    },
+    "media": {
+      "source": "主页video.mp4",
+      "served": "hero-showcase.mp4",
+      "poster": "hero-video-poster.webp",
+      "posterTimeSeconds": 2,
+      "presentation": "Always visible full-width16:9 supplied video beneath hero copy, before the screenshot tour. No disclosure.",
+      "behavior": "Muted inline loop with play/pause and supported fullscreen; native controls in fullscreen only, WebKit native fallback. Pause offscreen and tab-hidden; reduced-motion poster until explicit non-looping play; same-origin byte ranges."
+    },
+    "evidence": {
+      "hero": "Desktop min(90vw,1680px), complete8:5 workspace including sidebar and bottom status.",
+      "draft": "Real G6 image/title/body/review pixels, desktop1334:855 detail, tall phone detail.",
+      "leads": "Whole header+five rows; actual first-row reason zoom, original outlined cell and locate-source action.",
+      "accounts": "Actual responsible-account/next-step crop from lead list only.",
+      "missingAssets": [
+        "Real account overview and task-allocation screenshot."
+      ],
+      "originals": "Complete3200×2000 anonymized captures stay linked; scaled sources height:auto.",
+      "mobile": "Intentional600:270 workspace queue crop at ≤760px; full8:5 original linked. Feature copy stacks above source detail."
+    },
+    "detector": {
+      "report": "/tmp/steer-cinematic-detector.json",
+      "scope": "Historical app-baseline comparison predates screenshot-led local review. Intentional public font/radius/color/type-size differences remain route-only; no rerun.",
+      "rerunPerformed": false
+    },
+    "constraints": [
+      "Preserve vector wordmark and original mark.",
+      "No invented success metrics, testimonials, private messages or live activity.",
+      "Preserve privacy, AI-image, review, manual private-message and unavailable automatic inbox-collection limitations.",
+      "Do not fabricate missing account overview/task-allocation evidence."
+    ],
+    "rovi": {
+      "source": "roviSvg('idle')",
+      "context": "Actual draft-review copy beside Rovi 准备图文，你来审核。 and AI disclosure.",
+      "size": "64px; 48px at ≤480px",
+      "behavior": "Single viewport-triggered existing float/shadow cycle; no state rotation, fake live task or duplicate setup icon.",
+      "scope": "Contextual extension, not a new visual world."
+    },
+    "status": "deployed",
+    "directionContract": "docs/design-review/landing-screenshot-led-plan.md"
   }
 }

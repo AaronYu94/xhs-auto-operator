@@ -23,3 +23,6 @@ desktop/dist/
 
 # review screenshots of the console (may show real Xiaohongshu users)
 .impeccable/review/
+
+# Local frontend dependency directory or symlink
+/frontend/node_modules
