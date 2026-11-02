@@ -15,3 +15,14 @@ Validation:
 - Seven new integration tests cover per-field provenance, phone-as-WeChat, later WeChat after APPOINTMENT, provider duplicate idempotency, explicit clear, stale historical slots, rejected-value replay, same-clock conflicts, independent contact filters/counts, source/dealer mismatch, empty input, no-op auditing, ambiguous correction handoff, HTTP form/filter output, unknown filter rejection, and transactional rollback.
 
 Computer Use validation is owned by the parent agent on its local simulated test dealer; this implementation agent did not access the browser or mutate its database. No deployment or external send was performed. Parent aggregate report remains excluded from this commit.
+
+## Review follow-up: formatted ambiguity
+Review found the application boundary counted only contiguous digit candidates, although existing extraction
+accepts spaces/dashes. Reproduced a failing test for two formatted numbers. Added `contactPhoneCandidates(text)`
+that shares existing PHONE_RE, mapText and digit normalization; recognition itself is unchanged. Ambiguity now counts
+distinct normalized candidates, so a formatted phone repeated as WeChat remains unambiguous. New integration
+regressions cover spaces/dashes and both same-number WeChat forms. Fresh focused validation: 70/70 tests passed,
+`npm run typecheck` and `git diff --check` passed.
+Mixed formatted/unformatted candidates are also covered; an existing verified contact remains unchanged. Parent
+Computer Use found `operator:console` displayed as raw “console”; humanActor now labels that shared actor
+“控制台操作” while preserving named operator attribution. Source audit actor remains unchanged.

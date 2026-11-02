@@ -142,3 +142,26 @@ it('contact/audit/stage transaction rolls back together when auditing fails', ()
   finally { s.ctx.audit.event = original; }
   assert.deepEqual(s.ctx.db.table('leads').require(s.lead.id),before);
 });
+
+it('reviews distinct formatted phones using the same normalization as extraction', async () => {
+  for (const content of ['我的手机138 0013 8000，另一个139 0013 9000', '我的手机138-0013-8000，另一个139-0013-9000', '我的手机138 0013 8000，另一个13900139000']) {
+    const s = setup();
+    s.edit({phone:'13700137000'});
+    const result = await s.inbound(content, 'formatted-ambiguous');
+    assert.equal(result.lead.contact.phone, '13700137000');
+    assert.ok(result.conversation.needs_human);
+    assert.equal(result.reply_draft, null);
+    assert.match(result.message.content, /另一个/);
+  }
+});
+
+it('acquires one formatted phone used for both phone and WeChat without a false ambiguity handoff', async () => {
+  for (const content of ['我的手机138 0013 8000，微信同号', '我的手机138-0013-8000，微信13800138000']) {
+    const s = setup();
+    const result = await s.inbound(content, 'formatted-same');
+    assert.equal(result.lead.contact.phone, '13800138000');
+    assert.equal(result.lead.contact.wechat, '13800138000');
+    assert.equal(result.conversation.needs_human, false);
+    assert.equal(result.lead.stage, 'APPOINTMENT');
+  }
+});

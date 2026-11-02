@@ -101,3 +101,6 @@ off with “联系方式需核对” while retaining original evidence; NLU reco
 filters derive from actual current fields, independent of the forward-only attained stage. Manual corrections use
 PATCH `/api/leads/:id/contact?dealer=...` with explicit null clears, reason, expected_updated_at and the additive
 expected_contact_version returned as contact_version by lead GET/PATCH. See ARCHITECTURE for the full contract.
+Phone ambiguity uses `contactPhoneCandidates(text)` from conversation/nlu.ts, sharing the exact existing phone
+pattern and text/digit normalization. Distinct formatted numbers require review; one normalized phone repeated as
+WeChat is unambiguous. This helper does not change accepted phone recognition.

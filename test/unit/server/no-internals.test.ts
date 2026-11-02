@@ -1,3 +1,4 @@
+import { humanActor } from '../../../src/server/humanize.ts';
 /**
  * The console talks to a car dealer, not to whoever built the system.
  *
@@ -264,4 +265,10 @@ it('removes complete endpoint URLs before filesystem paths so queries cannot sur
     assert.doesNotMatch(text ?? '', /https?:|internal\.example|api|token|secret|account|private|\?/);
     assert.match(text ?? '', /读取失败/);
   }
+});
+
+it('labels the shared console operator while preserving named operator attribution', () => {
+  assert.equal(humanActor('operator:console'), '控制台操作');
+  assert.equal(humanActor('operator:张三'), '张三');
+  assert.equal(humanActor('console'), '控制台操作');
 });

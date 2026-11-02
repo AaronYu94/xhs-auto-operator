@@ -62,7 +62,7 @@ import { applyVoicePronoun, getAccountVoice } from '../../content/account-voice/
 import { defineSkill } from '../../registry.ts';
 import { getActiveAppointment, upsertAppointment, vehicleInterestFor } from '../appointment/index.ts';
 import { qualifyLead } from '../qualification/index.ts';
-import { analyzeConversationMessage, detectContactInfo, extractSlots } from './nlu.ts';
+import { analyzeConversationMessage, contactPhoneCandidates, detectContactInfo, extractSlots } from './nlu.ts';
 
 export const CONVERSATION_AGENT = 'conversation-agent';
 const AGENT_ACTOR = `agent:${CONVERSATION_AGENT}`;
@@ -612,7 +612,7 @@ export async function processInboundMessage(ctx: AppContext, rawInput: InboundMe
   // 5. voluntarily provided contact
   const contact = detectContactInfo(content);
   // Extraction is evidence, not authority to choose among conflicting/corrected numbers.
-  if ((contact.phone || contact.wechat) && (/不是|改成|改为|留错|填错|撤回|别人的|他人的/.test(content) || new Set(content.match(/1[3-9]\d{9}/g) ?? []).size > 1)) {
+  if ((contact.phone || contact.wechat) && (/不是|改成|改为|留错|填错|撤回|别人的|他人的/.test(content) || contactPhoneCandidates(content).length > 1)) {
     setHandoff('联系方式需核对，请核实原话后更正客户记录');
     recordDecision({ reply: null, reason: 'contact_needs_review', extracted_contact: contact }, 0.9);
     refreshNextAction(ctx, lead.id);

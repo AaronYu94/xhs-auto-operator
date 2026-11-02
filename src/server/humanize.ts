@@ -208,6 +208,7 @@ export function humanActor(actor: string | null | undefined): string {
   const [kind, ...rest] = t.split(':');
   const name = rest.join(':').trim();
   if (kind === 'agent') return humanAgent(name);
+  if (kind === 'operator' && name === 'console') return '控制台操作';
   if (kind === 'operator' || kind === 'user') return name || '运营';
   if (kind === 'system' || t === 'system') return '系统';
   if (t === 'console' || kind === 'console') return '控制台操作';

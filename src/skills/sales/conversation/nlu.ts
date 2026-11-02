@@ -41,6 +41,13 @@ const WECHAT_ID_RE = new RegExp(`${WECHAT_PREFIX}${WECHAT_CONNECTOR}([a-z][-_a-z
 const WECHAT_PHONE_RE = new RegExp(`${WECHAT_PREFIX}${WECHAT_CONNECTOR}(1[3-9]\\d{9})(?!\\d)`);
 const WECHAT_SAME_AS_PHONE_RE = /(?:微信|vx|wx|v信)(?:号)?(?:同号|同手机号?|就是手机号?|和手机号?一样|同电话)/;
 
+/** Distinct normalized candidates, using exactly the contact extractor's matching rules. */
+export function contactPhoneCandidates(text: string): string[] {
+  return [...new Set(findMatches(mapText(text), PHONE_RE)
+    .map(hit => (hit.groups[1] ?? '').replace(/\D/g, ''))
+    .filter(digits => /^1[3-9]\d{9}$/.test(digits)))];
+}
+
 function phoneHit(mt: MappedText): { phone: string; hit: TextHit } | null {
   for (const h of findMatches(mt, PHONE_RE)) {
     const digits = (h.groups[1] ?? '').replace(/\D/g, '');
