@@ -80,11 +80,9 @@ Check one conversation first — this types nothing and sends nothing:
 COOKIES_PATH=<instance dir>/cookies.json "$XHS_MCP_DATA_DIR/.bin/xhs-dm-send" -profile <lead profile url> -dry-run -shot /tmp/dm
 ```
 
-With `XHS_DM_SENDER` set, 私信 on a lead shows 「通过平台发送」 for an approved draft on an account whose instance runs
-on this host. An outreach becomes `SENT` only when the helper read the message back in the conversation; when the
-outcome cannot be established the console says so, removes the send button for that message and asks a human to check
-Xiaohongshu and then register or cancel it — it is never sent a second time automatically. The ten pre-send guards,
-the per-account daily limit and the approval policy are unchanged.
+With `XHS_DM_SENDER` set, an eligible local account can expose the reviewed send action. This is configuration readiness, **not verified delivery support**. The bundled `tools/xhs-dm-send` currently has no verified remote acceptance protocol: `confirmSent` deliberately returns false. Installing/enabling that helper cannot complete delivery acceptance. A submission remains UNKNOWN until investigated; matching text or an empty composer is not a receipt. A replacement verified helper must correlate a real receipt with the intended account, recipient and submission before it may return `SEND_OK`.
+
+Unknown outcomes remove repeat-send actions and require human reconciliation. The ten pre-send guards, account serialization, daily limits and approval policy remain unchanged. `tools/xhs-dm-read` is a probe only; `listInboundMessages` does not synchronize a live inbox. Full sending/receiving and batch-send delivery are not implemented by these installation commands.
 
 **This automates your own account, which Xiaohongshu's terms do not allow, and carries rate-limit / ban risk.** Start
 on an account you can afford to lose, keep `daily_outreach_limit` low for the first days, and watch the account's
