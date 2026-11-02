@@ -184,7 +184,7 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
     pill(r.outcome_label, 'neutral'),
     esc(r.summary ?? '结果未记录'),
     `<span class="small">开始 ${esc(fmtTime(r.started_at, tz))}${r.finished_at ? `<br>结束 ${esc(fmtTime(r.finished_at,tz))}` : ''}</span>`,
-    `<a class="btn btn-ghost btn-sm" href="${esc(r.problem ? r.href : r.business_link?.href ?? r.href)}">${r.problem ? '查看处理办法' : r.business_link?.label ?? '查看执行记录'}</a>`,
+    `<a class="btn btn-ghost btn-sm" href="${esc(r.next_action.href)}">${esc(r.next_action.label)}</a>`,
   ]);
   const select = (key: string, labels: Record<string,string>) => `<select name="${key}"><option value="">全部</option>${Object.entries(labels).map(([value,label]) => `<option value="${value}"${rc.query.get(key) === value ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select>`;
   const historyFilters = `<form method="get" class="inline-form"><input type="hidden" name="dealer" value="${esc(dealer.id)}"><label>业务类型 ${select('business_type',BUSINESS_TYPES)}</label><label>业务结果 ${select('outcome',BUSINESS_OUTCOMES)}</label><label>需要处理 ${select('needs_attention',{'1':'需要处理','0':'无需处理'})}</label><label>开始日期 <input type="date" name="from" value="${esc(rc.query.get('from') ?? '')}"></label><label>至 <input type="date" name="to" value="${esc(rc.query.get('to') ?? '')}"></label><button class="btn" type="submit">筛选</button></form>`;
@@ -420,8 +420,8 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
 
   const business = run.dealer_id ? presentBusinessRun(ctx,run.dealer_id,run) : null;
   const actions = [
-    workerTask ? `<a class="btn btn-ghost" href="${esc(href(`/workers/${workerTask.worker_id}`, { dealer: run.dealer_id ?? undefined }))}">前往分工管理任务</a>` : '',
-    resumable ? `<button class="btn btn-primary" data-action="call" data-url="/api/workflow-runs/${esc(run.id)}/resume" data-success="已从中断处继续">从中断处继续</button>` : '',
+    business?.next_action.label === '检查账号连接' ? `<a class="btn btn-primary" href="${esc(business.next_action.href)}">检查账号连接</a>` : workerTask ? `<a class="btn btn-ghost" href="${esc(href(`/workers/${workerTask.worker_id}`, { dealer: run.dealer_id ?? undefined }))}">前往分工管理任务</a>` : '',
+    resumable && business?.next_action.label !== '检查账号连接' ? `<button class="btn btn-primary" data-action="call" data-url="/api/workflow-runs/${esc(run.id)}/resume" data-success="已从中断处继续">从中断处继续</button>` : '',
     run.workflow !== 'worker_manual_task' && view.running ? `<button class="btn btn-danger" data-action="call" data-url="/api/workflow-runs/${esc(run.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-confirm="确认取消这个任务？再点一次" data-success="已请求取消">取消任务</button>` : '',
   ].join('');
   const segments = view.steps.map((st) => `<span class="run-seg is-${st.state}" title="${esc(`${st.title}：${STEP_STATE_LABEL[st.state]}`)}"></span>`).join('');
@@ -434,7 +434,7 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
       <h2 class="run-headline">${esc(view.headline)}</h2>
       ${goal ? `<p class="run-goal">经营目标：${esc(scrubInternals(goal.text))}</p>` : ''}
       ${business?.summary ? `<p>${esc(business.summary)}</p>` : ''}
-      ${business?.business_link && !resumable && !workerTask ? `<a class="btn" href="${esc(business.business_link.href)}">下一步：${esc(business.business_link.label)}</a>` : ''}
+      ${business?.business_link && !business.problem && !resumable && !workerTask ? `<a class="btn" href="${esc(business.business_link.href)}">下一步：${esc(business.business_link.label)}</a>` : ''}
     </div>
     ${actions ? `<div class="run-actions">${actions}</div>` : ''}
   </div>

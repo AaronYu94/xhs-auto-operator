@@ -23,9 +23,8 @@ function keyOutcomes(steps: WorkflowStep[]): string | null {
   if (Array.isArray(discovery?.runs) && discovery.runs.length) {
     const runs = discovery.runs as Record<string, unknown>[];
     const total = (key: string) => runs.every(r => typeof r[key] === 'number') ? runs.reduce((n,r) => n + (r[key] as number), 0) : null;
-    const qualified = total('qualified');
     const posts = total('posts_discovered');
-    const facts = [qualified === null ? null : `${qualified} 位达到线索筛选条件`, posts === null ? null : `读取 ${posts} 篇公开笔记`].filter(Boolean);
+    const facts = [runs.some(r=>typeof r.qualified === 'number') ? '历史客户去重结果未记录' : null, posts === null ? null : `读取 ${posts} 篇公开笔记（含搜索间重复）`].filter(Boolean);
     return facts.join(' · ');
   }
   const assignments = output('assign_leads');
@@ -55,17 +54,28 @@ export function presentBusinessRun(ctx: AppContext, dealerId: string, run: Workf
   const results = getTaskLeadResults(ctx, dealerId, run.id);
   const resultSummary = results.lead_ids.length ? `新增 ${results.new_lead_ids.length} 位 · 重复命中 ${results.repeated_lead_ids.length} 位${results.unattributed_count ? ` · ${results.unattributed_count} 位历史来源未记录` : ''}` : results.unattributed_count ? '历史来源未记录' : null;
   const duration = run.finished_at ? Date.parse(run.finished_at) - Date.parse(run.started_at) : null;
+  const problem = taskView?.display_error ?? (view.tone === 'bad' || view.tone === 'warn' ? scrubInternals(view.advice ?? view.headline) : null);
+  const businessLink = (['lead_discovery','signal_processing'].includes(run.workflow) || steps.some(s=>['discover','research_leads','assign_leads','prepare_outreach'].includes(s.step_key))) || task && ['discovery','qualification'].includes(task.action) ? { label:'线索', href:href('/leads',{dealer:dealerId,workflow_run_id:run.id,closed:'1'}) } : ['content_publishing','account_planning'].includes(run.workflow) || task?.action==='draft' ? { label:'内容日历', href:href('/content',{dealer:dealerId}) } : run.workflow==='reply_processing' ? { label:'对话', href:href('/conversations',{dealer:dealerId}) } : null;
+  const detailLink = {label:'查看执行记录',href:href(`/system/runs/${run.id}`,{dealer:dealerId})};
+  // Use recorded blocker evidence, never infer an account failure from empty results.
+  const blocker = [run.error, task?.error, ...steps.filter(s=>s.status === 'SKIPPED' || s.status === 'FAILED').map(s=>[s.error,JSON.stringify(s.output)].join(' '))].join(' ');
+  const connectionBlocked = Boolean(problem) && /requires_auth|unavailable|未登录|需要登录|登录.*(?:过期|失效)|扫码|连接.*(?:失败|不可用)|not logged|login required|authentication/i.test(blocker);
+  const accountId = typeof run.input.account_id === 'string' ? run.input.account_id : null;
+  const account = accountId ? ctx.db.table('xhs_accounts').get(accountId) : null;
+  const repair = {label:'检查账号连接',href:href('/accounts',{dealer:dealerId}) + (account?.dealer_id === dealerId ? '#account-'+encodeURIComponent(account.id) : '')};
+  const nextAction = connectionBlocked ? repair : problem ? task ? {label:'管理分工任务',href:href(`/workers/${task.worker_id}`,{dealer:dealerId})} : detailLink : businessLink ?? detailLink;
   return {
     responsibility: task ? `worker:${task.worker_id}:${task.action}` : `${run.workflow}:${run.goal_id ?? 'scheduled'}`,
     id: run.id, title: worker ? `${scrubInternals(worker.name)} · 任务执行` : (goal?.text ? scrubInternals(goal.text) : null) ?? WORKFLOW_LABEL[run.workflow] ?? '运营任务',
     started_at: run.started_at, finished_at: run.finished_at, business_type: businessType(run, steps, task?.action), status: run.status, outcome: view.outcome, outcome_label: view.outcome_label, at: run.finished_at ?? run.started_at,
     summary: resultSummary ?? (summary ? scrubInternals(summary) : view.running ? null : '结果未记录'),
     new_count: results.new_lead_ids.length, repeated_count: results.repeated_lead_ids.length, unattributed_count: results.unattributed_count,
-    business_link: (['lead_discovery','signal_processing'].includes(run.workflow) || steps.some(s=>['discover','research_leads','assign_leads','prepare_outreach'].includes(s.step_key))) || task && ['discovery','qualification'].includes(task.action) ? { label:'线索', href:href('/leads',{dealer:dealerId,workflow_run_id:run.id,closed:'1'}) } : ['content_publishing','account_planning'].includes(run.workflow) || task?.action==='draft' ? { label:'内容日历', href:href('/content',{dealer:dealerId}) } : run.workflow==='reply_processing' ? { label:'对话', href:href('/conversations',{dealer:dealerId}) } : null,
+    business_link: businessLink,
+    next_action: nextAction,
     href: href(`/system/runs/${run.id}`, { dealer: dealerId }),
     duration_ms: duration !== null && Number.isFinite(duration) && duration >= 0 ? duration : null,
     // SUCCEEDED can contain skipped work; an idle skip is not an exception.
-    problem: taskView?.display_error ?? (view.tone === 'bad' || view.tone === 'warn' ? scrubInternals(view.advice ?? view.headline) : null),
+    problem,
   };
 }
 

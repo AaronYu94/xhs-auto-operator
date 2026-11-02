@@ -20,3 +20,13 @@ New fixtures cover 510 recent unrelated runs before 3 older matches, exact combi
 Parent owns independent review and Computer Use acceptance. No real accounts, provider work or deployment performed. Parent-owned aggregate acceptance document left untouched.
 
 Limitation: derived outcomes require scanning all dealer/date candidates before pagination; this prioritizes correct totals over a hidden cap. Large histories may later warrant batched evidence loading/index measurement without changing this contract.
+
+## Independent review remediation
+
+Addressed all three findings in task-10-review.md:
+
+1. Added a shared principal `next_action`. Recorded skipped/failed auth or connection evidence routes to 检查账号连接, with an account anchor only when the recorded account belongs to this dealer. Both history surfaces use this action; detail shows that repair instead of resume/result navigation for that blocker. Output links remain business evidence and do not compete as a primary exception CTA.
+2. Removed history's client cap of 20. The API owns history paging; only compact current work limits visible rows. Added an executable shared client row-selection function and a 75-run fixture proving supported limit=50 renders 50 first-page rows plus 25 second-page rows without skips or duplicates.
+3. Removed summed per-query qualification-as-people fallback. Old overlapping query results now say historical customer deduplication was not recorded; public-note reads explicitly disclose cross-search repetition. Missing output fields continue to say result unrecorded.
+
+Added regressions for recorded auth → dealer/account repair and a legacy two-query overlap with no distinct-person claim. Re-ran typecheck, frontend build, diff check, and all prior focused suites: **33 passed, 0 failed**. Parent retains Computer Use and independent review ownership.

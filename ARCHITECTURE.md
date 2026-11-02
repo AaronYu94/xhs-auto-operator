@@ -1171,8 +1171,9 @@ Regressions: `goal-progress-attribution.test.ts`, `goal-preview-script.test.ts`,
 validated `business_type` (`prospecting|content|research|operations`), T1 `outcome`,
 `needs_attention` (`0|1`), inclusive dealer-local `from`/`to` **start dates**, and
 `limit` (1–100, default 20) / `offset`. The response is `{items,total,limit,offset}`;
-items contain curated business summaries, T3 distinct new/repeat/unknown counts and
-scoped result links, never raw run input/output/errors. Dealer/date SQL scoping precedes
+items contain curated business summaries, T3 distinct new/repeat/unknown counts, a
+principal `next_action` (recorded auth/connection blockers route to dealer-scoped account
+repair), and scoped result links, never raw run input/output/errors. Dealer/date SQL scoping precedes
 T1 evidence evaluation; all matching outcomes are counted before pagination, with no
 recent-run cap. Classification uses persisted goal intent, explicit workflows/worker
 actions, then goal step evidence (mixed daily work with discovery is primarily prospecting).

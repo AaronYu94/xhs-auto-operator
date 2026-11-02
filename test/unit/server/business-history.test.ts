@@ -54,3 +54,35 @@ it('classifies persisted goal intent and distinguishes completed zero, blocked z
   assert.equal(history.items.find(r=>r.id==='unknown')?.business_type,'operations');
   ctx.db.close();
 });
+
+it('nondefault client history page retains all 50 rows and advances without skips', async () => {
+  const { visibleRunRows } = await import('../../../frontend/src/history-state.ts');
+  const ctx=createTestContext();const fixture=loadDealerFixture(ctx);const dealer=dealerIdByKey(fixture,'hz-bmw');
+  for(let i=0;i<75;i++) ctx.db.run("INSERT INTO workflow_runs (id,workflow,dealer_id,trigger,status,started_at) VALUES (?,'market_research',?,'manual','SUCCEEDED',?)",`page-${String(i).padStart(2,'0')}`,dealer,ctx.clock.iso());
+  const first=businessHistory(ctx,dealer,new URLSearchParams({limit:'50'}));
+  const firstRows=visibleRunRows(first.items,true);
+  assert.equal(firstRows.length,50);
+  const second=businessHistory(ctx,dealer,new URLSearchParams({limit:String(first.limit),offset:String(first.offset+first.limit)}));
+  const secondRows=visibleRunRows(second.items,true);
+  assert.equal(secondRows.length,25);
+  assert.equal(new Set([...firstRows,...secondRows].map(r=>r.id)).size,75);
+  assert.equal(visibleRunRows(first.items,false).length,4);
+  ctx.db.close();
+});
+
+it('auth blockers select a scoped account repair and legacy query overlaps never claim distinct people', () => {
+  const ctx=createTestContext();const fixture=loadDealerFixture(ctx);const dealer=dealerIdByKey(fixture,'hz-bmw');
+  const account=ctx.db.table('xhs_accounts').findOne({dealer_id:dealer})!;
+  for(const id of ['auth','legacy']) ctx.db.run("INSERT INTO workflow_runs (id,workflow,dealer_id,trigger,status,input,started_at) VALUES (?,'lead_discovery',?,'manual','SUCCEEDED',?,?)",id,dealer,JSON.stringify({account_id:account.id}),ctx.clock.iso());
+  ctx.db.run("INSERT INTO workflow_steps (id,run_id,step_key,seq,agent,skill,status,output) VALUES ('auth-step','auth','discover',0,'test','test','SKIPPED',?)",JSON.stringify({skipped:true,reason:'REQUIRES_AUTH: 登录已过期，请扫码'}));
+  ctx.db.run("INSERT INTO workflow_steps (id,run_id,step_key,seq,agent,skill,status,output) VALUES ('legacy-step','legacy','discover',0,'test','test','SUCCEEDED',?)",JSON.stringify({runs:[{qualified:1,posts_discovered:2},{qualified:1,posts_discovered:2}]}));
+  const items=businessHistory(ctx,dealer).items;
+  const auth=items.find(r=>r.id==='auth')!;
+  assert.equal(auth.outcome,'blocked');assert.equal(auth.next_action.label,'检查账号连接');
+  assert.match(auth.next_action.href,new RegExp('/accounts\\?dealer='));assert.ok(auth.next_action.href.endsWith('#account-'+encodeURIComponent(account.id)));
+  const legacy=items.find(r=>r.id==='legacy')!;
+  assert.match(legacy.summary??'',/历史客户去重结果未记录/);
+  assert.doesNotMatch(legacy.summary??'',/2 位|新增 2|重复命中 2|达到线索筛选条件/);
+  assert.match(legacy.summary??'',/读取 4 篇公开笔记（含搜索间重复）/);
+  ctx.db.close();
+});
