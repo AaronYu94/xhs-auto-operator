@@ -216,3 +216,14 @@ confirmed matching powertrain (catalog specs first, lexicon fallback); named inc
 with no eligible catalog models fail `goal.category` with Chinese scope correction. Named-category query texts keep an
 explicit energy keyword so generic brand/location templates cannot silently widen to fuel buyers. EV-only goals exclude
 PHEV/EREV; new_energy includes them. Regression workflow cases cover 宝马新能源, 宝马i3新能源, 宝马纯电 and X3 conflicts.
+
+### Confirmed query selection (T9)
+
+`GoalSpec.confirmed_search?: { fingerprint: string; queries: PlannedQuery[] }` is a server-built immutable query snapshot.
+`generateQueries` validates it against the matching persisted goal's JSON and dealer before honoring it; client-supplied
+metadata without that stored goal is rejected. Only its final words are persisted/reused and returned as goal membership.
+The operator's read-only `prepareGoal` uses the same parser/catalog/`buildQueryPlan`; `confirmGoal` rebuilds before writes,
+checks fingerprint and selected normalized keys, and allows explicit additions only as a generated base + a server-listed
+buyer-question suffix. The final snapshot is saved on the goal and in the planning decision; workflow snapshots retain
+its queries and area across reruns. Removing a suggested word therefore removes it from this goal's actual searches.
+The public `planQueries` remains read-only. Regression: `test/integration/goal-preview.test.ts`.

@@ -31,7 +31,7 @@ export function explainPlan(ctx: AppContext, dealer: Dealer, spec: GoalSpec): st
 
   if (spec.type === 'lead_generation' || spec.type === 'daily_operations') {
     try {
-      const planned = planQueries(ctx, { dealer_id: dealer.id, goal: spec });
+      const planned = spec.confirmed_search?.queries ?? planQueries(ctx, { dealer_id: dealer.id, goal: spec });
       const classes = new Set(planned.map((q) => q.query_class));
       notes.push(`将生成 ${planned.length} 个搜索词，覆盖 ${classes.size} 类`);
     } catch (err) {

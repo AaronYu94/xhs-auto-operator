@@ -22,6 +22,7 @@ import { registerVehicleRoutes } from './api/vehicles.ts';
 import { registerOpsRoutes } from './api/ops.ts';
 import { registerMediaRoutes } from './api/media.ts';
 import { registerPublishingRoutes } from './api/publishing.ts';
+import { registerGoalPreviewRoutes } from './api/goal-preview.ts';
 import { registerSalesRoutes } from './api/sales.ts';
 import { registerSetupRoutes } from './api/setup.ts';
 import { CONSOLE_CSS, CONSOLE_JS, SITE_CSS, SITE_JS } from './assets.ts';
@@ -224,6 +225,7 @@ export function buildRouter(runtime: ServerRuntime, options: ServerOptions): Rou
   registerOpsRoutes(router, runtime);
   registerNotificationRoutes(router, runtime);
   registerVehicleRoutes(router, runtime);
+  registerGoalPreviewRoutes(router, runtime);
   registerSalesRoutes(router, runtime, options);
   registerOutreachBatchRoutes(router, runtime);
   registerSetupRoutes(router, runtime);

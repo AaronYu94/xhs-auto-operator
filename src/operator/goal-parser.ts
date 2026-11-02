@@ -237,12 +237,21 @@ export function parseGoal(text: string, dealer: Dealer, now: Date, catalog?: Goa
   const explicitBrand = /品牌[：:「“"]\s*([^」”"，,。\s]+)/u.exec(raw)?.[1];
   const unresolvedBrandIntent = /品牌/u.test(raw) && statedBrands.length === 0 && stated.length === 0
     && !/(?:本店|门店|所有|不限|任何|各个|多个|其他|其它|自有|自家|竞品|同级)品牌/u.test(raw);
-  if ((explicitBrand && findBrands(explicitBrand).length === 0) || unresolvedBrandIntent) throw new ValidationError('text', `未识别品牌「${explicitBrand ?? raw}」，请补充明确的品牌或车型范围`);
+  const namedAutomaker = /([\p{Script=Han}A-Za-z]{2,16})汽车/u.exec(raw)?.[1];
+  const unknownAutomaker = namedAutomaker && statedBrands.length === 0 && stated.length === 0 && !spec.category
+    && !/(?:所有|各类|本店|门店|家用|二手|国产|进口|燃油|混动|电动|购买|买|找|搜索|获取|寻找)$/u.test(namedAutomaker);
+  if ((explicitBrand && findBrands(explicitBrand).length === 0) || unresolvedBrandIntent || unknownAutomaker) throw new ValidationError('text', `未识别品牌「${explicitBrand ?? raw}」，请补充明确的品牌或车型范围`);
   if (brand) spec.brand = brand;
   if (competitors.size > 0) {
     spec.competitors = [...competitors].map(([b, list]) => ({ brand: b, models: list }));
     const names = spec.competitors.map((c) => (c.models.length ? c.models.map((m) => getModelInfo(m)?.model_zh ?? m).join('、') : getBrandInfo(c.brand)?.brand_zh ?? c.brand));
     notes.push(`关注竞品：${names.join('、')}（找在看这些车的人，向他们推荐本店车型）`);
+  }
+  // Refuse explicit but unresolved geography before applying the dealer-city fallback.
+  const place = /(?:在|地区[：:]|城市[：:])\s*([\p{Script=Han}A-Za-z ]{2,30}?)(?=寻找|搜索|获取|获客|找|搜|拓客|买家|客户|线索|，|,|。|$)/u.exec(raw)?.[1]?.trim();
+  const namedPlaces = [...raw.matchAll(/([\p{Script=Han}]{2,8}(?:省|市|自治区|地区))/gu)].map((m) => m[1]!);
+  if ((place && !resolveLocation(place) && !/^(?:全国|本地|同城|附近|不限地区)$/u.test(place)) || namedPlaces.some((p) => !resolveLocation(p))) {
+    throw new ValidationError('text', '地区未识别，请补充明确的省或城市后重新预览');
   }
   const loc = resolveLocation(raw);
   if (loc) {

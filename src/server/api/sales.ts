@@ -15,6 +15,7 @@ import {
   type XhsAccount,
 } from '../../core/types.ts';
 import { v } from '../../core/validate.ts';
+import { confirmationValidator } from '../../operator/goal-preparation.ts';
 import { getSetupStatus, requireReadyToRun } from '../../operator/onboarding.ts';
 import { parseJuguangLeadPush } from '../../providers/xhs/index.ts';
 import { getActiveAssignment } from '../../skills/acquisition/account-assignment/index.ts';
@@ -55,7 +56,7 @@ import { queryString, type Router } from '../http.ts';
 import type { ServerOptions, ServerRuntime } from '../runtime.ts';
 import { dealerFromQuery, json, paging, readBody, requireDealer, requireRow } from './common.ts';
 
-const goalBody = v.object({ dealer_id: v.string({ min: 1 }), text: v.string({ min: 2, max: 500 }) });
+const goalBody = v.object({ dealer_id: v.string({ min: 1 }), text: v.string({ min: 2, max: 500 }), confirmation: v.optional(confirmationValidator) });
 const goalStatusBody = v.object({ status: v.literal(GOAL_STATUSES) });
 const endpointBody = v.object({ url: v.nullable(v.string({ min: 1, max: 300 })) });
 const accountPatchBody = v.object({
@@ -115,7 +116,7 @@ export function registerSalesRoutes(router: Router, runtime: ServerRuntime, opti
     const input = await readBody(rc, goalBody);
     requireDealer(ctx, input.dealer_id);
     requireReadyToRun(ctx, input.dealer_id);
-    const result = await operator.submitGoal(ctx, { dealer_id: input.dealer_id, text: input.text, actor: rc.actor }, { background: true });
+    const result = await operator.submitGoal(ctx, { dealer_id: input.dealer_id, text: input.text, confirmation: input.confirmation, actor: rc.actor }, { background: true });
     return json(result, 202);
   });
 

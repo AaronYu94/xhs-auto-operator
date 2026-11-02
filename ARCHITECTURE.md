@@ -754,7 +754,7 @@ export async function draftEngagementReplies(ctx, dealerId: string): Promise<Eng
 export function parseGoal(text: string, dealer: Dealer, now: Date): GoalSpec
 export class AutomotiveOperator {
   constructor(engine: WorkflowEngine)
-  submitGoal(ctx, input: {dealer_id: string; text: string; actor: string}): Promise<{ goal: OperatorGoal; run: WorkflowRun }>
+  submitGoal(ctx, input: {dealer_id: string; text: string; actor: string; confirmation?: GoalConfirmation}, opts?: {background?: boolean}): Promise<{ goal: OperatorGoal; run: WorkflowRun }>
   runDaily(ctx, dealerId: string): Promise<WorkflowRun[]>
 }
 export function buildWorkflows(): WorkflowDef[]
@@ -1124,3 +1124,31 @@ be restored by subsequent extraction/import; an explicit operator correction may
 Unchanged resubmissions do not invent provenance or events. Transactional contact/audit/forward CRM changes
 roll back together. Clears preserve stage, terminals and DNC. Ambiguous corrections/multiple phone candidates
 stay as inbound evidence and require human contact review; deterministic NLU recognition is unchanged.
+
+
+### Inspectable prospecting plans (T9)
+
+`prepareGoal(ctx, dealerId, text)` in `operator/goal-preparation.ts` reads Dealer Brain, parses the input and calls
+`buildQueryPlan` without writes, audits, readiness probes or provider calls. POST `/api/goals/preview` accepts
+`{dealer_id,text}` and returns `{spec,queries,warnings,fingerprint,summary,addition_suffixes,can_confirm}`. Expected scope
+errors return blocking correction warnings and no runnable queries. Explicit unknown geography/brands must be corrected.
+`goalScopeSummary(spec,dealer)` presents actual own/competitor/category and province/city/nationwide scope in both preview
+and goal rows. It does not label competitor/category goals as the store's entire stock.
+
+POST `/api/goals` retains legacy raw-text callers and readiness checks. The new flow adds `confirmation`:
+`{fingerprint,selected_keys:string[],additions:{base_key:string,suffix:string}[]}`. The server rebuilds the plan, verifies
+its fingerprint and exact membership, rejects unknown fields/empty final selection, and derives all query metadata itself.
+Additions select a server-provided base term plus a fixed buyer-question suffix; arbitrary keyword strings are not accepted.
+The fingerprint includes rebuilt terms and service-area/catalog effects; rolling timeframes compare dates so elapsed seconds
+do not invalidate an otherwise unchanged plan. A scope change requires another preview.
+
+`GoalSpec.confirmed_search` stores the fingerprint and final server-built `PlannedQuery[]` in the existing goal JSON.
+The goal-planning decision saves the explicit selection/additions as inputs and final snapshot as output. `generateQueries`
+only accepts this field when it exactly matches the persisted goal owned by that dealer; execution persists only these
+approved queries, including additions, and `ensure_queries` snapshots their IDs/text metadata in `goal_spec` plus search area.
+Reruns keep this final set. Unconfirmed legacy goals continue using generated defaults. No migration is required.
+
+Workbench “新建寻客任务” and Rovi's goal box lead to the single operations preview form above the goal list. Editing input
+invalidates the visible plan; confirmation disables repeat submission. Success links to the returned run and its
+`workflow_run_id`-filtered leads. Preview is available before account setup is complete; starting retains readiness gates.
+Regression: `test/integration/goal-preview.test.ts`.

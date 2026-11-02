@@ -63,6 +63,18 @@ export interface QueryPlanInput {
 const shortText = v.string({ min: 1, max: 60 });
 
 export const goalSpecValidator = v.object({
+  confirmed_search: v.optional(v.object({
+    fingerprint: v.string({ min: 64, max: 64 }),
+    queries: v.array(v.object({
+      text: v.string({ min: 1, max: 350 }),
+      query_class: v.literal(GENERATED_QUERY_CLASSES),
+      brand: v.nullable(shortText),
+      model: v.nullable(shortText),
+      location: v.nullable(shortText),
+      priority: v.number({ min: 0, max: 1 }),
+      generation_reason: v.string({ min: 1, max: 2000 }),
+    }), { min: 1, max: 320 }),
+  })),
   type: v.literal(GOAL_TYPES),
   brand: v.optional(shortText),
   category: v.optional(v.literal(['new_energy', 'electric'] as const)),
@@ -110,6 +122,11 @@ export function generateQueries(ctx: AppContext, input: QueryPlanInput): SearchQ
   }
   const goal: GoalSpec = parsed.goal;
   const plan = buildQueryPlan(ctx, dealer, goal);
+  if (goal.confirmed_search) {
+    const stored = goalId ? ctx.db.table('operator_goals').get(goalId) : null;
+    if (!stored || JSON.stringify(goalSpecValidator(stored.spec).confirmed_search) !== JSON.stringify(goal.confirmed_search)) throw new ValidationError('goal', '已确认的搜索词必须来自已保存的经营目标');
+    plan.queries = goal.confirmed_search.queries;
+  }
   if (plan.queries.length === 0) {
     throw new ValidationError('goal', 'no search query could be generated: the goal resolves to no brand, model or location');
   }

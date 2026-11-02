@@ -10,7 +10,7 @@ const ROVI_ART = `const ROVI_DEFS=${JSON.stringify(ROVI_DEFS)};const EYES=${JSON
  *   face, anything else leaves the page. Rovi clicks the original control, so the existing handler, its guards and its
  *   server-side capability checks stay exactly as they were.
  * - Worker task progress comes from the work tray's `steer:tasks` event; queue counts from /api/dealers/:id/rovi.
- * - Goals go to /api/goals; shortcuts start the same workflows the pages do. Every message Rovi shows is either our own
+ * - Goals open the shared operations preview; shortcuts start the same workflows the pages do. Every message Rovi shows is either our own
  *   fixed copy or the server's (already store-language) reply, inserted as text.
  */
 export const ROVI_JS = String.raw`(()=>{
@@ -163,14 +163,7 @@ async function runShortcut(s,item){
   finally{busy=null;item&&item.removeAttribute('aria-disabled');paint();}
 }
 async function submitGoal(text){
-  busy={label:'正在理解你的目标',thinking:true};paint();send.disabled=true;say(text,{user:true});
-  try{
-    const data=await api('/api/goals',{dealer_id:dealer,text});
-    const notes=data&&data.goal&&data.goal.spec&&Array.isArray(data.goal.spec.notes)?data.goal.spec.notes.filter(n=>typeof n==='string').slice(0,3):[];
-    say('收到，我会按这个目标安排工作'+(notes.length?'：\n· '+notes.join('\n· '):'。')+'\n要你过目的私信会在「对话」里等你，笔记在「内容日历」。',{href:withDealer('/operations'),link:'查看经营目标',notify:false});
-    watchRun(data&&data.run,'经营目标「'+text.slice(0,16)+(text.length>16?'…':'')+'」');pulse('success');
-  }catch(err){say(err.message,{kind:'err'});pulse('alert');}
-  finally{busy=null;send.disabled=false;paint();}
+  location.href=withDealer('/operations')+'&draft='+encodeURIComponent(text)+'#new-plan';
 }
 
 // ── panel sections ─────────────────────────────────────────────────────────────────────────────────

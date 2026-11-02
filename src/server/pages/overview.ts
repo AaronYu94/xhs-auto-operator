@@ -1,3 +1,4 @@
+import { goalScopeSummary } from '../../operator/goal-preparation.ts';
 import { computeGoalProgress } from '../../operator/workflows.ts';
 import { isRecentCheck } from './connection-state.ts';
 /** 今日: Steer hero (real counts, command bar), needs-you bento, pipeline, account fleet, goals, briefing, activity rail. */
@@ -86,9 +87,9 @@ function goalRows(ctx: AppContext, dealer: Dealer): string[][] {
     const run: WorkflowRun | undefined = ctx.db.table('workflow_runs').findOne({ goal_id: g.id }, { orderBy: 'started_at DESC' });
     const progress = computeGoalProgress(ctx, g);
     const progressText = progress.target_leads !== null ? `${progress.qualified_leads} / ${progress.target_leads} 位合格线索` : progress.target_posts !== null ? `${progress.posts_published} / ${progress.target_posts} 篇已发布` : `${progress.qualified_leads} 位合格线索 · ${progress.posts_published} 篇已发布`;
-    const models = g.spec.models.length ? g.spec.models.join('、') : '全部在售车型';
+    const models = goalScopeSummary(g.spec, dealer);
     return [
-      `<div class="primary">${esc(g.text)}</div><div class="secondary">${esc(models)}${g.spec.location ? ` · ${esc(g.spec.location)}` : ''}${g.spec.timeframe ? ` · ${esc(g.spec.timeframe.label)}` : ''}</div>`,
+      `<div class="primary">${esc(g.text)}</div><div class="secondary">${esc(models)}${g.spec.timeframe ? ` · ${esc(g.spec.timeframe.label)}` : ''}</div>`,
       pill(g.status === 'active' ? '已启用' : g.status === 'completed' ? '已完成' : g.status === 'paused' ? '已暂停' : '失败', g.status === 'active' ? 'violet' : g.status === 'completed' ? 'green' : g.status === 'failed' ? 'red' : 'neutral'),
       run ? `<span class="goal-field-label">最近执行：</span><time class="small muted">${esc(fmtTime(run.started_at, dealerTz(dealer)))}</time> ${pill(buildRunView(run, ctx.db.table('workflow_steps').findMany({ run_id: run.id }), [], false).outcome_label, 'neutral')} <a class="link small" href="${esc(href(`/system/runs/${run.id}`, { dealer: dealer.id }))}">任务详情</a>` : '<span class="goal-field-label">最近执行：</span><span class="muted small">未启动</span>',
       `<span class="goal-field-label">创建：</span><span class="small muted">${esc(ago(g.created_at, nowMs))}</span>`,
@@ -187,14 +188,13 @@ export function overviewPage(env: PageEnv, rc: RequestContext): Reply {
     sessions[0] ? `下周为${sessions[0].platform_profile?.nickname ?? sessions[0].nickname}排 3 篇笔记` : null,
     `本周在${dealer.city}找 20 位高意向买家`,
   ].filter((x): x is string => Boolean(x));
-  const command = setup.ready
-    ? `<div class="st-command rv-command">${rovi('idle', { cls: 'rv-command-pet', still: false })}<form data-api="/api/goals" data-success="目标已交给 Rovi，可在经营目标里查看进度">
+  const command = `<div class="st-command rv-command" id="new-plan">${rovi('idle', { cls: 'rv-command-pet', still: true })}<form data-goal-preview>
   <input type="hidden" name="dealer_id" value="${esc(dealer.id)}">
-  <label class="rv-bubble" for="st-command-input"><b>想让我做什么？</b>说一个经营目标，我会拆成任务去做，要你过目的私信会在「对话」里等你，笔记在「内容日历」。</label>
-  <div class="st-command-box"><input class="st-command-input" id="st-command-input" name="text" required minlength="2" maxlength="500" autocomplete="off" placeholder="${esc(`例如：${suggestions[0]}`)}"><button class="btn btn-primary btn-lg" type="submit"><span class="st-command-btn-label">交给 Rovi</span>${iconSvg('enter')}</button></div>
+  <label class="rv-bubble" for="st-command-input"><b>想找哪些买家？</b>先检查地区、车型和搜索词，再确认启动。</label>
+  <div class="st-command-box"><input class="st-command-input" id="st-command-input" name="text" required minlength="2" maxlength="500" autocomplete="off" placeholder="${esc(`例如：${suggestions[0]}`)}"><button class="btn btn-primary btn-lg" type="submit">预览寻客计划</button></div>
   <div class="st-suggest">${suggestions.map((x) => `<button class="st-chip" type="button" data-action="suggest" data-target="#st-command-input">${esc(x)}</button>`).join('')}</div>
-</form></div>`
-    : `<div class="st-command rv-command">${rovi('sleeping', { cls: 'rv-command-pet' })}<div><p class="rv-bubble"><b>我还不能开始工作</b>完成设置后就能交给我：${esc(setup.blocker ?? '')}</p><a class="btn btn-primary btn-sm" href="${esc(href('/accounts', { dealer: dealer.id }))}#add-account">去添加账号 / 扫码登录</a></div></div>`;
+  <div data-goal-preview-result aria-live="polite"></div>
+</form></div>`;
   // The first thing on the page is the work, not a greeting: what waits for a person, then what happened today.
   const queue = `<section class="st-section" id="exceptions" aria-labelledby="needs-title">
   <div class="section-head"><h2 class="section-title" id="needs-title">${exceptionsTotal > 0 ? `今天要你处理 <span class="st-num">${esc(exceptionsTotal)}</span> 件事` : '今天没有要你处理的事'}</h2><span class="muted small">${env.runtime.config.scheduler?.enabled ? '本机自动调度已开启，执行取决于账号和连接状态' : '本机自动调度未开启，任务不会在这里自动执行'}</span></div>
@@ -323,9 +323,10 @@ export function overviewPage(env: PageEnv, rc: RequestContext): Reply {
   ].join('');
 
   const body = `<div class="stack">
+<section class="st-section"><h2 class="section-title">新建寻客任务</h2>${setup.ready ? '' : setupSteps(setup, dealer.id)}${command}</section>
 <section class="st-section"><div class="section-head"><h2 class="section-title">已安排的目标</h2><a class="link" href="${esc(href('/workspace', { dealer: dealer.id }))}">返回工作台</a></div>
 <div class="goal-register">${table(['目标与范围', '目标状态', '最近执行', '创建时间', '实际进度'], goalRows(ctx, dealer), { compact: true, empty: '尚未创建经营目标。先确认账号和门店资料，再描述要完成的任务。' })}</div></section>
-<section class="st-section"><h2 class="section-title">新建经营目标</h2>${setup.ready ? '' : setupSteps(setup, dealer.id)}${command}</section>
+
 
 </div>`;
 

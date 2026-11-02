@@ -9,7 +9,8 @@ import { newId } from '../core/ids.ts';
 import type { Evidence, GoalStatus, OperatorGoal, WorkflowRun } from '../core/types.ts';
 import { GOAL_STATUSES } from '../core/types.ts';
 import { getDealer } from '../skills/operations/dealer-brain/index.ts';
-import { parseGoal, type GoalCatalog } from './goal-parser.ts';
+import type { GoalCatalog } from './goal-parser.ts';
+import { catalogFor, prepareGoal, confirmGoal, type GoalConfirmation } from './goal-preparation.ts';
 import { explainPlan, planGoal } from './planner.ts';
 import { DEFAULT_DAILY_SCHEDULE } from './scheduler.ts';
 import { describeError, safeLog, type WorkflowEngine } from './workflow-engine.ts';
@@ -21,6 +22,7 @@ export interface SubmitGoalInput {
   dealer_id: string;
   text: string;
   actor: string;
+  confirmation?: GoalConfirmation;
 }
 
 export interface SubmitGoalOptions {
@@ -37,24 +39,14 @@ export class AutomotiveOperator {
 
   /** Dealer catalog for goal parsing: models of the dealer's brands in its group. */
   catalogFor(ctx: AppContext, dealerId: string): GoalCatalog {
-    const dealer = getDealer(ctx, dealerId);
-    const brands = new Set(dealer.brands.map((b) => b.toLowerCase()));
-    const byModel = new Map<string, { brand: string; model: string; aliases: string[] }>();
-    for (const veh of ctx.db.table('vehicles').findMany({ group_id: dealer.group_id })) {
-      if (brands.size > 0 && !brands.has(veh.brand.toLowerCase()) && !brands.has(veh.brand_zh.toLowerCase())) continue;
-      const entry = byModel.get(veh.model) ?? { brand: veh.brand, model: veh.model, aliases: [] };
-      for (const a of [veh.model_zh, ...veh.aliases]) if (a && !entry.aliases.includes(a)) entry.aliases.push(a);
-      byModel.set(veh.model, entry);
-    }
-    return { models: [...byModel.values()] };
+    return catalogFor(ctx, dealerId);
   }
 
   async submitGoal(ctx: AppContext, input: SubmitGoalInput, opts: SubmitGoalOptions = {}): Promise<{ goal: OperatorGoal; run: WorkflowRun }> {
     if (!input || typeof input.dealer_id !== 'string' || !input.dealer_id) throw new ValidationError('dealer_id', '需要门店 dealer_id');
     const dealer = getDealer(ctx, input.dealer_id);
     const actor = typeof input.actor === 'string' && input.actor.trim() ? input.actor.trim() : 'operator';
-    const catalog = this.catalogFor(ctx, dealer.id);
-    const spec = parseGoal(input.text, dealer, ctx.clock.now(), catalog);
+    const spec = input.confirmation ? confirmGoal(ctx, dealer.id, input.text, input.confirmation) : prepareGoal(ctx, dealer.id, input.text).spec;
     const plan = planGoal(ctx, dealer, spec);
     const preview = explainPlan(ctx, dealer, spec);
     const now = ctx.clock.iso();
@@ -78,7 +70,7 @@ export class AutomotiveOperator {
         decision_type: 'goal_planning',
         subject_type: 'goal',
         subject_id: row.id,
-        inputs: { text: row.text, dealer_id: dealer.id, actor },
+        inputs: { text: row.text, dealer_id: dealer.id, actor, ...(input.confirmation ? { confirmation: input.confirmation } : {}) },
         evidence,
         output: { spec, plan, preview, workflow: GOAL_WORKFLOW },
         confidence: Math.min(0.9, 0.5 + stated * 0.1),

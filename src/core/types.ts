@@ -416,6 +416,19 @@ export interface ScoringThresholds {
 }
 
 export interface GoalSpec {
+  /** Server-built immutable query selection confirmed by the operator. */
+  confirmed_search?: {
+    fingerprint: string;
+    queries: {
+      text: string;
+      query_class: 'direct_model' | 'competitor' | 'purchase_scenario' | 'transaction_intent' | 'location';
+      brand: string | null;
+      model: string | null;
+      location: string | null;
+      priority: number;
+      generation_reason: string;
+    }[];
+  };
   type: GoalType;
   brand?: string;
   /** Explicit buyer category; new_energy includes EV, PHEV and EREV. */

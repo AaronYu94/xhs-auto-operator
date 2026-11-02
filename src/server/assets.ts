@@ -1,3 +1,4 @@
+import { GOAL_PREVIEW_JS } from './goal-preview-js.ts';
 import { SHADCN_CONSOLE_CSS, BUSINESS_SHELL_CSS } from './shadcn-console-css.ts';
 import { ROVI_CSS } from './rovi-css.ts';
 import { TOKENS_CSS } from './tokens.ts';
@@ -1285,7 +1286,7 @@ export const CONSOLE_JS = `(() => {
     finally { button.disabled = false; }
   });
 })();
-` + WORKSPACE_JS + CONVERSATION_JS + CONTENT_MEDIA_JS + ACCOUNT_ONBOARDING_JS + WORKERS_JS;
+` + GOAL_PREVIEW_JS + WORKSPACE_JS + CONVERSATION_JS + CONTENT_MEDIA_JS + ACCOUNT_ONBOARDING_JS + WORKERS_JS;
 
 /** Content hash appended to asset URLs: a changed stylesheet or script is never served from a stale browser cache. */
 export const ASSET_VERSION = createHash('sha256').update(CONSOLE_CSS).update(CONSOLE_JS).update(SITE_CSS).update(SITE_JS).digest('hex').slice(0, 10);
