@@ -8,7 +8,7 @@ export const CREATION_JS = String.raw`
  const packs=[...new Set(boot.refs.map(r=>JSON.stringify([r.brand,r.model,r.year])))];
  function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
  function option(select,value,label){const n=el('option',label);n.value=value;select.append(n);}
- packs.forEach(p=>{const [brand,model,year]=JSON.parse(p);option(form.elements.pack,p,brand+' '+model+' · '+year+' 款');});
+ packs.forEach(p=>{const [brand,model,year]=JSON.parse(p);option(form.elements.pack,p,brand+' '+model+' · '+year+' 款');});if(!packs.length){option(form.elements.pack,'','还没有带参考图的车型');form.elements.pack.disabled=true;}
  const route=new URLSearchParams(location.search);const requested=packs.find(p=>{const [,model,year]=JSON.parse(p);return model===route.get('model')&&String(year)===route.get('year');});if(requested)form.elements.pack.value=requested;
  const packRefs=()=>boot.refs.filter(r=>JSON.stringify([r.brand,r.model,r.year])===form.elements.pack.value);
  const imageUrl=(version)=>'/api/creations/'+encodeURIComponent(current)+'/images/'+encodeURIComponent(version)+'?dealer='+encodeURIComponent(boot.dealer);

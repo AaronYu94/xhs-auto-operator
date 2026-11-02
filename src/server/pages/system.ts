@@ -285,7 +285,7 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
 
 
   const body = `
-<nav class="tabs" aria-label="系统分区"><a href="#connections">连接</a><a href="#tasks">任务</a><a href="#schedule">排班</a><a href="#dealer-brain">门店资料</a><a href="#rules">规则</a><a href="#decisions">判断记录</a><a href="#events">操作记录</a><a href="#unfinished">功能进度</a></nav>
+<nav class="sub-links" aria-label="系统分区"><a href="#connections">连接</a><a href="#tasks">任务</a><a href="#schedule">排班</a><a href="#dealer-brain">门店资料</a><a href="#rules">规则</a><a href="#decisions">判断记录</a><a href="#events">操作记录</a><a href="#unfinished">功能进度</a></nav>
 <div class="block" id="connections">${sectionHead('小红书连接', {
     note: `${source.label} · ${ai.label}`,
     help: [

@@ -133,7 +133,7 @@ function importForm(dealer: Dealer): string {
 export function vehiclesPage(env: PageEnv, rc: RequestContext): Reply {
   const { ctx } = env.runtime;
   const { dealer, dealers } = resolveDealer(ctx, rc);
-  if (!dealer) return renderPage(env, rc, { title: '在售车型', active: 'vehicles', dealer: null, dealers, h1: '在售车型', subtitle: '尚未配置门店', body: noDealerBody() });
+  if (!dealer) return renderPage(env, rc, { title: '车型资料', active: 'vehicles', dealer: null, dealers, h1: '车型资料', subtitle: '尚未配置门店', body: noDealerBody() });
 
   const showArchived = queryString(rc.query, 'archived') === '1';
   const query = queryString(rc.query, 'q') ?? '';
@@ -153,7 +153,8 @@ export function vehiclesPage(env: PageEnv, rc: RequestContext): Reply {
     : emptyState(query ? '没有匹配的车型' : '尚未登记车型的价格与库存资料。图片素材可独立用于内容生成。');
 
   // Everything that steers this page sits on one line: which list, how to narrow it, how to add to it.
-  const body = `${referenceLibrary(ctx, dealer)}<details class="adder" ${query || showArchived ? 'open' : ''}><summary>价格、配置与库存资料</summary><div class="toolbar">
+  // The line-up is what this page is for, so it comes first; pictures for content generation follow it.
+  const body = `<div class="toolbar">
   <div class="view-tabs">${tab('在售', !showArchived, {})}${tab(`已归档${archivedCount > 0 ? ` ${archivedCount}` : ''}`, showArchived, { archived: '1' })}</div>
   <form class="row" method="get" action="/vehicles" style="gap:6px">
     <input type="hidden" name="dealer" value="${esc(dealer.id)}">
@@ -168,14 +169,15 @@ export function vehiclesPage(env: PageEnv, rc: RequestContext): Reply {
 </div>
 ${query ? `<p role="status" class="small muted">匹配 ${cards.length} 款车型 · 门店总量不随搜索变化</p>` : ''}
 ${importForm(dealer)}
-${cards.length === 0 ? empty : `<div class="veh-grid">${cards.map((c) => card(c, dealer.id, query, showArchived)).join('')}</div>`}</details>`;
+${cards.length === 0 ? empty : `<div class="veh-grid">${cards.map((c) => card(c, dealer.id, query, showArchived)).join('')}</div>`}
+<div class="veh-library">${referenceLibrary(ctx, dealer)}</div>`;
 
   return renderPage(env, rc, {
-    title: '在售车型',
+    title: '车型资料',
     active: 'vehicles',
     dealer,
     dealers,
-    h1: '在售车型',
+    h1: '车型资料',
     help: SOURCE_OF_TRUTH_HELP,
     subtitle: dealer.name,
     body,

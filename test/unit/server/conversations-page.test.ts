@@ -354,6 +354,11 @@ describe('对话 · 待你审核', () => {
       assert.match(html, /不发了/);
       const all = render(ctx, dealerId, { filter: 'all' });
       assert.doesNotMatch(all, /data-outreach=/, 'nothing opens by itself outside 待你审核');
+      // On a phone the list is hidden while a person is open: 返回会话 must land on the list, not reopen the same person.
+      assert.match(html, /class="im-back" href="[^"]*filter=review[^"]*list=1"/);
+      const list = render(ctx, dealerId, { filter: 'review', list: '1' });
+      assert.doesNotMatch(list, /data-outreach=/, 'the list view opens nobody');
+      assert.match(list, /u-review-second|待你审核 <span>2<\/span>/);
     } finally { ctx.db.close(); }
   });
 });

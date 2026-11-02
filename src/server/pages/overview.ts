@@ -186,7 +186,7 @@ export function overviewPage(env: PageEnv, rc: RequestContext): Reply {
   const command = setup.ready
     ? `<div class="st-command rv-command">${rovi('idle', { cls: 'rv-command-pet', still: false })}<form data-api="/api/goals" data-success="目标已交给 Rovi，可在经营目标里查看进度">
   <input type="hidden" name="dealer_id" value="${esc(dealer.id)}">
-  <label class="rv-bubble" for="st-command-input"><b>想让我做什么？</b>说一个经营目标，我会拆成任务去做，需要你点头的会放进「待我处理」。</label>
+  <label class="rv-bubble" for="st-command-input"><b>想让我做什么？</b>说一个经营目标，我会拆成任务去做，要你过目的私信会在「对话」里等你，笔记在「内容日历」。</label>
   <div class="st-command-box"><input class="st-command-input" id="st-command-input" name="text" required minlength="2" maxlength="500" autocomplete="off" placeholder="${esc(`例如：${suggestions[0]}`)}"><button class="btn btn-primary btn-lg" type="submit"><span class="st-command-btn-label">交给 Rovi</span>${iconSvg('enter')}</button></div>
   <div class="st-suggest">${suggestions.map((x) => `<button class="st-chip" type="button" data-action="suggest" data-target="#st-command-input">${esc(x)}</button>`).join('')}</div>
 </form></div>`

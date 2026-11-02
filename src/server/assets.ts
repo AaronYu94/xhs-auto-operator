@@ -493,7 +493,6 @@ textarea.code{font-family:var(--st-font-mono);font-size:var(--st-fs-meta);min-he
 .hint-body{position:absolute;z-index:60;top:22px;left:-8px;width:min(340px,78vw);padding:10px 12px;border:1px solid var(--st-line);border-radius:var(--st-r-md);background:var(--st-surface);box-shadow:var(--st-lift);font-size:var(--st-fs-meta);line-height:1.7;font-weight:400;color:var(--st-text-2);text-align:left;white-space:normal}
 .hint-body p{margin:0 0 6px}
 .hint-body p:last-child{margin:0}
-@media (max-width:720px){.hint-body{left:auto;right:-8px}}
 
 .acct-voice, .acct-adv{margin-top:2px}
 .acct-voice>summary, .acct-adv>summary{cursor:pointer;list-style:none}
@@ -507,6 +506,7 @@ textarea.code{font-family:var(--st-font-mono);font-size:var(--st-fs-meta);min-he
 .veh-stat{font-size:var(--st-fs-meta);color:var(--st-muted)}
 .veh-stat b{font-family:var(--st-font-num);font-size:var(--st-fs-body);font-weight:600;color:var(--st-text);margin-right:3px}
 .veh-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(246px,1fr));gap:16px}
+.veh-library{margin-top:40px;padding-top:28px;border-top:1px solid var(--st-line)}
 .veh{display:flex;flex-direction:column;border:1px solid var(--st-line);border-radius:var(--st-r-lg);background:var(--st-surface);color:inherit;overflow:hidden;transition:border-color var(--st-t-fast) var(--st-ease),box-shadow var(--st-t-fast) var(--st-ease)}
 .veh:hover{border-color:var(--st-line-strong);box-shadow:var(--st-lift)}
 .veh.is-archived{opacity:.62}
@@ -611,7 +611,7 @@ textarea.code{font-family:var(--st-font-mono);font-size:var(--st-fs-meta);min-he
 .note-stats{display:flex;gap:14px;flex-wrap:wrap;margin-top:2px}
 .note-stat{display:flex;flex-direction:column;line-height:1.25;font-size:var(--st-fs-micro);color:var(--st-muted)}
 .note-stat b{font-family:var(--st-font-num);font-size:var(--st-fs-item);font-weight:600;color:var(--st-text)}
-.board{display:grid;grid-template-columns:132px repeat(7,minmax(126px,1fr));gap:7px;min-width:1010px}
+.board{display:grid;grid-template-columns:120px repeat(7,minmax(110px,1fr));gap:7px;min-width:calc(120px + 7 * 110px + 7 * 7px)}
 .board-head{font-size:var(--st-fs-meta);color:var(--st-muted);padding:2px 6px}
 .board-head.is-today{color:var(--st-text);font-weight:600}
 .board-date{margin-left:6px;font-family:var(--st-font-num);font-size:var(--st-fs-micro)}

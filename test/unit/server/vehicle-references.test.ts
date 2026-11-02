@@ -54,6 +54,6 @@ it('shows one cover per model, defers other images, and keeps years separate ins
  assert.equal((html.match(/<img data-reference-src=/g)||[]).length,4);
  assert.doesNotMatch(html,/<details class="reference-model"[^>]*\bopen\b/);
  assert.match(html,/data-reference-year-group="2025"/);assert.match(html,/data-reference-year-group="2026"/);
- assert.match(html,/2 款车型 · 4 张素材/);assert.match(html,/model=i3(?:&amp;|&)year=2026/);
+ assert.match(html,/2 款车有图片 · 共 4 张/);assert.match(html,/model=i3(?:&amp;|&)year=2026/);
  s.ctx.db.close();
 });

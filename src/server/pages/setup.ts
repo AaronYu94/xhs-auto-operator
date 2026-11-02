@@ -174,7 +174,7 @@ export function setupPage(env: PageEnv, rc: RequestContext): Reply {
       })}
       ${field('年款', '<input type="number" name="model_year" required min="1990" max="2100">')}
       ${field('厂商指导价（元）', '<input type="number" name="msrp" required min="1">', {
-        help: '填指导价。门店实际售价和优惠在「系统 → 门店资料」里维护，Rovi 只会报这两处写过的数字。',
+        help: '填指导价。实际售价在「车型资料」里每款车的「编辑资料」填；Rovi 只报门店写过的数字。',
       })}
       ${field('动力类型', `<select name="powertrain" data-optional><option value="">不填</option>${Object.entries(POWERTRAIN_LABEL).map(([k, label]) => `<option value="${k}">${esc(label)}</option>`).join('')}</select>`, { optional: true })}
       ${field('卖点', '<textarea name="highlights" maxlength="1000" data-optional placeholder="每行一条"></textarea>', {

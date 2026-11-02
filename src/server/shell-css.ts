@@ -18,8 +18,8 @@ export const SHELL_CSS = `
 .topbar .search svg,.workspace-topbar .search svg{width:14px;height:14px;flex:none}
 .topbar .store-pill,.workspace-topbar .store-pill{display:inline-flex;align-items:center;height:var(--st-ctl);padding:0 2px 0 10px;border:1px solid var(--st-line);border-radius:var(--st-r-control);background:var(--st-surface)}
 .topbar .store-select,.workspace-topbar .store-select{border:0;background:transparent;font-size:var(--st-fs-meta);height:calc(var(--st-ctl) - 2px);padding:0 4px 0 0;max-width:160px;color:var(--st-text);cursor:pointer;min-height:0}
-.sub-links{display:flex;gap:18px;margin:0 0 20px;border-bottom:1px solid var(--st-line);font-size:var(--st-fs-body)}
-.sub-links a{padding:0 0 9px;color:var(--st-muted);text-decoration:none}
+.sub-links{display:flex;gap:18px;margin:0 0 20px;border-bottom:1px solid var(--st-line);font-size:var(--st-fs-body);overflow-x:auto;scrollbar-width:none}
+.sub-links a{padding:0 0 9px;color:var(--st-muted);text-decoration:none;white-space:nowrap}.sub-links a:hover{color:var(--st-text)}
 .sub-links a.is-on{color:var(--st-text);font-weight:600;box-shadow:inset 0 -2px 0 var(--st-text)}
 .ops-heading-links{display:inline-flex;gap:14px}
 @media (max-width:900px){.app .topbar,.workspace-topbar{padding:0 12px;gap:8px}.topbar .search,.workspace-topbar .search,.workspace-heading .subtitle{display:none}.topbar-title{font-size:var(--st-fs-item)}}

@@ -32,7 +32,7 @@ export function referenceLibrary(ctx: AppContext, dealer: Dealer, model?: string
   const models=[...new Set([...rows.map(a=>a.model),...ctx.db.table('vehicles').query('group_id=?',[dealer.group_id]).map(v=>v.model)])];
   const endpoint='/api/vehicle-references';
   return `<section class="reference-library" data-reference-library data-dealer="${esc(dealer.id)}" id="reference-library">
-  <div class="row"><h2>车型素材</h2><span class="small muted">${groups.size} 款车型 · ${rows.length} 张素材</span><span class="spacer"></span><a class="btn btn-ink btn-sm" href="#reference-upload" data-reference-add>上传素材</a></div>
+  <div class="row"><h2>车型素材</h2><span class="small muted">${groups.size ? `${groups.size} 款车有图片 · 共 ${rows.length} 张` : '还没有车型图片'}</span><span class="spacer"></span><a class="btn btn-ink btn-sm" href="#reference-upload" data-reference-add>上传素材</a></div>
 
   <details id="reference-upload" class="reference-upload"><summary>添加一张车型图片</summary>
   <form data-reference-upload class="form-grid">
@@ -46,7 +46,7 @@ export function referenceLibrary(ctx: AppContext, dealer: Dealer, model?: string
   </form></details>
   <div class="reference-feedback"><div data-reference-status role="status" aria-live="polite"></div><progress data-reference-progress hidden aria-label="素材上传进度"></progress></div>
   ${groups.size ? `<div class="row reference-filters"><label>车型<select data-reference-model><option value="">全部车型</option>${[...new Set(rows.map(a=>a.model))].map(m=>`<option>${esc(m)}</option>`).join('')}</select></label><label>年款<select data-reference-year><option value="">全部年款</option>${[...new Set(rows.map(a=>a.model_year))].sort((a,b)=>b-a).map(y=>`<option>${y}</option>`).join('')}</select></label><label>角度<select data-reference-angle><option value="">全部角度</option>${Object.entries(REFERENCE_ANGLES).map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select></label></div>`:''}
-  <p data-reference-empty class="small muted" ${groups.size?'hidden':''}>暂无匹配素材。可以上传对应车型的图片。</p>
+  <p data-reference-empty class="small muted" ${groups.size?'hidden':''}>上传车型的实拍图后，Rovi 创作图文时会参考它们。</p>
   <div class="reference-models">${[...groups.entries()].sort((a,b)=>Math.max(...b[1].map(r=>r.model_year))-Math.max(...a[1].map(r=>r.model_year))).map(([key,assets])=>{
     const [brand,m]=JSON.parse(key);const cover=assets[0]!;
     const years=[...new Set(assets.map(a=>a.model_year))];

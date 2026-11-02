@@ -35,7 +35,7 @@ const TIMEFRAME_LABEL: Record<string, string> = { this_week: '本周', soon: '�
  * actually happened: the AI read the person's own words. The stored text is untouched — this only rewrites the display.
  */
 function sayHuman(text: string | null | undefined): string {
-  return String(text ?? '')
+  return scrubInternals(text)
     .replace(/信号距今/g, '评分时信号距当时')
     .replace(/(?:大模型|AI )复核（不是本地在市买家）[：:]\s*/g, 'Rovi 看过他的原话：')
     .replace(/(?:大模型|AI )复核[：:]\s*/g, 'Rovi 看过他的原话：')
@@ -108,7 +108,7 @@ const ACTOR_RE = /\b(?:operator|user|agent|system):[^\s，。、）)]+/g;
  * them in the store's own clock and words: an ISO stamp becomes `09/20 09:18`, `operator:张三` becomes 张三.
  */
 function humanInstruction(step: string, tz: string): string {
-  return String(step ?? '')
+  return scrubInternals(step)
     .replace(ISO_TIME_RE, (m) => fmtTime(m, tz))
     .replace(ACTOR_RE, (m) => humanActor(m))
     .replace(/\b(?:REQUIRES_REVIEW|REQUIRES_AUTH|UNAVAILABLE|AVAILABLE|SENT_MANUALLY|SENT|FAILED|PENDING)\b\s*[:：]?\s*/g, '')
@@ -473,11 +473,12 @@ function outreachPanel(ctx: AppContext, env: PageEnv, detail: LeadDetail, queue:
         );
         buttons.push(`<button class="btn btn-danger btn-sm" data-action="call" data-url="/api/outreach/${esc(o.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-confirm="确认取消这条私信？" data-success="已取消">取消</button>`);
       }
-      const instructions = q?.manual_send_instructions?.length
+      // A blocked draft already says why in its banner; the send steps would only repeat it.
+      const instructions = o.status !== 'BLOCKED' && q?.manual_send_instructions?.length
         ? `<ol class="small" style="margin:8px 0 0;padding-left:18px">${q.manual_send_instructions.map((s) => `<li>${esc(humanInstruction(s, tz))}</li>`).join('')}</ol>`
         : '';
       return `<div class="card stack" id="wrap-${esc(o.id)}" style="box-shadow:inset 0 0 0 1px var(--border)">
-  <div class="row">${roviTag('Rovi 起草')} ${outreachStatusPill(o.status, sendAvailable)} ${pill(o.kind === 'first_touch' ? '首次触达' : '跟进', 'neutral')} <span class="small muted">${esc(q?.account.nickname ?? '')} · ${esc(fmtTime(o.created_at, tz))}${o.sent_by ? ` · 发送人 ${esc(humanActor(o.sent_by))}` : ''}</span></div>
+  <div class="row">${roviTag('Rovi 起草')} ${outreachStatusPill(o.status, sendAvailable)} ${pill(o.kind === 'first_touch' ? '首次触达' : '跟进', 'neutral')} <span class="small muted">${esc([q?.account.nickname, fmtTime(o.created_at, tz), o.sent_by ? `发送人 ${humanActor(o.sent_by)}` : null].filter(Boolean).join(' · '))}</span></div>
   ${editable ? `<textarea id="${esc(fieldId)}" name="message" maxlength="1000">${esc(o.message)}</textarea>` : `<div class="quote" id="${esc(fieldId)}"><p>${esc(o.message)}</p></div>`}
   ${o.blocked_reason ? `<div class="banner ${outcomeUnknown ? 'banner-amber' : 'banner-red'}" style="margin:0">${esc(scrubInternals(o.blocked_reason))}</div>` : ''}
   ${outcomeUnknown ? `<div class="small muted">这条私信不会自动重发。${hint('去小红书里看看这位客户的会话：已经发出去了就点「我已在小红书发送」登记，没发出去就点「取消」，再重新生成一条。')}</div>` : ''}

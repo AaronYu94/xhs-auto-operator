@@ -5,6 +5,11 @@ export const CONVERSATION_JS = String.raw`
   if (!page) return;
   // In 待你审核, a finished person leaves the list: go straight to the next one instead of reloading this one.
   const next = () => { if (page.dataset.next) location.href = page.dataset.next; else location.reload(); };
+  // A draft is read in full before it is approved: its box grows to the text instead of scrolling inside itself.
+  const fit = area => { area.style.height = 'auto'; area.style.height = area.scrollHeight + 2 + 'px'; };
+  page.querySelectorAll('.cv-outreach textarea, .cv-draft textarea').forEach(fit);
+  page.addEventListener('toggle', event => { if (event.target.matches && event.target.matches('.cv-draft')) event.target.querySelectorAll('textarea').forEach(fit); }, true);
+  page.addEventListener('input', event => { if (event.target.matches('.cv-outreach textarea, .cv-draft textarea')) fit(event.target); });
   function toast(msg, kind) { let t = document.getElementById('toast'); if (!t) { t = document.createElement('div'); t.id = 'toast'; t.setAttribute('role', 'status'); document.body.append(t); } t.textContent = msg; t.className = 'toast show ' + (kind || 'ok'); }
   async function copy(text) { try { await navigator.clipboard.writeText(text); return true; } catch { return false; } }
   async function call(url, body) {

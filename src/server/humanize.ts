@@ -40,6 +40,8 @@ export function scrubInternals(raw: string | null | undefined): string {
   t = t.replace(STATUS_RE, '');
   t = t.replace(XHS_INSTANCE_RE, '');
   t = t.replace(GUARD_RE, '');
+  // a raw similarity score (「相似度0.8963」) is a measurement for whoever tunes the check, not for the store
+  t = t.replace(/[（(]\s*相似度\s*[0-9.]+%?\s*[)）]/g, '').replace(/与本账号近期私信高度相似[，,]?\s*疑似群发模板/g, '和这个号最近发过的私信太像，换个说法再发');
   t = t.replace(INTERNAL_ID_RE, '');
   // leftovers from the removals: doubled separators and stray brackets
   t = t.replace(/[（(]\s*[)）]/g, ' ').replace(/\s*[:：]\s*(?=[,，。;；]|$)/g, '');

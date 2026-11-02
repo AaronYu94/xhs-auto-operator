@@ -4,6 +4,17 @@ export const WORKSPACE_JS = String.raw`
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
+  // A 「?」 bubble opens beside its mark; wherever that mark sits, the bubble is moved back inside the screen.
+  document.addEventListener('toggle', event => {
+    const hint = event.target;
+    if (!(hint instanceof HTMLDetailsElement) || !hint.classList.contains('hint') || !hint.open) return;
+    const body = hint.querySelector('.hint-body');
+    if (!body) return;
+    body.style.translate = '';
+    const box = body.getBoundingClientRect(), edge = 12, width = document.documentElement.clientWidth;
+    const shift = box.left < edge ? edge - box.left : box.right > width - edge ? width - edge - box.right : 0;
+    if (shift) body.style.translate = Math.round(shift) + 'px 0';
+  }, true);
   const connectionIndicator = document.querySelector('.connection-indicator');
   document.addEventListener('click', event => { if (connectionIndicator && !connectionIndicator.contains(event.target)) connectionIndicator.open = false; });
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && connectionIndicator?.open) { connectionIndicator.open = false; connectionIndicator.querySelector('summary').focus(); } });

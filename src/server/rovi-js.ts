@@ -167,7 +167,7 @@ async function submitGoal(text){
   try{
     const data=await api('/api/goals',{dealer_id:dealer,text});
     const notes=data&&data.goal&&data.goal.spec&&Array.isArray(data.goal.spec.notes)?data.goal.spec.notes.filter(n=>typeof n==='string').slice(0,3):[];
-    say('收到，我会按这个目标安排工作'+(notes.length?'：\n· '+notes.join('\n· '):'。')+'\n需要你审核的私信和内容，会放进「待我处理」。',{href:withDealer('/operations'),link:'查看经营目标',notify:false});
+    say('收到，我会按这个目标安排工作'+(notes.length?'：\n· '+notes.join('\n· '):'。')+'\n要你过目的私信会在「对话」里等你，笔记在「内容日历」。',{href:withDealer('/operations'),link:'查看经营目标',notify:false});
     watchRun(data&&data.run,'经营目标「'+text.slice(0,16)+(text.length>16?'…':'')+'」');pulse('success');
   }catch(err){say(err.message,{kind:'err'});pulse('alert');}
   finally{busy=null;send.disabled=false;paint();}

@@ -184,7 +184,7 @@ export function runSendGuards(ctx: AppContext, input: SendGuardInput): GuardResu
     .map((r) => r.message);
   const dup = isNearDuplicate(message, history, NEAR_DUPLICATE_THRESHOLD);
   const ruleIssues = rules.issues.map((i) => (i.quote ? `${i.message}（“${i.quote}”）` : i.message));
-  if (dup.duplicate) ruleIssues.push(`与本账号近期私信高度相似（相似度${dup.max_similarity}），疑似群发模板`);
+  if (dup.duplicate) ruleIssues.push(`与本账号近期私信高度相似（相似度${Math.round(dup.max_similarity * 100)}%），疑似群发模板`);
   if (ruleIssues.length > 0) results.push(fail('platform_rules', true, ruleIssues.join('；')));
   else results.push(pass('platform_rules', '符合平台规则：无联系方式/链接/禁用词，非群发模板'));
 

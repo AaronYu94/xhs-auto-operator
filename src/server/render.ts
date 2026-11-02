@@ -635,9 +635,9 @@ ${SVG_DEFS}${ROVI_DEFS}
 </body></html>`;
 }
 
-export function bareLayout(title: string, body: string): string {
+export function bareLayout(title: string, body: string, theme: 'light' | 'dark' | null = null): string {
   return `<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="zh-CN"${theme ? ` data-theme="${theme}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} · ${BRAND}</title>
 <link rel="stylesheet" href="/assets/app.css?v=${ASSET_VERSION}">
 <script src="/assets/app.js?v=${ASSET_VERSION}" defer></script>

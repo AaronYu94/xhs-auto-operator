@@ -44,6 +44,7 @@ import { createDemoRequest, markDemoRequestHandled } from './demo-requests.ts';
 import { landingPage } from './pages/landing.ts';
 import { METHODS, Router, parseJsonBody, readRawBody, sendReply, toErrorReply, type Method, type Reply, type RequestContext } from './http.ts';
 import { registerPages } from './pages/index.ts';
+import { themeFromRequest } from './pages/shell.ts';
 import { bareLayout, esc, markSvg } from './render.ts';
 import { serverOptions, type ServerOptions, type ServerRuntime } from './runtime.ts';
 
@@ -54,13 +55,13 @@ function safeNext(raw: string | null | undefined): string {
   return raw;
 }
 
-function loginPage(options: ServerOptions, next: string, error: string | null): string {
+function loginPage(options: ServerOptions, next: string, error: string | null, rc: RequestContext): string {
   return bareLayout(
     '登录',
     `<div class="login-card stack">
   <a class="login-brand" href="/welcome" aria-label="驭客 Steer 官网">${markSvg()}驭客 Steer</a>
   <div class="login-intro"><h1>登录工作台</h1>
-  <p class="muted small">${options.auth_enabled ? '请输入您的姓名和密码。有个人账号的用自己的密码，没有的用门店的控制台密码。' : '开发模式未设置控制台密码：填写姓名即可，姓名用于审计记录。'}</p></div>
+  <p class="muted small">${options.auth_enabled ? '请输入您的姓名和密码。有个人账号的用自己的密码，没有的用门店密码。' : '输入您的名字就能进，系统会记下每一步是谁做的。'}</p></div>
   ${error ? `<div class="banner banner-red" role="alert">${esc(error)}</div>` : ''}
   <form class="stack" method="post" action="/login">
     <input type="hidden" name="next" value="${esc(next)}">
@@ -70,6 +71,7 @@ function loginPage(options: ServerOptions, next: string, error: string | null): 
   </form>
   <div class="login-footer"><a class="link" href="/welcome">返回官网</a><span>驭客 · 门店运营工作台</span></div>
 </div>`,
+    themeFromRequest(rc),
   );
 }
 
@@ -169,7 +171,7 @@ export function buildRouter(runtime: ServerRuntime, options: ServerOptions): Rou
     { public: true },
   );
 
-  router.get('/login', (rc) => ({ html: loginPage(options, safeNext(rc.query.get('next')), null) }), { public: true });
+  router.get('/login', (rc) => ({ html: loginPage(options, safeNext(rc.query.get('next')), null, rc) }), { public: true });
 
   router.post(
     '/login',
@@ -178,14 +180,14 @@ export function buildRouter(runtime: ServerRuntime, options: ServerOptions): Rou
       const nowMs = Date.now();
       const form = await readForm(rc);
       const next = safeNext(form.next);
-      if (limiter.blocked(key, nowMs)) return { status: 429, html: loginPage(options, next, '尝试次数过多，请 10 分钟后再试') };
+      if (limiter.blocked(key, nowMs)) return { status: 429, html: loginPage(options, next, '尝试次数过多，请 10 分钟后再试', rc) };
       const name = normalizeOperatorName(form.name);
-      if (!name) return { status: 422, html: loginPage(options, next, '请填写姓名') };
+      if (!name) return { status: 422, html: loginPage(options, next, '请填写姓名', rc) };
       const check = checkLogin(ctx, name, form.password ?? '', { enabled: options.auth_enabled, password: options.console_password ?? null }, safeEqual);
       if (!check.ok) {
         limiter.fail(key, nowMs);
         ctx.log.warn('console.login_failed', { remote: key, reason: check.reason });
-        return { status: 401, html: loginPage(options, next, check.reason === 'disabled' ? '这个账号已停用，请联系管理员' : '姓名或密码不正确') };
+        return { status: 401, html: loginPage(options, next, check.reason === 'disabled' ? '这个账号已停用，请联系管理员' : '姓名或密码不正确', rc) };
       }
       limiter.reset(key);
       const token = signSession(options.session_secret, { sub: check.name, exp: nowMs + SESSION_TTL_MS });

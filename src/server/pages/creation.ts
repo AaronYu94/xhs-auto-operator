@@ -14,8 +14,8 @@ export function creationPage(env: PageEnv, rc: RequestContext): Reply {
       active: 'content',
       dealer,
       dealers,
-      h1: '',
-      subtitle: '',
+      h1: '内容创作',
+      subtitle: '尚未配置门店',
       body: noDealerBody(),
     });
   const refs = ctx.db
@@ -47,7 +47,7 @@ export function creationPage(env: PageEnv, rc: RequestContext): Reply {
     copy_ready: (ctx.creationLlm ?? ctx.llm).status().status === 'AVAILABLE',
   };
   const body = `<div class="studio" data-studio data-bootstrap="${esc(JSON.stringify(bootstrap))}">
- <header class="studio-head"><div><a class="link" href="${esc(href('/content', { dealer: dealer.id }))}">返回内容管理</a><h2>把想法变成一篇内容</h2><p class="muted small">参考真实车型创作。结果自动保留，审核前不会发布。</p></div><button class="btn btn-ghost" data-studio-new type="button">新建创作</button></header>
+ <header class="studio-head"><div><a class="link" href="${esc(href('/content', { dealer: dealer.id }))}">返回内容日历</a></div><button class="btn btn-ghost" data-studio-new type="button">新建创作</button></header>
  <div class="studio-layout"><aside class="studio-controls">
  <form data-studio-form class="stack"><label>今天想做什么<textarea name="brief" rows="5" required minlength="3" maxlength="1500" placeholder="描述主题、场景和语气，例如：给这款车做一篇周末出游的图文，画面自然一点。"></textarea></label>
  <div class="studio-fields"><label>创作形式<select name="mode"><option value="full">完整图文</option><option value="images">仅生成图片</option></select></label><label>图片数量<select name="count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option></select></label></div>
@@ -72,8 +72,9 @@ export function creationPage(env: PageEnv, rc: RequestContext): Reply {
     active: 'content',
     dealer,
     dealers,
-    h1: '',
-    subtitle: '',
+    h1: '内容创作',
+    help: ['参考真实车型的图片创作图文：先选车型，再说想法，Rovi 逐张生成。', '结果自动保留，审核前不会发布。'],
+    subtitle: dealer.name,
     body,
   });
 }

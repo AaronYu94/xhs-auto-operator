@@ -25,7 +25,8 @@ import type { PageEnv } from '../../../src/server/pages/shell.ts';
 import { systemPage } from '../../../src/server/pages/system.ts';
 import { vehicleDetailPage, vehiclesPage } from '../../../src/server/pages/vehicles.ts';
 import { createTestContext, type TestContext } from '../../helpers/context.ts';
-import { dealerIdByKey, loadDealerFixture, seedLead, vehicleIdByKey } from '../../helpers/fixtures.ts';
+import { dealerIdByKey, loadDealerFixture, seedLead, seedOutreach, vehicleIdByKey } from '../../helpers/fixtures.ts';
+import { assignLead } from '../../../src/skills/acquisition/account-assignment/index.ts';
 
 /** verbatim from a real run: this is the text that used to reach the 情报 page */
 const RAW_SEARCH_ERROR =
@@ -206,5 +207,19 @@ describe('控制台不向用户暴露系统内部', () => {
     const text = visibleText(String(systemPage(env(s.ctx), rc(s.dealerId)).html));
     assert.match(text, /可以直接发笔记/);
     assert.doesNotMatch(text, /reconcile later/);
+  });
+
+  it('a blocked DM says why in plain words, without the guard code or the raw similarity score', () => {
+    const s = setup();
+    const lead = seedLead(s.ctx, { dealer_id: s.dealerId, platform_user_id: 'u-leak-blocked', stage: 'OUTREACH_READY' });
+    const a = assignLead(s.ctx, lead.id, { actor: 'test' }).assignment!;
+    const o = seedOutreach(s.ctx, { lead_id: lead.id, account_id: a.account_id, assignment_id: a.id, status: 'BLOCKED' });
+    const reason = 'platform_rules: 与本账号近期私信高度相似（相似度0.8963），疑似群发模板';
+    s.ctx.db.table('outreach').update(o.id, { blocked_reason: reason, guard_results: [{ check: 'platform_rules', passed: false, blocking: true, detail: reason }] });
+    for (const html of [leadDetailPage(env(s.ctx), rc(s.dealerId, { id: lead.id })).html, leadsPage(env(s.ctx), rc(s.dealerId)).html]) {
+      const text = visibleText(String(html));
+      assert.doesNotMatch(text, /platform_rules|0\.8963/);
+    }
+    assert.match(visibleText(String(leadDetailPage(env(s.ctx), rc(s.dealerId, { id: lead.id })).html)), /最近发过的私信太像/);
   });
 });

@@ -349,7 +349,7 @@ function draftEditor(ctx: AppContext, draft: ConversationMessage, dealerId: stri
   </details>`;
 }
 
-function threadPane(ctx: AppContext, p: Person, dealerId: string, tz: string, nowMs: number): string {
+function threadPane(ctx: AppContext, p: Person, dealerId: string, tz: string, nowMs: number, backUrl: string): string {
   const entries = threadEntries(ctx, p.lead_id, p.conversation_id);
   const drafts = entries.flatMap(e => e.draft ? [e.draft] : []);
   const archived = entries.filter(e => e.archived);
@@ -363,7 +363,7 @@ function threadPane(ctx: AppContext, p: Person, dealerId: string, tz: string, no
   const appointments = ctx.db.table('appointments').findMany({ lead_id: p.lead_id }, { orderBy: 'created_at DESC', limit: 3 });
   const leadUrl = esc(href(`/leads/${p.lead_id}`, { dealer: dealerId }));
   return `<section class="im-main" aria-label="与${esc(p.username)}的对话">
-    <header class="im-head"><a class="im-back" href="${esc(href('/conversations', { dealer: dealerId }))}">返回会话</a>${avatarHtml(p.username, p.avatar_url)}<div class="im-head-body"><h2 class="im-head-name">${esc(p.username)} ${leadStagePill(p.stage)} ${p.suppressed ? pill('勿扰', 'red') : ''}</h2><div class="im-head-meta">联系账号：${esc(p.account)} · ${esc(ago(p.at, nowMs))}更新</div></div><a class="btn btn-ghost btn-sm cv-lead-link" href="${leadUrl}">查看线索</a></header>
+    <header class="im-head"><a class="im-back" href="${esc(backUrl)}">返回会话</a>${avatarHtml(p.username, p.avatar_url)}<div class="im-head-body"><h2 class="im-head-name">${esc(p.username)} ${leadStagePill(p.stage)} ${p.suppressed ? pill('勿扰', 'red') : ''}</h2><div class="im-head-meta">联系账号：${esc(p.account)} · ${esc(ago(p.at, nowMs))}更新</div></div><a class="btn btn-ghost btn-sm cv-lead-link" href="${leadUrl}">查看线索</a></header>
     ${p.needs_human ? `<div class="im-handoff"><div><strong>需要销售跟进</strong><p>${esc(p.handoff_reason || '这条对话需要人工判断，请查看客户记录后跟进。')}</p></div><a href="${leadUrl}">处理线索 →</a></div>` : ''}
     ${conversation ? `<details class="cv-context"><summary>客户需求<span>需求与预约</span></summary><div class="cv-context-body">${slotsKv(conversation.slots)}${appointments.length ? `<div class="cv-appointments">${appointments.map(a => `<p>${appointmentStatusPill(a.status)} ${esc(a.vehicle_interest)} · ${esc(a.scheduled_for ? fmtTime(a.scheduled_for, tz) : a.time_text ?? '时间待定')}</p>`).join('')}</div>` : ''}<p class="cv-draft-hint">${conversation.ai_turns > 0 ? `已记录 ${conversation.ai_turns} 次回复` : '尚无已发出的 Rovi 回复'} · <a href="${leadUrl}">完整客户资料</a></p></div></details>` : ''}
     <div class="im-thread" data-scroll-bottom tabindex="0" role="region" aria-label="对话记录">${thread || (p.said ? `<div class="im-msg is-in"><div class="im-msg-body"><div class="cv-message-by">${esc(p.username)} · 在小红书公开留言</div><div class="im-bubble">${esc(p.said)}</div></div></div>` : '<div class="cv-thread-empty"><strong>还没有消息记录</strong><p>登记客户原话后，往来记录会保留在这里。</p></div>')}${p.waiting ? '<p class="cv-waiting">私信已发出，等待客户回复。收到回复后，请在下方登记原话。</p>' : ''}</div>
@@ -472,6 +472,8 @@ function inbox(env: PageEnv, rc: RequestContext, openConversationId: string | nu
   }
   const people = inboxPeople(ctx, dealer.id);
   const wantNew = queryString(rc.query, 'new') === '1';
+  // 返回会话 on a phone asks for the list itself, so 待你审核 must not reopen its first person.
+  const wantList = queryString(rc.query, 'list') === '1';
   const leadParam = queryString(rc.query, 'lead');
   const reviewList = filterPeople(people, 'review');
   // Land where the work is: with nothing asked for, open on 待你审核 while anything waits there.
@@ -483,7 +485,7 @@ function inbox(env: PageEnv, rc: RequestContext, openConversationId: string | nu
     ? (people.find((p) => p.conversation_id === openConversationId) ?? null)
     : leadParam
       ? (people.find((p) => p.lead_id === leadParam) ?? null)
-      : filter === 'review' && !wantNew
+      : filter === 'review' && !wantNew && !wantList
         ? (reviewList[0] ?? null)
         : null;
   // In 待你审核, finishing one person opens the next (or the previous one when this was the last).
@@ -500,7 +502,7 @@ function inbox(env: PageEnv, rc: RequestContext, openConversationId: string | nu
   );
   const requestedLead = leadParam ? ctx.db.table('leads').get(leadParam) : undefined;
   const missingThread = (openConversationId || leadParam) && !open && !wantNew;
-  const right = open ? threadPane(ctx, open, dealer.id, tz, nowMs) : wantNew ? newPersonPane(ctx, accounts, dealer.id) : missingThread
+  const right = open ? threadPane(ctx, open, dealer.id, tz, nowMs, href('/conversations', { dealer: dealer.id, filter, list: '1' })) : wantNew ? newPersonPane(ctx, accounts, dealer.id) : missingThread
     ? `<section class="im-main cv-empty"><div class="cv-empty-content"><h2>暂时无法打开这条对话</h2><p class="cv-empty-description">当前门店未找到对应的会话记录。客户可能尚未建立对话，请从客户资料确认负责账号和跟进状态。</p><div class="cv-empty-actions">${requestedLead?.dealer_id === dealer.id ? `<a class="btn btn-primary" href="${esc(href(`/leads/${requestedLead.id}`, { dealer: dealer.id }))}">查看客户资料</a>` : ''}<a class="btn btn-ghost" href="${esc(href('/conversations', { dealer: dealer.id }))}">返回全部会话</a></div></div></section>`
     : explainPane(dealer.id, people, sent);
   const body = `<div class="cv"${nextUrl ? ` data-next="${esc(nextUrl)}" data-review="1"` : ''}>${tabs}<div class="im${open || wantNew || missingThread ? ' has-open' : ''}${!people.length && !wantNew ? ' is-empty' : ''}">${inboxList(people, dealer.id, open?.lead_id ?? null, filter, nowMs)}${right}</div></div>
