@@ -49,9 +49,9 @@ Depends on Task1 protocol evidence and authorized test recipient. Reuse sendOutr
 - [ ] Validate inbox -> phone/WeChat facts -> correct retained CRM stage with authorized test messages.
 
 ### Task 5: Release evidence
-- [ ] Independent reviews; npm test, npm run build, frontend build; Computer Use local fictional fixtures and production read-only flow.
-- [ ] Release backup/migration rehearsal/checksummed source, readiness and production acceptance; fast-forward original branch.
-- [ ] Report delivered vs externally blocked individually. No blanket all-complete claim without end-to-end channel evidence.
+- [x] Independent reviews; npm test, npm run build, frontend build; Computer Use local fictional fixtures and production read-only flow.
+- [x] Release backup/migration rehearsal/checksummed source, readiness and production acceptance; fast-forward original branch.
+- [x] Report delivered vs externally blocked individually. No blanket all-complete claim without end-to-end channel evidence.
 
 ## Execution status — 2026-11-02
 
@@ -60,3 +60,5 @@ Depends on Task1 protocol evidence and authorized test recipient. Reuse sendOutr
 - Task3 delivered3251646 +3625ba1, reviewed; schema22; local UI saved and filtered fictional series. User explicitly confirmed no real vehicle资料 exists; production data population remains unavailable, not invented. Management functionality is deliverable with empty catalog.
 - Task4 OPEN: no verified receipt/history protocol or configured messaging bridge; sender verifier fails closed, reader is probe-only. Test recipient/content not yet supplied. Batch dispatch depends on verified single-message delivery. No messaging completion claim or enabling unsafe helper.
 - Task5 first full gate exposed2 stale test assumptions; one combined finalfix wave underway. Release only after fresh all-pass gate. No final customer acceptance claim until remaining transport dependency is resolved.
+
+Final release02f83b0 deployed:1747tests pass, build/frontend pass, independent review pass for T1–T3, schema22 backup/migration/integrity verified, production UI verified. Task4 remains OPEN.

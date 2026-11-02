@@ -25,4 +25,11 @@ Product commits b664c6b,3251646,cb2dd61,3625ba1; final cross-cutting tests/docs0
 
 Simulation-only pictures: [singleaccount mobile](think-aloud-evidence/delivery/calendar-mobile.png), [series desktop](think-aloud-evidence/delivery/series-desktop.png), [series mobile](think-aloud-evidence/delivery/series-mobile.png).
 
-Release and original-branch integration recorded below once completed.
+## Release evidence
+
+Product02f83b023942d3fd74c654081522e6faddff77fa deployed2026-11-02 18:25UTC. Server frontend/build gates passed,646 source hashes verified. Migration22 rehearsed on a consistent production backup; quick_check and foreign_key_check passed. Readiness ready/live/schema22/no pending migrations. Services active.
+
+Backup `/var/lib/xhs-operator/backups/pre-02f83b0-20261102-182549.db`; rollback code `/opt/xhs-operator/rollback/pre-02f83b0-20261102-182549`.
+
+Post-release Computer Use: content opens with a single real account selected, view/week links preserve it; vehiclepage exposes seriesfilter and optionalseries creationfield while actualcatalog remains0 and materials15models/17years. No real messages or vehicle records created. Documentation commits follow runtimecommit; fast-forward integration into original codex/workers-v1 preserves unrelateduntrackedfiles.
+
