@@ -1215,7 +1215,10 @@ export class McpXhsProvider implements XhsProvider {
         const login = await ep.client.callTool('check_login_status', {});
         if (login.isError || !parseLoginStatusText(login.text).logged_in) return fail('REQUIRES_AUTH', 'Inbox reader requires a fresh authenticated session');
         const outcome = await this.runDmRead({ helperPath: cfg.helper_path, cookiesPath: join(cfg.data_dir, ready, 'cookies.json'), accountId: platformAccount, since, timeoutMs: cfg.timeout_ms ?? DEFAULT_DM_READ_TIMEOUT_MS });
-        return outcome.ok ? { ok: true, data: outcome.messages } : fail(outcome.status, outcome.reason);
+        if (!outcome.ok) return fail(outcome.status, outcome.reason);
+        if (outcome.messages.some((message) => message.account_id !== platformAccount)) return fail('UNAVAILABLE', 'Inbox reader account identity mismatch');
+        // The helper validates platform identity; the provider API uses the caller’s internal account id.
+        return { ok: true, data: outcome.messages.map((message) => ({ ...message, account_id: accountId })) };
       } catch (err) { return this.toFailure(ep, err); }
     });
   }
@@ -1246,7 +1249,7 @@ export class McpXhsProvider implements XhsProvider {
     const outcome = await this.runOnLane(ep.lane, async () => {
       try {
         const login = await ep.client.callTool('check_login_status', {});
-        if (!parseLoginStatusText(login.text).logged_in) return fail('REQUIRES_AUTH', 'DM sending requires a fresh authenticated session');
+        if (login.isError || !parseLoginStatusText(login.text).logged_in) return fail('REQUIRES_AUTH', 'DM sending requires a fresh authenticated session');
       } catch (err) { return this.toFailure(ep, err); }
       return this.runDmSend({
         helperPath: cfg.helper_path,

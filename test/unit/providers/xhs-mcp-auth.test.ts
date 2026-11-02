@@ -1029,6 +1029,29 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
     assert.equal(reads, 0); assert.equal(f.requests.length, 0);
   });
 
+  it('maps validated platform inbox identity back to the internal account id', async () => {
+    const f = fixture();
+    const { provider } = setup({ [I3]: { loggedIn: true, handlers: {} } }, {
+      cfg: { dm_reader: f.cfg }, resolveAccount: (id) => id === 'acc_internal' ? 'xhs-hz-i3' : null,
+      runDmRead: async (req) => {
+        assert.equal(req.accountId, 'xhs-hz-i3');
+        return { ok: true, messages: [{ account_id: req.accountId, provider_message_id: 'msg-platform-123', from_user_id: 'buyer-456', from_nickname: null, content: '你好', sent_at: '2026-11-02T12:00:00.000Z' }] };
+      },
+    });
+    const result = await provider.listInboundMessages('acc_internal', null);
+    assert.ok(result.ok);
+    assert.equal(result.data[0].account_id, 'acc_internal');
+    assert.equal(result.data[0].provider_message_id, 'msg-platform-123');
+  });
+
+  it('logged-in-looking error response never invokes the sender', async () => {
+    const f = fixture();
+    const { provider } = setup({ [I3]: { loggedIn: true, handlers: { check_login_status: () => text(LOGGED_IN_TEXT, true) } } }, { cfg: { dm_sender: f.cfg }, runDmSend: f.runner });
+    const result = await provider.sendMessage('xhs-hz-i3', 'buyer', 'hello');
+    assert.equal(result.ok, false);
+    assert.equal(f.requests.length, 0);
+  });
+
   it('inbox reader excludes send helpers and MCP operations on the same endpoint lane', async () => {
     const f = fixture();
     let release!: () => void;
