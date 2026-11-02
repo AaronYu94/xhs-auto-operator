@@ -5,6 +5,7 @@ import { TOKENS_CSS } from './tokens.ts';
 import { SHELL_CSS } from './shell-css.ts';
 import { buildRunView } from './pages/run-view.ts';
 import { workspaceOperations } from './workspace-operations.ts';
+import { messageQueue } from './message-queue.ts';
 import { workQueue } from './work-queue.ts';
 import { workspaceFunnel, responseSpeed } from './workspace-insights.ts';
 /** Live workspace UI. Reads existing domain tables; all mutations stay in established guarded flows. */
@@ -28,7 +29,14 @@ export function workspaceData(ctx: AppContext, dealerId: string, schedulerEnable
     auth_state: a.auth_state, auth_checked_at: a.auth_checked_at, salesperson_name: a.salesperson_name,
     avatar_url: xhsImageSrc(a.platform_profile?.avatar_url), site: a.platform_profile?.site ?? 'mainland',
   }));
+  const messages = messageQueue(ctx,dealerId);
+  const leads = ctx.db.table('leads').findMany({dealer_id:dealerId}).filter(l => !l.suppressed);
+  const human = new Set(messages.filter(m => m.bucket === 'needs_human').map(m => m.lead_id));
+  for (const c of ctx.db.all<{lead_id:string}>(`SELECT c.lead_id FROM conversations c JOIN leads l ON l.id=c.lead_id WHERE l.dealer_id=? AND l.suppressed=0 AND c.needs_human=1 AND c.status<>'closed'`,dealerId)) human.add(c.lead_id);
+  const following = new Set(messages.filter(m => m.bucket === 'following').map(m => m.lead_id));
   return {
+    automatic_messaging: Boolean(ctx.automaticMessaging?.enabled),
+    contact_outcomes: { following: following.size, needs_human:human.size, captured:leads.filter(l=>l.contact.phone?.trim() || l.contact.wechat?.trim()).length, phone:leads.filter(l=>l.contact.phone?.trim()).length, wechat:leads.filter(l=>l.contact.wechat?.trim()).length },
     captured_at: ctx.clock.iso(), live: true, timezone: dealer.settings.timezone || 'Asia/Shanghai',
     provider_mode: ctx.xhs.mode,
     metrics: consoleMetrics(ctx, dealerId),

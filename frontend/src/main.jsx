@@ -66,8 +66,8 @@ function Insights({data}){
     <div className='ins-speed'>
       <div className='ops-section-heading'><h2>跟进速度</h2></div>
       <div className='ins-metric'><b>{speed.median_ms==null?'暂无':span(speed.median_ms)}</b><span>{speed.median_ms==null?`近 ${speed.days} 天还没有发出的私信`:`从发现到发出第一条私信，${speed.measured} 位客户的中位数`}</span></div>
-      <div className='ins-metric'><b className={speed.waiting?'is-warn':''}>{speed.waiting}</b><span>位客户超过 24 小时还没联系{speed.waiting_drafted?`，其中 ${speed.waiting_drafted} 位的私信已写好，等你审核`:''}</span></div>
-      {speed.examples.length>0&&<ul className='ins-wait'>{speed.examples.map(e=><li key={e.id}><a href={e.href}>{e.username}</a><span>等了 {span(e.waited_ms)}{e.drafted?' · 私信待审核':''}</span></li>)}</ul>}
+      <div className='ins-metric'><b className={speed.waiting?'is-warn':''}>{speed.waiting}</b><span>位客户超过 24 小时还没联系{speed.waiting_drafted?d.automatic_messaging ? `，其中 ${speed.waiting_drafted} 位有未发送记录` : `，其中 ${speed.waiting_drafted} 位的私信已写好，等你审核`:''}</span></div>
+      {speed.examples.length>0&&<ul className='ins-wait'>{speed.examples.map(e=><li key={e.id}><a href={e.href}>{e.username}</a><span>等了 {span(e.waited_ms)}{e.drafted?(d.automatic_messaging?' · 尚未发送':' · 私信待审核'):''}</span></li>)}</ul>}
     </div>
   </section>;
 }
@@ -97,10 +97,11 @@ function OperationsWorkspace({openCategory,history=false}) {
   const runState = {PENDING:'等待执行',RUNNING:'执行中',SUCCEEDED:'已完成',FAILED:'失败',CANCELLED:'已取消',PAUSED:'已暂停',SKIPPED:'已跳过'};
   const nextState = {pending:'等待执行',running:'执行中',scheduled:'已排期',paused:'已暂停',due:'待执行',invalid:'需检查配置'};
   return <div className='ops-workspace'>
+    {!history&&d.automatic_messaging&&<section className='ops-progress' aria-label='客户跟进结果'><div className='ops-section-heading'><h2>客户跟进</h2><a className='ops-text-link' href={business('/conversations')}>查看对话<ArrowUpRight size={14}/></a></div><div className='ops-daily-line'><a href={business('/conversations?filter=following')}><strong>{d.contact_outcomes?.following??0}</strong> 位等待自动跟进</a><a href={business('/leads?contact=any')}><strong>{d.contact_outcomes?.captured??0}</strong> 位已留资</a><a href={business('/leads?contact=phone')}><strong>{d.contact_outcomes?.phone??0}</strong> 位已获手机</a><a href={business('/leads?contact=wechat')}><strong>{d.contact_outcomes?.wechat??0}</strong> 位已获微信</a><a href={business('/conversations?filter=needs_human')}><strong>{d.contact_outcomes?.needs_human??0}</strong> 位需要人工</a></div><p className='ins-note'>新消息按门店规则自动跟进。留资来自已保存的手机或微信；历史未发送记录不会自动补发。</p></section>}
     {!history&&<section className={`ops-attention ${hasAttention?'has-work':''}`} aria-labelledby='ops-attention-title'>
       <div className='ops-attention-heading rv-greeting'>
         <Rovi state={attention.length?'alert':activity.some(item=>item.status==='RUNNING')?'working':hasAttention?'idle':'success'} className='rv-greeting-pet' still={false}/>
-        <div><h2 id='ops-attention-title'>{greeting()}，{hasAttention?`有 ${pending} 项业务待办${attention.length ? '，另有连接提醒' : ''}`:'今天没有需要你处理的事'}</h2><p>{attention.length ? `${attention.length} 项连接或执行提醒${pending ? `，另有 ${pending} 项业务待办` : ''}。` : pending ? '我按类型排好了，先处理最急的。' : '有新的审批或异常，我会放在这里。'}</p></div>
+        <div><h2 id='ops-attention-title'>{greeting()}，{hasAttention?`有 ${pending} 项业务待办${attention.length ? '，另有连接提醒' : ''}`:'今天没有需要你处理的事'}</h2><p>{attention.length ? `${attention.length} 项连接或执行提醒${pending ? `，另有 ${pending} 项业务待办` : ''}。` : pending ? '我按类型排好了，先处理最急的。' : d.automatic_messaging ? '客户跟进自动进行；需要你处理的例外和内容审批会放在这里。' : '有新的审批或异常，我会放在这里。'}</p></div>
         {hasAttention&&<a className='ops-primary-action' href={primaryHref} >{primaryLabel}<ArrowUpRight size={16}/></a>}
       </div>
       {attention.length>0&&<div className='ops-issues'>{attention.slice(0,2).map(item=><a className='ops-issue' key={item.id} href={item.href}><AlertCircle size={17}/><div><strong>{item.title}</strong><p>{item.detail}</p></div><ChevronRight size={16}/></a>)}{attention.length>2&&<a className='ops-text-link' href={business('/accounts')}>查看其他账号问题<ArrowUpRight size={14}/></a>}</div>}

@@ -115,11 +115,47 @@ it('requires explicit in-page acknowledgement, supports cancel/Escape, and only 
   await handlers.change({ target: { matches: () => true, checked: true, closest: () => panel } });
   await click('[data-confirm-submit]', controls['[data-confirm-submit]']);
   assert.deepEqual(requests, ['/publish']); assert.equal(reloads, 1);
-  // Reload replaces the page; reset the stub to exercise the independent archive path.
+  // Reload replaces the script and its pending guard, as well as the DOM.
   publish.disabled = false; controls['[data-confirm-cancel]'].disabled = false;
+  runInNewContext(KNOWLEDGE_JS, { document: { addEventListener: (name: string, fn: any) => { handlers[name] = fn; }, querySelector: () => panel }, fetch: async (url: string) => { requests.push(url); return { ok: true, json: async () => ({}) }; }, location: { reload: () => { reloads++; } } });
   await click('[data-knowledge-transition]', archive);
   assert.equal(controls['[data-confirm-ack-label]'].hidden, true);
   await click('[data-confirm-submit]', controls['[data-confirm-submit]']);
   assert.deepEqual(requests, ['/publish', '/archive']); assert.equal(reloads, 2);
   assert.doesNotMatch(KNOWLEDGE_JS, /\bconfirm\(/);
+});
+
+
+for (const transition of ['publish','archive']) it(`guards a deferred ${transition} request independently of checkbox and button state, then recovers after failure`, async () => {
+  const handlers: Record<string, (event: any) => Promise<void>> = {};
+  const element = () => ({ textContent:'', hidden:false, checked:false, disabled:false, focused:false, focus(){this.focused=true;}, setAttribute(){}, removeAttribute(){} });
+  const controls = Object.fromEntries(['title','description','ack-label','ack','submit','cancel'].map(k=>[`[data-confirm-${k}]`,element()]));
+  controls['[data-knowledge-feedback]']=element();
+  const panel={hidden:true,querySelector:(key:string)=>controls[key]};
+  const button={...element(),dataset:{knowledgeTransition:transition,url:'/'+transition}};
+  let settle!: (result: unknown)=>void; const requests:string[]=[]; let reloads=0;
+  runInNewContext(KNOWLEDGE_JS,{document:{addEventListener:(key:string,fn:any)=>{handlers[key]=fn;},querySelector:()=>panel},fetch:(url:string)=>{requests.push(url);return new Promise(resolve=>{settle=resolve;});},location:{reload:()=>{reloads++;}}});
+  const click=(selector:string,target:any)=>handlers.click({target:{closest:(key:string)=>key===selector?target:null}});
+  const ack=controls['[data-confirm-ack]'],confirm=controls['[data-confirm-submit]'];
+  const change=async(checked:boolean)=>{ack.checked=checked;await handlers.change({target:{checked,matches:()=>true,closest:()=>panel}});};
+  await click('[data-knowledge-transition]',button);await change(true);
+  const pending=click('[data-confirm-submit]',confirm);
+  assert.equal(requests.length,1);assert.equal(ack.disabled,true);assert.equal(confirm.disabled,true);
+  await change(false);await change(true);
+  assert.equal(confirm.disabled,true,'checkbox cannot reopen submit while pending');
+  // Even synthetic events that bypass native disabled controls cannot duplicate or close it.
+  confirm.disabled=false;
+  await click('[data-confirm-submit]',confirm);await click('[data-confirm-cancel]',controls['[data-confirm-cancel]']);
+  await handlers.keydown({key:'Escape',preventDefault(){}});await click('[data-knowledge-transition]',button);
+  assert.equal(requests.length,1);assert.equal(panel.hidden,false);
+  await change(false);
+  settle({ok:false,json:async()=>({error:{message:'未完成，请重试'}})});await pending;
+  assert.equal(ack.disabled,false);assert.equal(button.disabled,false);assert.equal(controls['[data-confirm-cancel]'].disabled,false);
+  assert.equal(confirm.disabled,transition==='publish','failure restores acknowledgement-dependent state');
+  assert.match(controls['[data-knowledge-feedback]'].textContent,/未完成/);assert.equal(reloads,0);
+  if(transition==='publish'){await click('[data-confirm-submit]',confirm);assert.equal(requests.length,1);}
+  await change(true);
+  const retry=click('[data-confirm-submit]',confirm);assert.equal(requests.length,2);
+  await click('[data-confirm-submit]',confirm);assert.equal(requests.length,2);
+  settle({ok:true,json:async()=>({})});await retry;assert.equal(reloads,1);
 });

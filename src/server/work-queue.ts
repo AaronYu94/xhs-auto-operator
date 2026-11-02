@@ -29,8 +29,9 @@ export function workQueue(ctx:AppContext,dealerId:string,includeItems=true):Work
     const rows=messages.filter(m=>m.bucket===bucket && (!kind || m.kind===kind));
     let category=categories.find(c=>c.id===id);
     if (!category) { category={id,title:({outreach:'私信审核',replies:'回复审核',send:'待发送',failed:'发送失败',uncertain:'发送结果与阻断'})[id],description:bucket==='review'?'消息等待人工审核。':bucket==='ready'?'消息已审核，尚未发送。':'消息需要人工核对。',kind:bucket==='review'?'review':'action',home:'/conversations?filter='+bucket+'&dealer='+encodeURIComponent(dealerId),count:0,items:[]}; categories.push(category); }
+    if (ctx.automaticMessaging?.enabled && id === 'uncertain') { category.title='客户跟进例外'; category.description='需要核实资料、负责账号或发送结果。'; }
     category.count=rows.length;
-    category.items=includeItems ? rows.slice(0,200).map(m=>({id:m.id,title:ctx.db.table('leads').get(m.lead_id)?.username||'未命名客户',status:m.status,updated_at:m.updated_at,account_name:accounts.get(m.account_id)??null,detail:null,href:(m.conversation_id ? '/conversations/'+encodeURIComponent(m.conversation_id)+'?dealer=' : '/conversations?dealer=')+encodeURIComponent(dealerId)+'&filter='+bucket+(m.conversation_id ? '' : '&lead='+encodeURIComponent(m.lead_id))})) : [];
+    category.items=includeItems ? rows.slice(0,200).map(m=>({id:m.id,title:ctx.db.table('leads').get(m.lead_id)?.username||'未命名客户',status:m.status,updated_at:m.updated_at,account_name:accounts.get(m.account_id)??null,detail:m.automatic?.description ?? null,href:(m.conversation_id ? '/conversations/'+encodeURIComponent(m.conversation_id)+'?dealer=' : '/conversations?dealer=')+encodeURIComponent(dealerId)+'&filter='+bucket+(m.conversation_id ? '' : '&lead='+encodeURIComponent(m.lead_id))})) : [];
   }
   return categories;
 }

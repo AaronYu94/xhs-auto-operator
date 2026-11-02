@@ -1396,3 +1396,17 @@ question may send without fabricating an answer or resolving the handoff.
 Simulation verification: `test/unit/conversation/automatic-messages.test.ts` covers receipt-based first touch,
 multi-turn contact capture, cutoff/backlog, batch overlap/latest context, restart, retries/unknown, races,
 DISABLED/ownership/duty, unavailable capability, DNC, shared budget, refusal and handoff boundaries.
+
+
+Automatic console projections: `src/server/automatic-message-state.ts` exposes read-only
+`automaticMessageView(ctx,{kind,id})` for enabled mode (null in legacy mode). Its presentation
+buckets are `following|historical|needs_human|sent`; unknown attempts retain reconciliation,
+in-progress sends remain locked, and superseded source/memory bindings are unsent history.
+`messageQueue` uses these buckets so workspace/Rovi/nav human queues exclude automatic waiting
+and excluded history. `replyState` returns `automatic|historical` with `canSend:false` for these
+managed records. Conversation outcome filters `following|contact` are additive; `contact` reads
+actual normalized phone/WeChat fields only. Workspace payload adds `automatic_messaging` and
+`contact_outcomes` (distinct pending-automatic/human lead counts and actual captured/phone/WeChat
+counts). Neither rendering nor fetching any of these projections dispatches, approves, rewrites
+memory or activates automatic messaging. Existing guarded reconciliation routes remain available
+for uncertain attempts, and disabled-mode review/send semantics are unchanged.

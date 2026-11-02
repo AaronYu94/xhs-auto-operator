@@ -1,3 +1,4 @@
+import { automaticMessageView, type AutomaticMessageView } from '../automatic-message-state.ts';
 import { presentBusinessRun } from '../business-history.ts';
 import { getTaskLeadResults } from '../lead-task-results.ts';
 import { leadTaskBatches } from '../lead-task-batches.ts';
@@ -276,10 +277,10 @@ const ROW_COLUMNS = ['客户与意向', '搜索词与来源任务', '跟进与�
  * (`/media/xhs-image`, xhscdn only); when the platform never showed an avatar the circle keeps the first character of
  * the name, so an unknown face never looks like a stock photo.
  */
-function leadRow(c: LeadCardView, dealerId: string, nowMs: number, tz: string, returnTo = '', taskScoped = false): string {
+function leadRow(c: LeadCardView, dealerId: string, nowMs: number, tz: string, returnTo = '', taskScoped = false, automatic: AutomaticMessageView | null = null, automaticEnabled = false): string {
   const hot = c.tier === 'high_intent' || c.tier === 'immediate';
-  const status = rowStatus(c);
-  const nextLabel = c.suppressed || ['LOST', 'WON'].includes(c.stage) ? '查看记录' : c.stage === 'APPOINTMENT' ? '查看预约' : ['REPLIED', 'SALES_QUALIFIED', 'CONTACT_ACQUIRED', 'VISITED', 'NEGOTIATING'].includes(c.stage) ? '跟进客户' : c.outreach_status === 'READY_FOR_REVIEW' ? '审核私信' : c.stage === 'OUTREACH_READY' && !c.outreach_status ? '核对记录' : !c.assigned_account ? '查看并分配' : '查看跟进';
+  const status = automatic ? {text: automatic.title, tone: automatic.bucket === 'needs_human' ? 'stop' : 'wait'} : rowStatus(c);
+  const nextLabel = c.suppressed || ['LOST', 'WON'].includes(c.stage) ? '查看记录' : c.stage === 'APPOINTMENT' ? '查看预约' : ['REPLIED', 'SALES_QUALIFIED', 'CONTACT_ACQUIRED', 'VISITED', 'NEGOTIATING'].includes(c.stage) ? '跟进客户' : c.outreach_status === 'READY_FOR_REVIEW' && !automaticEnabled ? '审核私信' : c.stage === 'OUTREACH_READY' && !c.outreach_status ? '核对记录' : !c.assigned_account ? '查看并分配' : '查看跟进';
   const actionAnchor = c.stage === 'APPOINTMENT' ? '#appointments' : c.outreach_status ? '#outreach' : '';
 
   const facts = [shortPlace(c.location_label), namesModel(c.model_label) ? zhModelLabel(c.model_label) : '', ago(c.source.signal_at, nowMs)].filter(Boolean);
@@ -398,7 +399,7 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
 ${scopeNotice}
 ${taskMode ? `<details class="task-result-filters"${customerKeys.some(key => originalQuery.has(key)) ? ' open' : ''}><summary>筛选本次客户</summary>${filters}</details>` : filters}
 <p class="small muted lead-count-summary">${q.workflow_run_id || q.goal_id ? '当前任务范围（按当前开闭与筛选条件）' : '全部任务池'}${q.search_term ? ` · 搜索词「${esc(q.search_term)}」` : ''} · 筛选结果 ${counts.total} 位 · 本页 ${cards.length} 条</p>
-${cards.length ? `<div class="lead-list"><div class="lead-head">${(taskMode ? ['客户与意向','搜索词与出处','跟进与操作'] : ROW_COLUMNS).map((h) => `<span>${esc(h)}</span>`).join('')}</div>${cards.map((c) => leadRow(c, dealer.id, nowMs, tz, href('/leads', Object.fromEntries(rc.query)),taskMode)).join('')}</div>` : emptyResults}
+${cards.length ? `<div class="lead-list"><div class="lead-head">${(taskMode ? ['客户与意向','搜索词与出处','跟进与操作'] : ROW_COLUMNS).map((h) => `<span>${esc(h)}</span>`).join('')}</div>${cards.map((c) => leadRow(c, dealer.id, nowMs, tz, href('/leads', Object.fromEntries(rc.query)),taskMode, (() => { const row = ctx.db.table('outreach').findOne({lead_id:c.lead_id},{orderBy:'created_at DESC'}); return row ? automaticMessageView(ctx,{kind:'outreach',id:row.id}) : null; })(), Boolean(ctx.automaticMessaging?.enabled))).join('')}</div>` : emptyResults}
 <div class="pager">${prev}${next}</div><style>.lead-list .lead-head,.lead-list .lead-row{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(140px,.55fr);gap:24px}.lead-list .lead-head span{display:block}.lead-list .lead-row{padding:18px 12px;align-items:start}.lead-list .lead-col-origin{display:block;min-width:0;overflow-wrap:anywhere}.lead-list .lead-identity{display:flex;align-items:center;gap:8px;margin-bottom:8px}.lead-list .lead-row-quote{display:block;white-space:normal;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;margin-bottom:6px}.lead-list .lead-followup{display:flex;flex-direction:column;gap:8px}.lead-list details{position:relative;z-index:2;margin-top:8px;font-size:var(--st-fs-meta)}.lead-list details p{white-space:pre-wrap;overflow-wrap:anywhere}.lead-list .lead-origin-match{line-height:1.7;margin-bottom:8px}.lead-list .lead-origin-match strong{font-size:var(--st-fs-body);color:var(--st-text)}.lead-account{display:flex;align-items:center;gap:6px}.lead-followup .is-stop{color:var(--st-bad)}.lead-followup .is-wait{color:var(--st-gold-ink)}.lead-customer{min-width:0}.lead-list .lead-open::after{display:none}.filters label{display:flex;flex-direction:column;gap:4px;font-size:var(--st-fs-meta)}.filters label select{max-width:360px;width:100%}@media(max-width:900px){.lead-list .lead-head{display:none}.lead-list .lead-row{grid-template-columns:minmax(0,1fr);gap:14px;padding:18px 0}.lead-list .lead-col-origin{display:block;grid-column:auto;grid-row:auto}.lead-list .lead-followup{padding-top:10px;border-top:1px solid var(--st-line)}.lead-list .lead-followup a{display:inline-flex;min-height:36px;align-items:center}.filters label{width:100%}.filters label select{max-width:none}}</style>`;
   const allLink = href('/leads',{dealer:dealer.id,view:'all'});
   const taskLink = (id?: string, collapsed = false, taskOffset?: number) => href('/leads',{...Object.fromEntries(originalQuery),dealer:dealer.id,view:'tasks',task_offset:taskOffset ?? originalQuery.get('task_offset') ?? undefined,workflow_run_id:id,goal_id:undefined,search_term:undefined,offset:undefined,collapsed:collapsed ? '1' : undefined});
@@ -498,6 +499,13 @@ function outreachFacts(ctx: AppContext, outreach: Outreach, tz: string): string 
 function outreachPanel(ctx: AppContext, env: PageEnv, detail: LeadDetail, queue: Map<string, OutreachQueueItem>, channel: DmChannel, tz: string): string {
   const lead = detail.lead;
   const assignment = detail.assignment;
+  if (ctx.automaticMessaging?.enabled) {
+    const items = [...detail.outreach].sort((a,b) => b.created_at.localeCompare(a.created_at));
+    return `<div class="panel stack" id="outreach"><h2 class="panel-title">私信跟进</h2><p class="small muted">新的合格消息由负责账号自动处理，确认发出后才计入已发送。历史未发送记录不会自动补发。</p>${items.map(o => {
+      const state = automaticMessageView(ctx,{kind:'outreach',id:o.id})!;
+      return `<details><summary>${esc(o.status === 'CANCELLED' ? '已取消 · 未发送' : state.title)} · ${esc(fmtTime(o.created_at,tz))}</summary><p>${esc(state.description)}</p><div class="quote"><p>${esc(o.message)}</p></div>${outreachFacts(ctx,o,tz)}${state.reconcile ? `<a class="btn btn-ink btn-sm" href="${esc(href('/conversations',{dealer:lead.dealer_id,lead:lead.id,filter:'needs_human'}))}">核对发送结果</a>` : ''}</details>`;
+    }).join('') || '<p class="small muted">尚无私信记录。</p>'}</div>`;
+  }
   const sendCap = assignment ? latestCapability(ctx, 'send_messages', assignment.account_id) : latestCapability(ctx, 'send_messages', null);
   const sendAvailable = sendCap?.status === 'AVAILABLE' && isRecentCheck(sendCap.checked_at, ctx.clock.now().getTime());
   // What the store can do right now, in one line; why it works that way is behind the 「?」 (never the tool name).
@@ -590,12 +598,14 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
       message.direction === 'inbound' && message.status === 'received' && Boolean(message.provider_message_id)
       && message.provider_account_id === conversation.account_id));
   const sourceBadge = providerReply ? pill('客户私信', 'neutral') : lead.data_mode === 'live' ? '' : dataModePill(lead.data_mode);
-  const currentStatus = rowStatus(detail.card);
+  const automaticState = detail.outreach.find(o => !['CANCELLED','SENT','SENT_MANUALLY'].includes(o.status));
+  const automaticView = automaticState ? automaticMessageView(ctx,{kind:'outreach',id:automaticState.id}) : null;
+  const currentStatus = automaticView ? {text:automaticView.title,tone:automaticView.bucket === 'needs_human' ? 'stop' : 'wait'} : rowStatus(detail.card);
   const header = `<div class="panel stack">
   <div class="lead-top"><strong class="lead-recommendation">${esc(unresolvedSend ? unresolvedSend.blocked_reason === DM_SEND_IN_PROGRESS_MARK ? '正在提交，等待结果' : '发送结果待核实，勿重发' : followUpLabel(detail.card))}</strong> ${pill(unresolvedSend ? '请勿重发' : currentStatus.text, currentStatus.tone === 'stop' ? 'red' : currentStatus.tone === 'wait' ? 'amber' : 'neutral')} ${sourceBadge} ${lead.suppressed ? pill('勿扰', 'red', lead.suppression_reason ?? '') : ''}
     <span class="lead-owner">${detail.assignment ? `负责账号：${esc(accountName.get(detail.assignment.account_id) ?? detail.assignment.account_id)}` : '<span class="muted">未分配</span>'}</span></div>
   <div class="primary lead-client-name">${esc(lead.username)} ${sourceLink(lead.profile_url, '查看主页')}</div>
-  <div class="small"><b>下一步：</b>${esc(sendNextAction ?? (lead.stage === 'OUTREACH_READY' && !detail.outreach.some(o => ['READY_FOR_REVIEW', 'APPROVED', 'FAILED', 'BLOCKED'].includes(o.status)) ? '未找到当前有效私信草稿，请核对跟进记录，或重新起草。' : sayHuman(detail.card.next_action)))}</div>${detail.conversation?.needs_human ? `<div class="notice"><strong>需要人工跟进</strong><p>${esc(detail.conversation.handoff_reason || '请查看客户对话，确认需要人工处理的问题。')}</p><a href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id }))}">查看客户对话</a></div>` : ''}
+  <div class="small"><b>下一步：</b>${esc(sendNextAction ?? (automaticView ? automaticView.description : ctx.automaticMessaging?.enabled && !lead.contact.phone && !lead.contact.wechat ? '查看客户对话与自动跟进状态。' : lead.stage === 'OUTREACH_READY' && !detail.outreach.some(o => ['READY_FOR_REVIEW', 'APPROVED', 'FAILED', 'BLOCKED'].includes(o.status)) ? '未找到当前有效私信草稿，请核对跟进记录，或重新起草。' : sayHuman(detail.card.next_action)))}</div>${detail.conversation?.needs_human ? `<div class="notice"><strong>需要人工跟进</strong><p>${esc(scrubInternals(detail.conversation.handoff_reason) || '请查看客户对话，确认需要人工处理的问题。')}</p><a href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id }))}">查看客户对话</a></div>` : ''}
   <p class="small muted">${esc(detail.card.intent_chips.slice(0, 2).map(sayHuman).join('；') || '购车需求尚待确认，先查看客户原话。')}</p>
   <details><summary>客户需求与判断依据</summary>${intentKv(lead, detail)}${evidenceBlock(lead.evidence, 12)}</details>
 </div>`;
@@ -629,12 +639,12 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
     .map((m) => {
       const inbound = m.direction === 'inbound';
       const draftActions = m.status === 'draft'
-        ? `<p>${esc(m.content)}</p><a class="btn btn-ink btn-sm" href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id }))}">查看并处理回复</a><p class="small muted">草稿尚未发送。在对话页核对发送状态、编辑或登记人工发送。</p>`
+        ? ctx.automaticMessaging?.enabled ? `<p>${esc(m.content)}</p><p class="small muted">${esc(automaticMessageView(ctx,{kind:'reply',id:m.id})?.title)} · ${esc(automaticMessageView(ctx,{kind:'reply',id:m.id})?.description)}</p><a href="${esc(href('/conversations',{dealer:lead.dealer_id,lead:lead.id}))}">查看跟进状态</a>` : `<p>${esc(m.content)}</p><a class="btn btn-ink btn-sm" href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id }))}">查看并处理回复</a><p class="small muted">草稿尚未发送。在对话页核对发送状态、编辑或登记人工发送。</p>`
         : '';
       return `<div class="msg ${inbound ? 'msg-in' : 'msg-out'}">${m.status === 'draft' ? '' : esc(m.content)}${draftActions}<div class="msg-meta">${inbound ? '客户' : '我方'} · ${messageStatusPill(m.status)} · ${esc(fmtTime(m.created_at, tz))}${m.intents?.length ? ` · ${esc(m.intents.join('/'))}` : ''}${m.sent_by ? ` · ${esc(humanActor(m.sent_by))}` : ''}</div></div>`;
     })
     .join('');
-  const inboundForm = lead.suppressed ? '<p class="small muted">该客户已加入勿扰名单，已停止联系。</p>' : !detail.assignment ? '<p class="small muted">尚未分配负责账号。请先在账号分配中确认接收客户消息的账号。</p>' : `<form class="stack" data-api="/api/leads/${esc(lead.id)}/inbound" data-success="客户消息已登记并处理"><label>录入客户在小红书中的回复<textarea name="content" required maxlength="5000" placeholder="粘贴客户在私信中的原话"></textarea></label><div class="row"><span class="small muted">由负责账号在${esc(DM_CHANNEL_PLACE[channel])}查看私信后录入（系统无法读取私信收件箱）。登记后只生成待审回复，不会自动发送。</span><span class="spacer"></span><button class="btn btn-ink btn-sm" type="submit">登记客户消息</button></div></form>`;
+  const inboundForm = lead.suppressed ? '<p class="small muted">该客户已加入勿扰名单，已停止联系。</p>' : !detail.assignment ? '<p class="small muted">尚未分配负责账号。请先在账号分配中确认接收客户消息的账号。</p>' : `<form class="stack" data-api="/api/leads/${esc(lead.id)}/inbound" data-success="客户消息已登记并处理"><label>录入客户在小红书中的回复<textarea name="content" required maxlength="5000" placeholder="粘贴客户在私信中的原话"></textarea></label><div class="row"><span class="small muted">${ctx.automaticMessaging?.enabled ? '登记后将按门店规则自动跟进；遇到缺资料或结果未知会暂停并提示。收件与发送能力以账号当前状态为准。' : `由负责账号在${esc(DM_CHANNEL_PLACE[channel])}查看私信后录入（系统无法读取私信收件箱）。登记后只生成待审回复，不会自动发送。`}</span><span class="spacer"></span><button class="btn btn-ink btn-sm" type="submit">登记客户消息</button></div></form>`;
 
   const appointments = detail.appointments.length
     ? detail.appointments

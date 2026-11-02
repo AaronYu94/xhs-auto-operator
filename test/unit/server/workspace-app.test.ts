@@ -4,7 +4,7 @@ import { createRuntime } from '../../../src/app/bootstrap.ts';
 import { loadConfig } from '../../../src/app/config.ts';
 import { workspaceBuilt, workspaceData } from '../../../src/server/workspace-app.ts';
 import { startServer } from '../../../src/server/app.ts';
-import { loadDealerFixture } from '../../helpers/fixtures.ts';
+import { loadDealerFixture, seedLead, seedAssignment, seedOutreach } from '../../helpers/fixtures.ts';
 
 it('live workspace requires authentication, scopes records, and never exports connection secrets', async () => {
   const runtime = await createRuntime(loadConfig({ APP_ENV: 'test', DATABASE_PATH: ':memory:', CONSOLE_PASSWORD: 'test-password', SESSION_SECRET: 'workspace-test-secret-longer-than-32-chars', SCHEDULER_ENABLED: 'false', LOG_LEVEL: 'silent' }));
@@ -53,4 +53,32 @@ it('live workspace requires authentication, scopes records, and never exports co
     assert.ok(runtime.ctx.db.table('xhs_accounts').get(account.id), 'historical identity is retained');
     assert.ok(data.accounts.every(a => a.status !== undefined));
   } finally { await runtime.close(); }
+});
+
+
+it('enabled workspace HTTP projections show actual contact outcomes and historical unsent records without dispatch', async () => {
+  const rt=await createRuntime(loadConfig({APP_ENV:'test',DATABASE_PATH:':memory:',SCHEDULER_ENABLED:'false',LOG_LEVEL:'silent'}));
+  loadDealerFixture(rt.ctx);
+  const account=rt.ctx.db.table('xhs_accounts').findMany()[0];
+  const stageOnly=seedLead(rt.ctx,{dealer_id:account.dealer_id,platform_user_id:'http-stage-only',stage:'CONTACT_ACQUIRED'});
+  const actual=seedLead(rt.ctx,{dealer_id:account.dealer_id,platform_user_id:'http-actual-contact',stage:'QUALIFIED'});
+  rt.ctx.db.table('leads').update(actual.id,{contact:{phone:'13800138000',wechat:'http_wx'}});
+  for(const lead of [stageOnly,actual]) {
+    const assignment=seedAssignment(rt.ctx,{lead_id:lead.id,account_id:account.id});
+    seedOutreach(rt.ctx,{lead_id:lead.id,account_id:account.id,assignment_id:assignment.id,status:'READY_FOR_REVIEW'});
+  }
+  rt.ctx.automaticMessaging={enabled:true,cutover_at:rt.ctx.clock.iso()};
+  let sends=0;rt.ctx.xhs.sendMessage=async()=>{sends++;throw new Error('GET must never send');};
+  const before=rt.ctx.db.table('audit_events').count();
+  const server=await startServer(rt,{host:'127.0.0.1',port:0});
+  try {
+    const data=await (await fetch(server.url+'/api/workspace?dealer='+account.dealer_id)).json() as ReturnType<typeof workspaceData>;
+    assert.equal(data.automatic_messaging,true);assert.deepEqual(data.contact_outcomes,{following:0,needs_human:0,captured:1,phone:1,wechat:1});
+    assert.equal(data.pending_total,0);assert.ok(data.queue.every(q=>!['outreach','replies','send'].includes(q.id)||q.count===0));
+    const contact=await (await fetch(server.url+'/conversations?dealer='+account.dealer_id+'&filter=contact')).text();
+    assert.match(contact,/已留资 <span>1<\/span>/);assert.match(contact,/已获手机/);assert.match(contact,/已获微信/);
+    const thread=await (await fetch(server.url+'/conversations?dealer='+account.dealer_id+'&lead='+actual.id+'&filter=all')).text();
+    assert.match(thread,/历史未发送 · 不会自动补发/);assert.doesNotMatch(thread,/data-outreach-action="(?:approve|send|copy|mark-sent)"/);
+    assert.equal(sends,0);assert.equal(rt.ctx.db.table('audit_events').count(),before);
+  } finally {await server.close();await rt.close();}
 });

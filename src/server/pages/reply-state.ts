@@ -1,9 +1,10 @@
+import { automaticMessageView } from '../automatic-message-state.ts';
 import type { CapabilityStatus } from '../../core/types.ts';
 import type { AppContext } from '../../app/context.ts';
 import { humanCapability, humanProblem } from '../humanize.ts';
 
 export interface ReplyState {
-  kind: 'draft' | 'manual' | 'failed' | 'uncertain';
+  kind: 'draft' | 'manual' | 'failed' | 'uncertain' | 'automatic' | 'historical';
   title: string;
   description: string;
   canSend: boolean;
@@ -40,6 +41,8 @@ function parseDetails(raw: string): Record<string, unknown> {
 
 /** Audit evidence supplements a pending draft; it never establishes that the reply was sent. */
 export function replyState(ctx: AppContext, messageId: string): ReplyState {
+  const automatic = automaticMessageView(ctx, {kind: 'reply', id: messageId});
+  if (automatic) return {kind: automatic.reconcile ? 'uncertain' : automatic.bucket === 'historical' ? 'historical' : 'automatic', title: automatic.title, description: automatic.description, canSend: false, submitting: automatic.submitting};
   const [event] = ctx.db.all<{ action: string; details: string }>(
     `SELECT action, details FROM audit_events
       WHERE entity_type = 'conversation_message' AND entity_id = ?

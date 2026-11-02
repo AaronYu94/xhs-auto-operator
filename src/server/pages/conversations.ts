@@ -1,3 +1,4 @@
+import { automaticMessageView } from '../automatic-message-state.ts';
 import { conversationContext } from './conversation-context.ts';
 import { getTaskLeadResults } from '../lead-task-results.ts';
 import { MESSAGE_QUEUE_FILTERS, messageQueue, messageQueueBucket, type QueuedMessage } from '../message-queue.ts';
@@ -23,7 +24,7 @@ import { localDateKey } from '../../core/time.ts';
 import { formatMonthDay } from '../../skills/operations/dealer-brain/shared.ts';
 import { ago, appointmentStatusPill, esc, fmtTime, href, leadStagePill, messageStatusPill, pill, roviTag, rovi } from '../render.ts';
 import { hint } from '../hint.ts';
-import { humanActor, humanCapability } from '../humanize.ts';
+import { humanActor, humanCapability, scrubInternals } from '../humanize.ts';
 import { avatarHtml, slotsKv } from './components.ts';
 import { inlineFor } from '../work-queue-inline.ts';
 import { NOTIFICATION_VIEWS, messageViewTabs, newCounts, notificationsPane } from './notifications.ts';
@@ -47,6 +48,9 @@ const intentText = (intents: readonly string[]): string =>
 
 interface Person {
   lead_id: string;
+  automatic?: boolean;
+  phone?: string;
+  wechat?: string;
   /** the Xiaohongshu user id: what an inbound message is keyed by */
   platform_user_id: string;
   username: string;
@@ -186,6 +190,11 @@ function inboxPeople(ctx: AppContext, dealerId: string, accountId?: string): Per
   }
   const queue = messageQueue(ctx, dealerId).filter(m=>!accountId || m.account_id===accountId);
   for (const person of people) person.queue = queue.filter(m => m.lead_id === person.lead_id && (m.kind === 'outreach' ? byLead.get(m.lead_id) === person : m.conversation_id === person.conversation_id));
+  for (const person of people) {
+    const contact = ctx.db.table('leads').require(person.lead_id).contact;
+    person.phone = contact.phone?.trim(); person.wechat = contact.wechat?.trim();
+    person.automatic = Boolean(ctx.automaticMessaging?.enabled);
+  }
   // needs-human first, then the most recent activity — the same order the operator would triage by
   return people.sort((a, b) => Number(b.needs_human) - Number(a.needs_human) || b.at.localeCompare(a.at));
 }
@@ -301,32 +310,33 @@ export function personUrl(p: Pick<Person, 'conversation_id' | 'lead_id'>, dealer
 function personRow(p: Person, dealerId: string, openLead: string | null, nowMs: number, filter?: string, scope: Record<string, string | undefined> = {}): string {
   const url = personUrl(p, dealerId, filter, scope);
   const state = p.reply_state;
+  const automaticLabel = p.automatic ? p.suppressed ? '勿扰 · 已停止联系' : p.closed ? '已关闭' : p.queue?.find(m => m.bucket === 'needs_human')?.automatic?.title || (p.needs_human ? '需要人工跟进' : p.phone || p.wechat ? '已留资' : p.queue?.find(m => m.bucket === 'following')?.automatic?.title || p.queue?.find(m => m.bucket === 'historical')?.automatic?.title || (p.waiting ? '等待客户回复' : p.closed ? '已关闭' : '跟进中')) : '';
   const queueLabel = p.queue?.some(m=>m.bucket==='needs_human') ? '需要人工核对' : p.queue?.some(m=>m.bucket==='review') ? '待审核' : p.queue?.some(m=>m.bucket==='ready') ? '待发送' : p.queue?.some(m=>m.bucket==='failed') ? '发送失败' : '';
-  const label = queueLabel || (p.suppressed ? '勿扰 · 已停止联系' : state && state.kind !== 'draft' ? state.title : p.needs_human ? '需要人工' : p.has_draft ? '回复待审核' : p.outreach?.status === 'READY_FOR_REVIEW' ? '私信待审核' : p.outreach ? '待发送' : p.waiting ? '等回复' : p.closed ? '已关闭' : '');
+  const label = automaticLabel || queueLabel || (p.suppressed ? '勿扰 · 已停止联系' : state && state.kind !== 'draft' ? state.title : p.needs_human ? '需要人工' : p.has_draft ? '回复待审核' : p.outreach?.status === 'READY_FOR_REVIEW' ? '私信待审核' : p.outreach ? '待发送' : p.waiting ? '等回复' : p.closed ? '已关闭' : '');
   const tone = p.suppressed ? 'quiet' : state?.kind === 'failed' ? 'danger' : p.needs_human || state?.kind === 'uncertain' ? 'attention' : p.has_draft || p.outreach ? 'pending' : 'quiet';
   return `<a class="im-person${p.lead_id === openLead ? ' is-open' : ''}" href="${esc(url)}" ${p.lead_id === openLead ? 'aria-current="page"' : ''} data-conversation-person data-search="${esc(p.username + ' ' + p.account + ' ' + p.preview)}">
   ${avatarHtml(p.username, p.avatar_url)}
   <span class="im-person-body">
     <span class="im-person-top"><span class="im-person-name">${esc(p.username)}</span><time class="im-person-time" datetime="${esc(p.at)}">${esc(ago(p.at, nowMs))}</time></span>
     <span class="im-person-preview">${p.waiting && !p.outreach ? '你已发出私信，等待回复' : esc(p.preview || '尚未登记消息')}</span>
-    <span class="im-person-foot"><span class="cv-account-name">${esc(p.account)}</span>${label ? `<span class="cv-state is-${tone}">${esc(label)}</span>` : ''}</span>
+    <span class="im-person-foot"><span class="cv-account-name">${esc(p.account)}</span>${p.phone ? '<span class="cv-state is-quiet">已获手机</span>' : ''}${p.wechat ? '<span class="cv-state is-quiet">已获微信</span>' : ''}${label ? `<span class="cv-state is-${tone}">${esc(label)}</span>` : ''}</span>
   </span>
 </a>`;
 }
 
-function inboxList(people: Person[], dealerId: string, openLead: string | null, filter: string | undefined, nowMs: number, scope: Record<string, string | undefined> = {}): string {
+function inboxList(people: Person[], dealerId: string, openLead: string | null, filter: string | undefined, nowMs: number, scope: Record<string, string | undefined> = {}, automatic = false): string {
   const needsOnly = filter === 'needs_human';
   const shown = filterPeople(people, filter);
   const tab = (label: string, on: boolean, params: Record<string, string | undefined>) =>
     `<a class="im-tab${on ? ' is-on' : ''}" ${on ? 'aria-current="page"' : ''} href="${esc(href('/conversations', { dealer: dealerId, ...scope, ...params }))}">${label}</a>`;
-  const selectable = shown.flatMap(p => (p.queue ?? []).filter(m => m.kind === 'outreach' && m.bucket === 'review').map(m => ({ p, m })));
+  const selectable = automatic ? [] : shown.flatMap(p => (p.queue ?? []).filter(m => m.kind === 'outreach' && m.bucket === 'review').map(m => ({ p, m })));
   const batch = selectable.length ? `<details class="cv-batch"><summary>批量审核 · 只审核，不发送</summary><label><input type="checkbox" data-batch-all>选择当前列表（最多50条）</label><span data-batch-count>已选 0 条</span>${selectable.map(({p,m}) => `<label class="cv-batch-item" data-batch-item data-search="${esc(p.username+' '+m.account_name+' '+(m.message ?? ''))}"><input type="checkbox" data-batch-select data-id="${esc(m.id)}" data-version="${esc(m.updated_at)}" data-token="${esc(m.snapshot_token ?? '')}"><span data-batch-description>${esc(p.username)} · ${esc(m.account_name ?? '原负责账号')}<br>${esc(m.message ?? '')}<br>${esc(m.blocked_reason ? '当前有阻断项，请打开客户记录核对' : '执行时重新核验负责账号、勿扰及消息规则')}</span><span data-batch-result></span><a href="${esc(personUrl(p,dealerId,filter,scope))}">打开客户</a></label>`).join('')}<button type="button" class="btn btn-sm" data-batch-preview="approve">批量通过</button><button type="button" class="btn btn-sm" data-batch-preview="reject">批量不发</button><section data-batch-feedback tabindex="-1" role="status" aria-live="polite" hidden></section><button type="button" class="btn btn-primary btn-sm" data-batch-execute hidden>确认审核</button><a href="${esc(href('/conversations',{dealer:dealerId,...scope,filter}))}">刷新列表</a></details>` : '';
   return `<div class="im-list">
     <div class="im-list-head"><h2 class="im-list-title">会话 <span data-conversation-header-count>${shown.length}</span></h2><a class="cv-new-link" aria-label="登记客户消息" href="${esc(href('/conversations', { dealer: dealerId, ...scope, filter, new: '1' }))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></a></div>
     <label class="cv-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" id="conversation-search" placeholder="搜索客户、账号或消息" aria-label="搜索当前会话列表" autocomplete="off"></label>
-    <nav class="im-tabs" aria-label="会话筛选">${(['review','ready','sent','failed','needs_human','all'] as const).map(key=>tab(`${({review:'待审核',ready:'待发送',sent:'已发送',failed:'发送失败',needs_human:'需要人工',all:'全部'})[key]} <span>${filterPeople(people,key).length}</span>`,filter===key,{filter:key})).join('')}</nav>
+    <nav class="im-tabs" aria-label="会话筛选">${(automatic ? ['following','contact','needs_human','all'] as const : ['review','ready','sent','failed','needs_human','all'] as const).map(key=>tab(`${({following:'跟进中',contact:'已留资',review:'待审核',ready:'待发送',sent:'已发送',failed:'发送失败',needs_human:'需要人工',all:'全部'})[key]} <span>${filterPeople(people,key).length}</span>`,filter===key,{filter:key})).join('')}</nav>
     ${batch}<div class="im-people" data-scroll-keep>${shown.map(p => personRow(p, dealerId, openLead, nowMs, filter, scope)).join('')}
-      ${!shown.length ? `<div class="cv-list-empty"><strong>${filter === 'review' ? '没有等你审核的消息' : needsOnly ? '暂时无需人工处理' : '会话从这里开始'}</strong><p>${needsOnly ? '客户需要销售协助时，会优先显示在这里。' : '发出私信或登记客户消息后，会话会出现在这里。'}</p>${needsOnly ? `<a class="link" href="${esc(href('/conversations', { dealer: dealerId, ...scope }))}">查看全部会话</a>` : ''}</div>` : ''}
+      ${!shown.length ? `<div class="cv-list-empty"><strong>${filter === 'review' ? '没有等你审核的消息' : needsOnly ? '暂时无需人工处理' : filter === 'contact' ? '暂无已留资客户' : filter === 'following' ? '暂无跟进中的客户' : '会话从这里开始'}</strong><p>${needsOnly ? '客户需要销售协助时，会优先显示在这里。' : '发出私信或登记客户消息后，会话会出现在这里。'}</p>${needsOnly ? `<a class="link" href="${esc(href('/conversations', { dealer: dealerId, ...scope }))}">查看全部会话</a>` : ''}</div>` : ''}
       <div class="cv-list-empty" id="conversation-no-match" hidden><strong>没有匹配的会话</strong><p>试试客户昵称或负责账号。</p><button class="btn btn-ghost btn-sm" type="button" data-conversation-action="clear-search">清除搜索</button></div>
     </div>
     <div class="cv-list-footer"><span data-conversation-count aria-live="polite">${shown.length} 个会话</span><a href="${esc(href('/conversations', { dealer: dealerId, ...scope, filter, new: '1' }))}">登记客户消息</a></div>
@@ -335,6 +345,8 @@ function inboxList(people: Person[], dealerId: string, openLead: string | null, 
 
 /** 待审核: oldest first, the order the operator should clear them in. */
 function filterPeople(people: Person[], filter: string | undefined): Person[] {
+  if (filter === 'contact') return people.filter(p => p.phone || p.wechat);
+  if (filter === 'following') return people.filter(p => !p.closed && !p.suppressed && !p.needs_human && !p.phone && !p.wechat && !p.queue?.some(m => m.bucket === 'needs_human') && (p.queue?.some(m => m.bucket === 'following' || m.bucket === 'sent') || !p.queue?.some(m => m.bucket === 'historical')));
   if (filter === 'review') return people.filter(inReview).sort((a, b) => a.at.localeCompare(b.at));
   if (filter && filter !== 'all') return people.filter(p => (filter === 'needs_human' && p.needs_human && !p.closed && !p.suppressed) || p.queue?.some(m => m.bucket === filter));
   return people;
@@ -349,6 +361,8 @@ function bubble(e: ThreadEntry, p: Person, _accountAvatar: string | null, tz: st
 }
 
 function draftEditor(ctx: AppContext, draft: ConversationMessage, dealerId: string, accountId: string, open: boolean, tz: string): string {
+  const automatic = automaticMessageView(ctx, {kind: 'reply', id: draft.id});
+  if (automatic && !automatic.reconcile) return `<details class="cv-draft" ${open ? 'open' : ''} data-automatic-message="${esc(draft.id)}"><summary><span>${esc(automatic.title)}</span><time>${esc(fmtTime(draft.created_at, tz))}</time></summary><div class="cv-draft-body"><p class="cv-draft-hint">${esc(automatic.description)}</p><div class="quote"><p>${esc(draft.content)}</p></div>${automatic.bucket === 'needs_human' || automatic.title.includes('发送能力') ? `<a href="${esc(href('/accounts', {dealer: dealerId}))}#account-${esc(accountId)}">查看负责账号</a>` : ''}</div></details>`;
   const state = replyState(ctx, draft.id);
   const locked = state.kind === 'uncertain';
   return `<details class="cv-draft" ${open ? 'open' : ''} data-reply-draft="${esc(draft.id)}" data-reply-state="${state.kind}" data-reply-submitting="${state.submitting ? 'true' : 'false'}">
@@ -383,12 +397,12 @@ function threadPane(ctx: AppContext, p: Person, dealerId: string, tz: string, no
   const appointments = ctx.db.table('appointments').findMany({ lead_id: p.lead_id }, { orderBy: 'created_at DESC', limit: 3 });
   const leadUrl = esc(href(`/leads/${p.lead_id}`, { dealer: dealerId }));
   return `<section class="im-main" aria-label="与${esc(p.username)}的对话">
-    <header class="im-head"><a class="im-back" href="${esc(backUrl)}">返回会话</a>${avatarHtml(p.username, p.avatar_url)}<div class="im-head-body"><h2 class="im-head-name">${esc(p.username)} ${leadStagePill(p.stage)} ${ctx.db.table('leads').get(p.lead_id)?.contact.phone ? pill('已获手机', 'green') : ''} ${ctx.db.table('leads').get(p.lead_id)?.contact.wechat ? pill('已获微信', 'green') : ''} ${p.suppressed ? pill('勿扰', 'red') : ''}</h2><div class="im-head-meta">联系账号：${esc(p.account)} · ${esc(ago(p.at, nowMs))}更新</div></div><a class="btn btn-ghost btn-sm cv-lead-link" href="${leadUrl}">查看线索</a></header>
-    ${p.needs_human ? `<div class="im-handoff"><div><strong>需要销售跟进</strong><p>${esc(p.handoff_reason || '这条对话需要人工判断，请查看客户记录后跟进。')}</p></div><a href="${leadUrl}">处理线索 →</a></div>` : ''}
+    <header class="im-head"><a class="im-back" href="${esc(backUrl)}">返回会话</a>${avatarHtml(p.username, p.avatar_url)}<div class="im-head-body"><h2 class="im-head-name">${esc(p.username)} ${leadStagePill(p.stage)} ${p.phone ? pill('已获手机', 'green') : ''} ${p.wechat ? pill('已获微信', 'green') : ''} ${p.suppressed ? pill('勿扰', 'red') : ''}</h2><div class="im-head-meta">联系账号：${esc(p.account)} · ${esc(ago(p.at, nowMs))}更新</div></div><a class="btn btn-ghost btn-sm cv-lead-link" href="${leadUrl}">查看线索</a></header>
+    ${p.needs_human ? `<div class="im-handoff"><div><strong>需要销售跟进</strong><p>${esc(scrubInternals(p.handoff_reason) || '这条对话需要人工判断，请查看客户记录后跟进。')}</p></div><a href="${leadUrl}">处理线索 →</a></div>` : ''}
     ${conversation ? conversationContext(ctx, conversation.id, dealerId, tz) : ''}
     ${conversation ? `<details class="cv-context"><summary>客户需求<span>需求与预约</span></summary><div class="cv-context-body">${slotsKv(conversation.slots)}${appointments.length ? `<div class="cv-appointments">${appointments.map(a => `<p>${appointmentStatusPill(a.status)} ${esc(a.vehicle_interest)} · ${esc(a.scheduled_for ? fmtTime(a.scheduled_for, tz) : a.time_text ?? '时间待定')}</p>`).join('')}</div>` : ''}<p class="cv-draft-hint">${conversation.ai_turns > 0 ? `已记录 ${conversation.ai_turns} 次回复` : '尚无已发出的 Rovi 回复'} · <a href="${leadUrl}">完整客户资料</a></p></div></details>` : ''}
     <div class="im-thread" data-scroll-bottom tabindex="0" role="region" aria-label="对话记录">${thread || (p.said ? `<div class="im-msg is-in"><div class="im-msg-body"><div class="cv-message-by">${esc(p.username)} · 在小红书公开留言</div><div class="im-bubble">${esc(p.said)}</div></div></div>` : '<div class="cv-thread-empty"><strong>还没有消息记录</strong><p>登记客户原话后，往来记录会保留在这里。</p></div>')}${p.waiting ? '<p class="cv-waiting">私信已发出，等待客户回复。收到回复后，请在下方登记原话。</p>' : ''}</div>
-    <div class="cv-workbench">${!p.suppressed ? (p.outreach_rows ?? (p.outreach ? [p.outreach] : [])).map(o=>outreachEditor(ctx, {...p,outreach:o})).join('') : ''}<div class="cv-reply-queue">${!p.suppressed && drafts.length ? `<div class="cv-workbench-title"><span>待处理回复</span><span>${drafts.length} 份草稿</span></div>${drafts.map((d,i) => draftEditor(ctx,d,dealerId,p.account_id,i===drafts.length-1,tz)).join('')}` : ''}${archived.length ? `<details class="cv-retired"><summary>已停止使用的草稿 · ${archived.length} 份</summary><p>以下文字未发送，仅保留记录。</p>${archived.map(e => `<div><time>${esc(fmtTime(e.at, tz))}</time><p>${esc(e.text)}</p></div>`).join('')}</details>` : ''}</div>${composer(ctx, p, drafts.length === 0 && !p.outreach)}</div>
+    <div class="cv-workbench">${!p.suppressed ? (p.outreach_rows ?? (p.outreach ? [p.outreach] : [])).map(o=>outreachEditor(ctx, {...p,outreach:o})).join('') : ''}<div class="cv-reply-queue">${!p.suppressed && drafts.length ? `<div class="cv-workbench-title"><span>${ctx.automaticMessaging?.enabled ? '回复跟进状态' : '待处理回复'}</span><span>${drafts.length} 份草稿</span></div>${drafts.map((d,i) => draftEditor(ctx,d,dealerId,p.account_id,i===drafts.length-1,tz)).join('')}` : ''}${archived.length ? `<details class="cv-retired"><summary>已停止使用的草稿 · ${archived.length} 份</summary><p>以下文字未发送，仅保留记录。</p>${archived.map(e => `<div><time>${esc(fmtTime(e.at, tz))}</time><p>${esc(e.text)}</p></div>`).join('')}</details>` : ''}</div>${composer(ctx, p, drafts.length === 0 && !p.outreach)}</div>
   </section>`;
 }
 
@@ -410,6 +424,8 @@ function outreachEditor(ctx: AppContext, p: Person): string {
       ${inProgress ? '' : `<div class="cv-draft-actions"><button class="btn btn-ghost btn-sm" type="button" data-outreach-action="mark-sent" data-url="/api/outreach/${esc(o.id)}/mark-sent" data-confirm="确认已核实这条私信由「${esc(sender)}」在小红书发出？再点一次">我已在小红书发送</button><button class="btn btn-ghost btn-sm" type="button" data-outreach-action="cancel" data-url="/api/outreach/${esc(o.id)}/cancel" data-confirm="确认已核实这条私信未发出，才取消？再点一次">核实未发出，取消</button></div>`}
     </section>`;
   }
+  const automatic = automaticMessageView(ctx, {kind: 'outreach', id: o.id});
+  if (automatic) return `<section class="cv-outreach" data-automatic-message="${esc(o.id)}" aria-label="给${esc(p.username)}的私信"><div class="cv-outreach-head">${roviTag(automatic.title)}<span>由「${esc(sender)}」跟进</span></div><p class="cv-draft-hint">${esc(automatic.description)}</p><div class="quote"><p>${esc(o.message)}</p></div>${automatic.bucket === 'needs_human' || automatic.title.includes('发送能力') ? `<a href="${esc(href('/leads/'+p.lead_id,{dealer:ctx.db.table('leads').get(p.lead_id)?.dealer_id}))}">查看客户与负责账号</a>` : ''}</section>`;
   const bucket = messageQueueBucket(o.status, false);
   if (bucket !== 'review' && bucket !== 'ready') return `<section class="cv-outreach"><strong>${bucket === 'failed' ? '发送失败' : '私信已阻断'}</strong><div class="quote"><p>${esc(o.message)}</p></div><a href="${esc(href('/leads/'+p.lead_id,{dealer:ctx.db.table('leads').get(p.lead_id)?.dealer_id}))}#outreach">查看并处理私信</a></section>`;
   const info = inlineFor(ctx, 'outreach', o.id);
@@ -432,6 +448,7 @@ function outreachEditor(ctx: AppContext, p: Person): string {
 }
 
 function inboundConsequence(ctx: AppContext, accountId: string): string {
+  if (ctx.automaticMessaging?.enabled) return '登记后将按门店规则自动跟进；资料不足、需要人工或发送结果未知时会暂停并提示。';
   return '登记后只生成待审回复，不会自动发送。请核对内容后确认发送。';
 }
 
@@ -447,7 +464,7 @@ function composer(ctx: AppContext, p: Person, open = false): string {
     </form></details>`;
 }
 
-function explainPane(dealerId: string, people: Person[], sent: number, scope: Record<string,string|undefined> = {}, filter = 'all'): string {
+function explainPane(dealerId: string, people: Person[], sent: number, scope: Record<string,string|undefined> = {}, filter = 'all', automatic = false): string {
   const needs = people.filter(p => p.needs_human);
   const first = needs[0] ?? people[0];
   const start = first ? personUrl(first,dealerId,filter,scope) : '';
@@ -455,9 +472,9 @@ function explainPane(dealerId: string, people: Person[], sent: number, scope: Re
   return `<section class="im-main cv-empty"><div class="cv-empty-content">
     ${rovi(people.length ? 'idle' : 'sleeping', { cls: 'rv-cv-pet' })}
     <h2>${filteredEmpty ? '当前筛选暂无会话' : people.length ? (needs.length ? '待人工处理的对话' : '选择客户对话') : '暂无客户对话'}</h2>
-    <p class="cv-empty-description">${filteredEmpty ? '当前队列没有符合条件的会话，可从左侧切换队列。' : people.length ? (needs.length ? `有 ${needs.length} 条对话需要销售判断。打开记录，了解客户的问题，再决定下一步。` : '选择左侧客户，查看往来记录、审核回复，或登记刚收到的新消息。') : sent === 0 ? '还没有发出过私信。客户主动联系了你，也可以直接在这里登记。' : '已记录已发送的私信，尚未登记客户回复。收到客户消息后，请在这里登记原话。'}</p>
+    <p class="cv-empty-description">${filteredEmpty ? '当前队列没有符合条件的会话，可从左侧切换队列。' : people.length ? (needs.length ? `有 ${needs.length} 条对话需要销售判断。打开记录，了解客户的问题，再决定下一步。` : automatic ? '选择左侧客户，查看跟进状态、实际留资和往来记录。' : '选择左侧客户，查看往来记录、审核回复，或登记刚收到的新消息。') : sent === 0 ? '还没有发出过私信。客户主动联系了你，也可以直接在这里登记。' : '已记录已发送的私信，尚未登记客户回复。收到客户消息后，请在这里登记原话。'}</p>
     <div class="cv-empty-actions">${first ? `<a class="btn btn-primary" href="${esc(start)}">${needs.length ? '处理第一条对话' : '打开最近会话'}</a>` : `<a class="btn btn-primary" href="${esc(href('/conversations',{dealer:dealerId,...scope,filter,new:'1'}))}">登记客户消息</a>`}<a class="btn btn-ghost" href="${esc(href('/leads',{dealer:dealerId}))}">${people.length ? '查看客户线索' : '查看客户线索'}</a></div>
-    <div class="cv-empty-note"><p>客户消息需手动登记，Rovi 按门店回复规则起草回复。回复经平台确认或人工登记后显示为已发送。</p></div>
+    <div class="cv-empty-note"><p>${automatic ? '自动跟进只处理启用后的新消息。未发出的历史记录不会自动补发；已留资仅统计实际保存的手机或微信。收件与发送能力以负责账号当前状态为准。' : '客户消息需手动登记，Rovi 按门店回复规则起草回复。回复经平台确认或人工登记后显示为已发送。'}</p></div>
   </div></section>`;
 }
 
@@ -526,9 +543,10 @@ function inbox(env: PageEnv, rc: RequestContext, openConversationId: string | nu
   // Land where the work is: with nothing asked for, open on 待审核 while anything waits there.
   const filterParam = queryString(rc.query, 'filter') ?? (queryString(rc.query, 'needs_human') === '1' ? 'needs_human' : undefined);
   if (filterParam && !(MESSAGE_QUEUE_FILTERS as readonly string[]).includes(filterParam)) return renderPage(env,rc,{title:'对话',active:'conversations',dealer,dealers,h1:'对话',subtitle:dealer.name,body:'<p role=alert>会话筛选无效，请重新选择筛选条件。</p>'});
+  const automatic = Boolean(ctx.automaticMessaging?.enabled);
   const filter = filterParam && (MESSAGE_QUEUE_FILTERS as readonly string[]).includes(filterParam)
     ? filterParam
-    : reviewList.length && !openConversationId && !leadParam && !wantNew ? 'review' : 'all';
+    : automatic ? 'following' : reviewList.length && !openConversationId && !leadParam && !wantNew ? 'review' : 'all';
   const open = openConversationId
     ? (people.find((p) => p.conversation_id === openConversationId) ?? null)
     : leadParam
@@ -553,9 +571,9 @@ function inbox(env: PageEnv, rc: RequestContext, openConversationId: string | nu
   const missingThread = (openConversationId || leadParam) && !open && !wantNew;
   const right = open ? threadPane(ctx, open, dealer.id, tz, nowMs, href('/conversations', { dealer: dealer.id, ...scope, filter, list: '1' })) : wantNew ? newPersonPane(ctx, accounts.filter(a=>!scope.account_id || a.id===scope.account_id), dealer.id, scope, filter) : missingThread
     ? `<section class="im-main cv-empty"><div class="cv-empty-content"><h2>暂时无法打开这条对话</h2><p class="cv-empty-description">当前门店未找到对应的会话记录。客户可能尚未建立对话，请从客户资料确认负责账号和跟进状态。</p><div class="cv-empty-actions">${requestedLead?.dealer_id === dealer.id ? `<a class="btn btn-primary" href="${esc(href(`/leads/${requestedLead.id}`, { dealer: dealer.id }))}">查看客户资料</a>` : ''}<a class="btn btn-ghost" href="${esc(href('/conversations', { dealer: dealer.id, ...scope, filter }))}">返回筛选会话</a></div></div></section>`
-    : explainPane(dealer.id, filterPeople(people,filter), sent, scope, filter);
+    : explainPane(dealer.id, filterPeople(people,filter), sent, scope, filter, automatic);
   const reviewPosition = at >= 0 ? `<div class="cv-review-position"><span>第 ${at + 1}/${reviewList.length} 个待审核会话</span>${following ? `<a href="${esc(personUrl(following!,dealer.id,'review',scope))}">下一位</a>` : ''}</div>` : '';
-  const body = `<div class="cv" data-dealer="${esc(dealer.id)}"${nextUrl ? ` data-next="${esc(nextUrl)}" data-review="1"` : ''}>${tabs}${invalidScope ? '<p role="alert">所选账号或任务不可用于当前门店，请重新选择范围。</p>' : ''}<div class="im${open || wantNew || missingThread ? ' has-open' : ''}${!people.length && !wantNew ? ' is-empty' : ''}">${inboxList(people, dealer.id, open?.lead_id ?? null, filter, nowMs, scope)}${reviewPosition ? right.replace('<header class="im-head">', reviewPosition+'<header class="im-head">') : right}</div></div>
+  const body = `<div class="cv" data-dealer="${esc(dealer.id)}"${nextUrl ? ` data-next="${esc(nextUrl)}" data-review="1"` : ''}>${tabs}${invalidScope ? '<p role="alert">所选账号或任务不可用于当前门店，请重新选择范围。</p>' : ''}<div class="im${open || wantNew || missingThread ? ' has-open' : ''}${!people.length && !wantNew ? ' is-empty' : ''}">${inboxList(people, dealer.id, open?.lead_id ?? null, filter, nowMs, scope, automatic)}${reviewPosition ? right.replace('<header class="im-head">', reviewPosition+'<header class="im-head">') : right}</div></div>
 `;
   return renderPage(env, rc, {
     title: open ? `对话 ${open.username}` : '对话',
@@ -563,7 +581,11 @@ function inbox(env: PageEnv, rc: RequestContext, openConversationId: string | nu
     dealer,
     dealers,
     h1: '对话',
-    help: [
+    help: automatic ? [
+      '新客户消息按门店规则自动跟进。跟进中显示等待、未提交或实际发送状态；历史未发送记录不会自动补发。',
+      '已留资只表示客户记录中实际保存了手机或微信，不以意向分或销售阶段代替。',
+      '需要人工保留缺资料、投诉、议价与发送结果待核实等例外。收件和发送以负责账号的当前能力为准。',
+    ] : [
       '跟客户的私信都在这里，旁边三栏是小红书「消息」里的留言、点赞收藏和新关注。',
       '能否通过系统发送取决于负责账号的最新检测；发送确认与收取新回复是两项独立能力，目前未接入自动收件。',
       '所以客户回的话要你贴进来，Rovi 按门店资料和回复规则处理；需要审核的内容会保留为草稿。',

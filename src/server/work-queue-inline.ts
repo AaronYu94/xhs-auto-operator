@@ -33,6 +33,7 @@ const clip = (s: string | null | undefined, n: number) => {
 export function inlineFor(ctx: AppContext, categoryId: string, itemId: string): InlineItem | null {
   const nickname = (accountId: string | null | undefined) =>
     accountId ? scrubInternals(ctx.db.table('xhs_accounts').get(accountId)?.nickname ?? '') || null : null;
+  if (ctx.automaticMessaging?.enabled && ['outreach','send','replies'].includes(categoryId)) return null;
   if (categoryId === 'outreach' || categoryId === 'send') {
     const o = ctx.db.table('outreach').get(itemId);
     if (!o || (o.status !== 'READY_FOR_REVIEW' && o.status !== 'APPROVED')) return null;
