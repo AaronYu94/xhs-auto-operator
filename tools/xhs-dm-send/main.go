@@ -48,24 +48,15 @@ var (
 		`button[title="发消息"]`,
 		".info-right-area button.xhs-user-im-btn",
 	}
-	inputSelectors = []string{
-		"div.chat-input div[contenteditable=true]",
-		"div[class*=chat] div[contenteditable=true]",
-		"div[class*=input] div[contenteditable=true]",
-		"div[contenteditable=true]",
-		"textarea",
-	}
-	sendButtonSelectors = []string{
-		"div.chat-input button",
-		"button[class*=send]",
-		"div[class*=send-btn]",
-		"span[class*=send]",
-	}
+	inputSelectors      = []string{`.xhs-im-chat-window .xhs-im-input-bar-editor[contenteditable="true"]`}
+	sendButtonSelectors = []string{`.xhs-im-chat-window .xhs-im-input-bar-send-btn`}
 )
 
 func main() {
 	logrus.SetLevel(logrus.ErrorLevel)
 	profile := flag.String("profile", "", "recipient profile url (required)")
+	verifyID := flag.String("verify-message-id", "", "read-only reconcile a known platform message ID; never send")
+	senderUID := flag.String("sender-uid", "", "verified sender platform UID (required)")
 	dryRun := flag.Bool("dry-run", false, "stop before sending and report the surfaces found")
 	headless := flag.Bool("headless", true, "run headless")
 	shotDir := flag.String("shot", "", "directory for screenshots (optional)")
@@ -74,7 +65,7 @@ func main() {
 
 	// The message body comes through the environment, never argv: a DM belongs in this process, not in `ps` output.
 	text := os.Getenv("DM_TEXT")
-	if userIDOf(*profile) == "" || (strings.TrimSpace(text) == "" && !*dryRun) {
+	if !platformUID.MatchString(*senderUID) || userIDOf(*profile) == "" || (strings.TrimSpace(text) == "" && !*dryRun) {
 		fmt.Println("SEND_FAILED: a verified HTTPS Xiaohongshu profile with a 24-character platform UID and DM_TEXT are required")
 		os.Exit(2)
 	}
@@ -86,11 +77,27 @@ func main() {
 	b := browser.NewBrowser(*headless, browser.WithFingerprintSeed(configs.ResolveFingerprintSeed(store)))
 	defer b.Close()
 
-	code := run(ctx, b, *profile, text, *dryRun, *shotDir)
+	if *verifyID != "" {
+		p := b.NewPage().Context(ctx)
+		defer p.Close()
+		p.MustNavigate(chatURL(userIDOf(*profile)))
+		until := time.Now().Add(30 * time.Second)
+		for time.Now().Before(until) {
+			observed, err := readReceiptSnapshot(p)
+			if err == nil && persistedReceipt(observed, *verifyID, *senderUID, userIDOf(*profile), text) {
+				fmt.Printf("VERIFY_OK: %s\n", *verifyID)
+				return
+			}
+			time.Sleep(300 * time.Millisecond)
+		}
+		fmt.Println("VERIFY_UNKNOWN: no matching persisted outgoing message")
+		os.Exit(3)
+	}
+	code := run(ctx, b, *profile, *senderUID, text, *dryRun, *shotDir)
 	os.Exit(code)
 }
 
-func run(ctx context.Context, b interface{ NewPage() *rod.Page }, profileURL, text string, dryRun bool, shotDir string) (code int) {
+func run(ctx context.Context, b interface{ NewPage() *rod.Page }, profileURL, senderUID, text string, dryRun bool, shotDir string) (code int) {
 	defer func() {
 		if r := recover(); r != nil {
 			// A panic after the send button was clicked leaves the outcome unknown: say so, never guess.
@@ -98,8 +105,14 @@ func run(ctx context.Context, b interface{ NewPage() *rod.Page }, profileURL, te
 			code = 3
 		}
 	}()
-	page := b.NewPage()
+	page := b.NewPage().Context(ctx)
 	defer page.Close()
+	monitor, monitorErr := StartHistoryMonitor(page, senderUID, []string{userIDOf(profileURL)})
+	if monitorErr != nil {
+		fmt.Println("SEND_FAILED: cannot observe server history")
+		return 1
+	}
+	defer monitor.Stop()
 	page.MustSetViewport(1440, 900, 1, false)
 
 	shot := func(name string) {
@@ -151,6 +164,16 @@ func run(ctx context.Context, b interface{ NewPage() *rod.Page }, profileURL, te
 		fmt.Println(fail(dryRun), "no message box in the conversation (selectors:", strings.Join(inputSelectors, " | "), ")")
 		return 1
 	}
+	// Both identities come from rendered DOM, never the URL alone.
+	proof, err := page.Eval(`(sender,peer) => {
+ const own=[...document.querySelectorAll('a[href*="/user/profile/"]')].filter(a=>a.innerText.trim()==='我');
+ const active=document.querySelectorAll('.xhs-im-conv-item--active');
+ return own.some(a=>a.getAttribute('href')==='/user/profile/'+sender) && active.length===1 && active[0].getAttribute('data-conv-id')===peer && active[0].getAttribute('data-conv-kind')==='c2c' && document.querySelectorAll('.xhs-im-chat-window .xhs-im-input-bar-editor[contenteditable="true"]').length===1;
+ }`, senderUID, userIDOf(profileURL))
+	if err != nil || !proof.Value.Bool() {
+		fmt.Println(fail(dryRun), "sender or active recipient identity could not be verified")
+		return 1
+	}
 	fmt.Printf("input=%q\n", inputSel)
 	send, sendSel := pick(page, sendButtonSelectors, true)
 	fmt.Printf("send_button=%q\n", sendSel)
@@ -164,6 +187,15 @@ func run(ctx context.Context, b interface{ NewPage() *rod.Page }, profileURL, te
 		return 0
 	}
 
+	before, err := validatedBaseline(page, monitor, senderUID, userIDOf(profileURL))
+	if err != nil {
+		fmt.Println("SEND_FAILED: cannot establish pre-send identity and history")
+		return 1
+	}
+	if draft, err := box.Text(); err != nil || strings.TrimSpace(draft) != "" {
+		fmt.Println("SEND_FAILED: composer is not empty; refusing to overwrite a draft")
+		return 1
+	}
 	if err := humanize.Click(box); err != nil {
 		fmt.Println("SEND_FAILED: could not focus the message box:", err)
 		return 1
@@ -175,7 +207,15 @@ func run(ctx context.Context, b interface{ NewPage() *rod.Page }, profileURL, te
 	}
 	humanize.Delay(ctx, humanize.AfterType)
 	shot("3-typed")
+	send, sendSel = pick(page, sendButtonSelectors, true)
 
+	check, checkErr := validatedBaseline(page, monitor, senderUID, userIDOf(profileURL))
+	before = check
+	typed, typedErr := box.Text()
+	if checkErr != nil || typedErr != nil || typed != text {
+		fmt.Println("SEND_UNKNOWN: composer or identity changed after typing; inspect before retrying")
+		return 3
+	}
 	// From here the message may reach the recipient: every failure is UNKNOWN, never a retryable failure.
 	if send != nil {
 		if err := humanize.Click(send); err != nil {
@@ -190,7 +230,7 @@ func run(ctx context.Context, b interface{ NewPage() *rod.Page }, profileURL, te
 	time.Sleep(2 * time.Second)
 	shot("4-sent")
 
-	if id, ok := confirmSent(page, text, userIDOf(profileURL), 12*time.Second); ok {
+	if id, ok := confirmSent(page, before, text, senderUID, userIDOf(profileURL), 30*time.Second); ok {
 		fmt.Printf("SEND_OK: %s\n", id)
 		return 0
 	}
@@ -282,13 +322,4 @@ func pick(page *rod.Page, selectors []string, last bool) (*rod.Element, string) 
 		return els[0], sel
 	}
 	return nil, ""
-}
-
-// confirmSent deliberately fails closed. The current browser integration has no verified
-// acceptance receipt tied to this recipient and this submission. A matching DOM node,
-// empty composer, or a locally generated id cannot distinguish old messages, optimistic
-// rendering, pending sends, and delivery failures. Keep the submitted message UNKNOWN
-// until a verified receipt protocol is implemented and tested against the live service.
-func confirmSent(page *rod.Page, text, recipient string, within time.Duration) (string, bool) {
-	return "", false
 }

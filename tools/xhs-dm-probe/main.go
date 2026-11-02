@@ -9,6 +9,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -17,7 +18,6 @@ import (
 	"time"
 
 	"github.com/go-rod/rod"
-	"github.com/go-rod/rod/lib/proto"
 	"github.com/sirupsen/logrus"
 	"github.com/xpzouying/xiaohongshu-mcp/browser"
 	"github.com/xpzouying/xiaohongshu-mcp/configs"
@@ -37,7 +37,9 @@ func main() {
 
 	path := cookies.GetCookiesFilePath()
 	store := cookies.NewLoadCookie(path)
+	fmt.Println("PROBE_PHASE: browser_start")
 	b := browser.NewBrowser(*headless, browser.WithFingerprintSeed(configs.ResolveFingerprintSeed(store)))
+	fmt.Println("PROBE_PHASE: browser_ready")
 	defer b.Close()
 	inspect(b, *profile, *shotDir)
 }
@@ -48,11 +50,24 @@ func inspect(b interface{ NewPage() *rod.Page }, profileURL, shotDir string) {
 			fmt.Printf("PROBE_FAILED: %v\n", r)
 		}
 	}()
-	page := b.NewPage()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	page := b.NewPage().Context(ctx)
 	defer page.Close()
 	page.MustSetViewport(1440, 900, 1, false)
-	page.Timeout(60 * time.Second).MustNavigate(profileURL).MustWaitLoad()
+
+	fmt.Println("PROBE_PHASE: navigate")
+	page.Timeout(30 * time.Second).MustNavigate(profileURL)
+	fmt.Println("PROBE_PHASE: navigation_complete")
 	time.Sleep(4 * time.Second)
+
+	if shotDir != "" {
+		_ = os.MkdirAll(shotDir, 0o700)
+		page.MustScreenshot(filepath.Join(shotDir, "initial.png"))
+	}
+	if result, err := page.Eval(`() => JSON.stringify({url:location.href,title:document.title,ownProfile:[...document.querySelectorAll('a[href*="/user/profile/"]')].filter(a=>a.innerText.trim()==='我').map(a=>a.getAttribute('href')),chat:document.querySelector('.xhs-im-chat-window')?.outerHTML?.slice(0,24000),targetRow:[...document.querySelectorAll('.xhs-im-conv-item')].filter(e=>e.classList.contains('xhs-im-conv-item--active')).map(e=>e.outerHTML),inputs:[...document.querySelectorAll('input,textarea,[contenteditable]')].map(e=>({tag:e.tagName,cls:e.className,placeholder:e.getAttribute('placeholder')}))})`); err == nil {
+		fmt.Printf("[page] %s\n", result.Value.Str())
+	}
 
 	// The header holds 关注 and, next to it, the 私信 control. Dump its markup so the sender can target it exactly.
 	for _, sel := range []string{".user-info", ".user-interaction", ".info-part", ".basic-info", "#userPageContainer .user"} {
@@ -90,38 +105,6 @@ func inspect(b interface{ NewPage() *rod.Page }, profileURL, shotDir string) {
     }`
 	if res, err := page.Eval(composer); err == nil {
 		fmt.Printf("[composer] %s\n", clip(res.Value.Str(), 3000))
-	}
-
-	// Open the composer's one action button (表情) and see what it offers: read-only, nothing is inserted or sent.
-	if btn, err := page.Element("button.xhs-im-input-bar-action-btn"); err == nil && btn != nil {
-		if err := btn.Click(proto.InputMouseButtonLeft, 1); err == nil {
-			time.Sleep(1500 * time.Millisecond)
-			panel := `() => {
-              const out = { tabs: [], sampleTitles: [], images: 0, items: 0 };
-              for (const el of document.querySelectorAll('[class*=emoji], [class*=sticker], [class*=panel], [class*=popover], [class*=tab]')) {
-                const r = el.getBoundingClientRect();
-                if (r.width === 0 || r.height === 0) continue;
-                const cls = (el.getAttribute('class') || '').slice(0, 60);
-                const txt = (el.textContent || '').trim().slice(0, 12);
-                if (txt && out.tabs.length < 12) out.tabs.push({ cls, txt });
-              }
-              const imgs = document.querySelectorAll('[class*=emoji] img, [class*=sticker] img');
-              out.images = imgs.length;
-              for (const img of imgs) {
-                const t = img.getAttribute('alt') || img.getAttribute('title') || '';
-                if (t && out.sampleTitles.length < 8) out.sampleTitles.push(t);
-              }
-              out.items = document.querySelectorAll('[class*=emoji] li, [class*=emoji] span, [class*=sticker] li').length;
-              return JSON.stringify(out);
-            }`
-			if res, err := page.Eval(panel); err == nil {
-				fmt.Printf("[emoji-panel] %s\n", clip(res.Value.Str(), 2000))
-			}
-			if shotDir != "" {
-				_ = os.MkdirAll(shotDir, 0o700)
-				page.MustScreenshot(filepath.Join(shotDir, "emoji-panel.png"))
-			}
-		}
 	}
 
 	// Anything that looks like the DM entry point, with enough context to write a selector for it.

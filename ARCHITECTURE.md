@@ -216,9 +216,10 @@ comments.
 and turns `McpProviderConfig.dm_sender` on. Then, for an account whose instance is on this host, whose
 `cookies.json` exists, whose helper is executable and whose login probe succeeds, `send_messages` becomes AVAILABLE and `sendMessage` runs the helper: open the recipient's
 profile → open the conversation → type the reviewed text → send. `SENT` requires a provider-confirmed message id.
-The bundled Go helper currently has no verified acceptance receipt protocol: DOM text and an empty composer are
-insufficient evidence, so a submitted message returns `SEND_UNKNOWN` and needs human reconciliation. It never
-generates an id from a recipient or timestamp. A trusted helper reporting `SEND_OK` must return exactly one
+The Go helper verifies both participants, loads the server-advertised history range before submission,
+then requires a new outgoing platform message ID with exact text and reads that same ID in a separate browser
+with a fresh ephemeral profile. An unverified outcome returns `SEND_UNKNOWN` for human reconciliation.
+It never generates an id from a recipient or timestamp. A trusted helper reporting `SEND_OK` must return exactly one
 nonempty receipt id and exit successfully; missing/contradictory receipts fail closed. The helper also reports the recipient's avatar as their conversation header
 shows it (`peer_avatar=`, accepted only from `*.xhscdn.com / *.rednotecdn.com`); `sendOutreach` stores it on a lead that had none, which
 is the only way a lead first seen in a DM ever gets a face. A pre-send failure is UNAVAILABLE + retryable (nothing was sent); anything
@@ -240,7 +241,7 @@ helper has stopped and verify the actual conversation before a separately audite
 Do not erase that reservation or regenerate the message while its outcome remains uncertain.
 
 Capability checks establish local sender readiness only, independently of send receipt verification and receiving
-new replies. This repository has no automatic DM inbox adapter; manual inbound entry and the existing 聚光 lead
+new replies. The opt-in inbox adapter below is independent; manual inbound entry and the existing 聚光 lead
 webhook remain available. Repository tools and cookie-file existence are not live acceptance evidence.
 
 Whether or not sending is on, each store records **where its own salespeople send DMs by hand**:
@@ -263,7 +264,20 @@ object, with expected platform `account_id` and either `status:ok,messages:XhsIn
 `status:requires_auth|unavailable,reason`. IDs, account identity, timestamps, duplicate IDs and output size
 are validated; malformed or incomplete output is never treated as an empty inbox. The provider validates
 platform account identity, then maps message account IDs to its internal caller ID before ingestion.
-The bundled Go reader does **not** implement this contract yet and must not be enabled as the reader.
+The Go reader implements this contract for explicitly scoped, already-contacted customers. It reads verified
+incoming DOM messages and observes normal browser history responses to establish range completion; it never
+issues private API requests or uses framework stores. Quiet DOM alone is not completion. Known peers come
+from sent/manual outreach and existing same-account, same-dealer conversations, not the entire stranger inbox.
+Each call scans one peer with a durable rotation cursor and 15-second per-peer deadline. Validated
+messages receive durable first-observation timestamps (`timestamp_source:observed`); replay includes cached
+observations across all scoped peers so rotation cannot discard unreturned messages. Deleted ranges or gaps
+without verified coverage fail closed.
+
+`XHS_DM_AGENT_SOCKET` and matching `XHS_DM_AGENT_INSTANCES` select a privilege-separated local service executing fixed helpers for allowlisted
+instances. The application never needs cookie-file access. Both directions share the agent's per-instance
+lane; disconnects do not release active work or retry sends. `XHS_DM_POLL_INTERVAL_MS` enables a separate,
+nonoverlapping poller only for active accounts explicitly assigned `sales`; default is off. It does not turn
+on the general scheduler and never sends generated drafts.
 
 Helpers serialize on the same normalized endpoint lane as other MCP calls and check login again inside
 that lane before execution. Sender timeout/oversized-output outcomes remain unknown, never retryable;

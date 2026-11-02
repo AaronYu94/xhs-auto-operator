@@ -5,6 +5,8 @@ import (
 	"regexp"
 )
 
+var platformUID = regexp.MustCompile(`^[0-9a-fA-F]{24}$`)
+
 var profilePath = regexp.MustCompile(`^/user/profile/([0-9a-fA-F]{24})/?$`)
 
 // A display Xiaohongshu number is not a platform UID. Resolve it through the
