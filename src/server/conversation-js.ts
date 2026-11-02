@@ -150,7 +150,7 @@ export const CONVERSATION_JS = String.raw`
   page.querySelectorAll('[data-reply-draft]').forEach(draft => originals.set(draft, draft.querySelector('textarea').value));
   function sync(draft) {
     const changed = draft.querySelector('textarea').value !== originals.get(draft);
-    draft.querySelector('[data-conversation-action=mark-sent]').disabled = changed || draft.dataset.busy === 'true' || draft.dataset.replyUncertain === 'true';
+    draft.querySelector('[data-conversation-action=mark-sent]').disabled = changed || draft.dataset.busy === 'true' || draft.dataset.replyUncertain === 'true' || draft.dataset.replySubmitting === 'true';
     draft.querySelector('.cv-edit-warning').hidden = !changed;
     if (changed) draft.querySelector('.cv-manual-confirm').hidden = true;
   }
@@ -161,7 +161,7 @@ export const CONVERSATION_JS = String.raw`
     const action = button.dataset.conversationAction;
     if (action === 'clear-search') { search.value = ''; filter(); search.focus(); return; }
     const draft = button.closest('[data-reply-draft]');
-    if (!draft || draft.dataset.busy === 'true' || draft.dataset.replyUncertain === 'true') return;
+    if (!draft || draft.dataset.busy === 'true' || draft.dataset.replyUncertain === 'true' || draft.dataset.replySubmitting === 'true') return;
     const confirmation = draft.querySelector('.cv-manual-confirm');
     if (action === 'cancel-manual') { confirmation.hidden = true; draft.querySelector('[data-conversation-action=mark-sent]').focus(); return; }
     if (action === 'mark-sent') { confirmation.hidden = false; confirmation.querySelector('[data-conversation-action=confirm-manual]').focus(); return; }

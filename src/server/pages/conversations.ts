@@ -348,7 +348,7 @@ function bubble(e: ThreadEntry, p: Person, _accountAvatar: string | null, tz: st
 function draftEditor(ctx: AppContext, draft: ConversationMessage, dealerId: string, accountId: string, open: boolean, tz: string): string {
   const state = replyState(ctx, draft.id);
   const locked = state.kind === 'uncertain';
-  return `<details class="cv-draft" ${open ? 'open' : ''} data-reply-draft="${esc(draft.id)}" data-reply-state="${state.kind}">
+  return `<details class="cv-draft" ${open ? 'open' : ''} data-reply-draft="${esc(draft.id)}" data-reply-state="${state.kind}" data-reply-submitting="${state.submitting ? 'true' : 'false'}">
     <summary><span>${locked ? '回复内容 · 待确认' : draft.engine === 'human' ? '回复草稿 · 未发送' : roviTag('Rovi 起草 · 未发送')}</span><span class="cv-state is-${state.kind === 'failed' ? 'danger' : locked ? 'attention' : 'pending'}">${esc(state.title)}</span><time>${esc(fmtTime(draft.created_at, tz))}</time></summary>
     <div class="cv-draft-body">
       ${state.kind !== 'draft' ? `<div class="cv-send-notice is-${state.kind}" role="status"><strong>${esc(state.title)}</strong><p>${esc(state.description)}</p><a href="${esc(href('/accounts', { dealer: dealerId }))}#account-${esc(accountId)}">查看负责账号</a></div>` : '<p class="cv-draft-hint">核对内容后再发出。发送前会重新校验门店资料和账号状态。</p>'}

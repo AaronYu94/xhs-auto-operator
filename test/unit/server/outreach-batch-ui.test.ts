@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { CONVERSATION_JS } from '../../../src/server/conversation-js.ts';
 import { CONVERSATION_CSS } from '../../../src/server/conversation-css.ts';
 
-for (const status of ['applied', 'blocked']) it(`batch ${status} results preserve identity and refresh detail, heading, list, position and next navigation together`, async () => {
+for (const status of ['applied', 'blocked']) for (const submitting of [true, false]) it(`batch ${status} refresh preserves detail and ${submitting ? 'submitting lock' : 'completed unknown reconciliation'}`, async () => {
   const handlers = new Map<string, ((event: unknown) => unknown)[]>();
   const old = new Map<string, any>();
   const replacements = new Map<string, any>();
@@ -25,8 +25,14 @@ for (const status of ['applied', 'blocked']) it(`batch ${status} results preserv
     dataset: { dealer: 'dealer', next: '/old-next', review: '1' } as Record<string, string>,
     addEventListener: (kind: string, handler: (event: unknown) => unknown) => handlers.set(kind, [...handlers.get(kind) ?? [], handler]),
     querySelector: (selector: string): any => ({ '[data-batch-feedback]': feedback, '[data-batch-execute]': execute, '[data-batch-count]': count, '.im': im }[selector] ?? old.get(selector) ?? null),
-    querySelectorAll: (selector: string): any[] => selector === '[data-batch-select]' ? [input] : selector === '.cv-batch button,.cv-batch input' ? [input, execute] : [],
+    querySelectorAll: (selector: string): any[] => selector === '[data-batch-select]' ? [input] : selector === '.cv-batch button,.cv-batch input' ? [input, execute] : selector === '[data-reply-draft]' && old.get('.im > .im-main') === replacements.get('.im > .im-main') ? [refreshedDraft] : [],
   };
+  const confirmation = { hidden: true, querySelector: () => ({ focus() {} }) };
+  const replyText = { value: '欢迎到店看看。' };
+  const manual = { disabled: submitting, dataset: { conversationAction: 'mark-sent' },
+    closest: (selector: string): any => selector === '[data-conversation-action]' ? manual : selector === '[data-reply-draft]' ? refreshedDraft : null };
+  const refreshedDraft = { dataset: { replyState: 'uncertain', replySubmitting: String(submitting) },
+    querySelector: (selector: string): any => ({ textarea: replyText, '[data-conversation-action=mark-sent]': manual, '.cv-edit-warning': { hidden: true }, '.cv-manual-confirm': confirmation }[selector]) };
   const freshPage = { dataset: { next: '/current-next', review: '1' }, querySelector: (selector: string) => selector === '.im' ? { className: 'im' } : replacements.get(selector) };
   let requests = 0;
   runInNewContext(CONVERSATION_JS, {
@@ -40,6 +46,13 @@ for (const status of ['applied', 'blocked']) it(`batch ${status} results preserv
   for (const handler of handlers.get('click') ?? []) await handler({ target: preview });
   for (const handler of handlers.get('click') ?? []) await handler({ target: execute });
   assert.equal(requests, 2);
+  assert.equal(manual.disabled, submitting, 'sync after actual batch replacement must retain the persisted submission lock');
+  // Exercise the click guard independently of the disabled button, as stale handlers can still be invoked.
+  manual.disabled = false;
+  for (const handler of handlers.get('click') ?? []) await handler({ target: manual });
+  assert.equal(confirmation.hidden, submitting, 'only completed unknown outcomes may open manual reconciliation');
+  assert.equal(requests, 2, 'neither opening nor blocking manual confirmation submits a request');
+
   for (const selector of selectors) assert.equal(old.get(selector), replacements.get(selector));
   assert.equal(page.dataset.next, '/current-next');
   assert.equal(im.className, 'im');

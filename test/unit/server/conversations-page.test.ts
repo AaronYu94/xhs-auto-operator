@@ -557,8 +557,13 @@ for (const action of ['reply.send_started', 'reply.send_failed']) it(`hides copy
   ctx.audit.event({ actor: 'operator:test', action, entity_type: 'conversation_message', entity_id: 'msg_locked', details: { status: 'REQUIRES_REVIEW' } });
   const html = renderThread(ctx, conversationId);
   assert.doesNotMatch(html, /data-reply-copy|data-reply-paste|data-conversation-action="send"/);
-  if (action === 'reply.send_started') assert.match(html, /data-conversation-action="mark-sent"[^>]*disabled/);
-  else assert.match(html, /data-conversation-action="mark-sent"/);
+  if (action === 'reply.send_started') {
+    assert.match(html, /data-reply-submitting="true"/);
+    assert.match(html, /data-conversation-action="mark-sent"[^>]*disabled/);
+  } else {
+    assert.match(html, /data-reply-submitting="false"/);
+    assert.match(html, /data-conversation-action="mark-sent"[^>]*>我已在小红书发送/);
+  }
 });
 
 for (const status of ['UNAVAILABLE', 'REQUIRES_AUTH', 'REQUIRES_REVIEW']) it(`shows non-submitted capability ${status} safely with a recheck action`, () => {
