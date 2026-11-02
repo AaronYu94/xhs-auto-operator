@@ -86,7 +86,13 @@ func main() {
 			out.Reason = "browser operation failed"
 			out.Messages = []message{}
 		}
-		_ = json.NewEncoder(os.Stdout).Encode(out)
+		payload := map[string]any{"version": out.Version, "account_id": out.AccountID, "sender_user_id": out.SenderUID, "status": out.Status}
+		if out.Status == "ok" {
+			payload["messages"] = out.Messages
+		} else {
+			payload["reason"] = out.Reason
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(payload)
 	}()
 	if len(targets) == 0 && os.Getenv("XHS_DM_TEST_PEER_UID") != "" {
 		if err := targets.Set(os.Getenv("XHS_DM_TEST_PEER_UID")); err != nil {
@@ -94,8 +100,12 @@ func main() {
 			return
 		}
 	}
-	since, err := time.Parse(time.RFC3339Nano, *sinceArg)
-	if err != nil || !strings.HasSuffix(*sinceArg, "Z") || *account == "" || !uidPattern.MatchString(*sender) || *timeout <= 0 {
+	since := time.Time{}
+	var err error
+	if *sinceArg != "" {
+		since, err = time.Parse(time.RFC3339Nano, *sinceArg)
+	}
+	if err != nil || (*sinceArg != "" && !strings.HasSuffix(*sinceArg, "Z")) || *account == "" || !uidPattern.MatchString(*sender) || *timeout <= 0 {
 		out.Reason = "account-id, sender-uid, UTC since and positive timeout required"
 		return
 	}
@@ -221,10 +231,9 @@ const snapshotJS = `() => {
   const avatar=el.querySelector('.chat-item__avatar-img');
   const right=!!el.querySelector('.chat-item__content--right');
   const mine=!!el.querySelector('.chat-item__bubble--me');
-  // Incoming DOM has not yet been observed in the authorized live test.
-  // Keep direction closed until its positive marker is verified.
-  const verifiedIncoming=false;
-  const peerAvatar=!!avatar && !!header && !!header.getAttribute('src') && avatar.getAttribute('src')===header.getAttribute('src') && avatar.getAttribute('alt')===nick && nick!=='' && avatar.getAttribute('alt')!=='我的头像';
+  // Positive incoming markers verified against the authorized test reply.
+  const verifiedIncoming=!!el.querySelector('.chat-item__content--left') && !!el.querySelector('.chat-item__bubble--other');
+  const peerAvatar=!!avatar && !!header && !!header.getAttribute('src') && avatar.getAttribute('src')===header.getAttribute('src') && nick!=='' && avatar.getAttribute('alt')!=='我的头像';
   return {ID:el.getAttribute('data-message-id')||'',Content:el.querySelector('.xhs-im-bubble__text')?.textContent||'',Direction:right&&mine?'outgoing':verifiedIncoming&&!right&&!mine&&peerAvatar?'incoming':'unknown'};
  });
  return JSON.stringify({Login:[...document.querySelectorAll('.login-container,[class*="login-modal"],.qrcode-img,[class*="login-box"]')].some(visible),Own:[...document.querySelectorAll('a[href^="/user/profile/"]')].filter(a=>text(a)==='我').map(a=>a.getAttribute('href').split('?')[0].split('/').pop()),Peer:row?.getAttribute('data-conv-id')||'',Nickname:nick,Header:text(win?.querySelector('.xhs-im-chat-window__header-name')),Messages:messages,Top:!!list&&list.scrollTop<=1,Busy:!!win&&[...win.querySelectorAll('[class*="loading"],[aria-busy="true"]')].some(visible)});
@@ -272,7 +281,7 @@ func ingest(c *cache, s snapshot, peer string, now time.Time) (bool, error) {
 			}
 			continue
 		}
-		next := message{c.AccountID, m.ID, peer, s.Nickname, m.Content, now.Format(time.RFC3339Nano), "observed"}
+		next := message{c.AccountID, m.ID, peer, s.Nickname, m.Content, now.Format("2006-01-02T15:04:05.000Z"), "observed"}
 		existing[m.ID] = next
 		pending = append(pending, next)
 	}

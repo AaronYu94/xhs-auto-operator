@@ -24,7 +24,7 @@ func TestObservationReplayAndIsolation(t *testing.T) {
 		t.Fatal("observation provenance missing")
 	}
 	added, err = ingest(&c, s, peer, now.Add(time.Hour))
-	if err != nil || added || c.Messages[0].SentAt != now.Format(time.RFC3339Nano) {
+	if err != nil || added || c.Messages[0].SentAt != now.Format("2006-01-02T15:04:05.000Z") {
 		t.Fatal("first observation was not preserved")
 	}
 	if len(replay(c, now, []string{peer})) != 1 || len(replay(c, now.Add(time.Nanosecond), []string{peer})) != 0 || len(replay(c, now, []string{own})) != 0 {
