@@ -270,3 +270,32 @@ describe('account content scope', () => {
     assert.throws(() => render(ctx, dealerId, { account_id: other.id }), /所选账号不属于当前门店/);
   });
 });
+
+
+it('returns to the resolved default calendar with account and week preserved', () => {
+  const ctx = createTestContext();
+  try {
+    const fixture = loadDealerFixture(ctx);
+    const dealer = dealerIdByKey(fixture, 'hz-bmw');
+    const account = accountIdByPlatformId(fixture, 'xhs-hz-official');
+    const post = seedPost(ctx, dealer, account, 'PLANNED', '默认日历选题');
+    const week = '2026-09-12';
+    const html = render(ctx, dealer, { account_id: account, week });
+    const match = html.match(new RegExp('href="([^" ]*/content/posts/' + post + '[^" ]*)"'));
+    assert.ok(match, 'the default week renders the planned note');
+    const detailUrl = new URL(match[1].replaceAll('&amp;', '&'), 'http://localhost');
+    assert.equal(detailUrl.searchParams.get('view'), 'week');
+    const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
+    const rc = { query: detailUrl.searchParams, params: { id: post }, req: { headers: {} }, operator: 'op' } as unknown as RequestContext;
+    const detail = String(postDetailPage(env, rc).html);
+    const back = detail.match(/href="([^" ]+)">返回内容日历/);
+    assert.ok(back);
+    const backUrl = new URL(back[1].replaceAll('&amp;', '&'), 'http://localhost');
+    assert.equal(backUrl.searchParams.get('view'), 'week');
+    assert.equal(backUrl.searchParams.get('account_id'), account);
+    assert.equal(backUrl.searchParams.get('week'), week);
+    const returned = render(ctx, dealer, Object.fromEntries(backUrl.searchParams));
+    assert.ok(returned.includes('默认日历选题'));
+    assert.match(returned, /class="im-tab is-on"[^>]+>本周计划/);
+  } finally { ctx.db.close(); }
+});

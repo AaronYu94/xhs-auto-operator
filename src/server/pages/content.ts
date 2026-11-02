@@ -150,6 +150,7 @@ export function contentPage(env: PageEnv, rc: RequestContext): Reply {
   const wanted = queryString(rc.query, 'view');
   // Land where the work is: an operator opening this page should see what waits for them, not an empty calendar.
   const view: View = (VIEWS as readonly string[]).includes(wanted ?? '') ? (wanted as View) : counts.todo > 0 ? 'todo' : 'week';
+  returnQuery.view = view;
 
   const banner =
     accounts.length === 0

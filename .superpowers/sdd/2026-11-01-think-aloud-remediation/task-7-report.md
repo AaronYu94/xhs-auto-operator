@@ -10,3 +10,9 @@ Verification:
 - `node --test test/unit/server/content-page.test.ts test/unit/server/no-internals.test.ts`: 18 passed, 0 failed before final test-only assertions; production code unchanged afterward.
 
 Browser acceptance is delegated to the parent CUA/reviewer as assigned. No browser, seeded QA database, publishing or deployment touched.
+
+## Review follow-up
+
+Resolved the P2 default-calendar return issue: detail link context now stores the effective selected view, including the implicit week view when no review work exists. Added a full account-scoped default calendar → planned-note detail → return roundtrip assertion retaining a supplied week and verifying the active calendar tab.
+
+Fresh verification: `npm run typecheck` passed; `node --test test/unit/server/content-page.test.ts` passed 12/12. Parent CUA reported explicit views, week switching, refresh and return passed. No database/browser/publishing/deployment touched by this follow-up.
