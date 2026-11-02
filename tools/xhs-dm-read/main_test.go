@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -11,7 +13,7 @@ const own = "687f3220000000001d00a4e4"
 const peer = "5a5ad21f4eacab4fe4b19852"
 
 func fixture() (cache, snapshot) {
-	return cache{1, "acc_test", own, []message{}}, snapshot{Own: []string{own}, Peer: peer, Nickname: "peer", Header: "peer", Messages: []domMessage{{"m1", "hello", "incoming"}, {"m2", "sent", "outgoing"}}}
+	return cache{Version: 1, AccountID: "acc_test", SenderUID: own, Messages: []message{}}, snapshot{Own: []string{own}, Peer: peer, Nickname: "peer", Header: "peer", Messages: []domMessage{{"m1", "hello", "incoming"}, {"m2", "sent", "outgoing"}}}
 }
 func TestObservationReplayAndIsolation(t *testing.T) {
 	c, s := fixture()
@@ -85,5 +87,74 @@ func TestCacheDurablePrivateAndBound(t *testing.T) {
 	}
 	if _, e = loadCache(p, "acc_test", own); e == nil {
 		t.Fatal("corrupt cache accepted")
+	}
+}
+
+func TestRotationBoundsAndRestart(t *testing.T) {
+	peers := []string{}
+	for i := 0; i < 23; i++ {
+		peers = append(peers, fmt.Sprintf("%024x", i+1))
+	}
+	c := cache{Version: 1, AccountID: "acc_test", SenderUID: own, Messages: []message{}}
+	path := filepath.Join(t.TempDir(), "cache.json")
+	seen := map[string]bool{}
+	for call := 0; call < 5; call++ {
+		batch := selectBatch(peers, c.NextPeer, 5)
+		if len(batch) != 5 {
+			t.Fatal("batch unbounded")
+		}
+		for _, p := range batch {
+			seen[p] = true
+			advancePeer(&c, peers, p)
+			if err := saveCache(path, c); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var err error
+		c, err = loadCache(path, "acc_test", own)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(seen) != 23 {
+		t.Fatalf("starved peers: %d", len(seen))
+	}
+	// A failure advances just that peer, making the next call resume after it.
+	failed := selectBatch(peers, c.NextPeer, 5)[0]
+	advancePeer(&c, peers, failed)
+	if selectBatch(peers, c.NextPeer, 5)[0] == failed {
+		t.Fatal("failed peer blocks rotation")
+	}
+}
+func TestRotationMembershipChanges(t *testing.T) {
+	got := selectBatch([]string{"c", "a", "c", "e"}, "b", 5)
+	if !reflect.DeepEqual(got, []string{"c", "e", "a"}) {
+		t.Fatal(got)
+	}
+	if got = selectBatch([]string{"a", "c"}, "z", 5); !reflect.DeepEqual(got, []string{"a", "c"}) {
+		t.Fatal(got)
+	}
+	if got = selectBatch(nil, "a", 5); len(got) != 0 {
+		t.Fatal(got)
+	}
+}
+func TestOldCacheAndReplayBeyondBatch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cache.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"account_id":"acc_test","sender_user_id":"`+own+`","messages":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := loadCache(path, "acc_test", own)
+	if err != nil || c.NextPeer != "" {
+		t.Fatal("legacy v1 failed", err)
+	}
+	_, s := fixture()
+	now := time.Now().UTC()
+	_, err = ingest(&c, s, peer, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.NextPeer = own
+	if got := replay(c, time.Time{}, []string{own, peer}); len(got) != 1 {
+		t.Fatal("cached peer outside selected batch dropped")
 	}
 }

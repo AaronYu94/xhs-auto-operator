@@ -40,6 +40,7 @@ type result struct {
 	Reason    string    `json:"reason,omitempty"`
 }
 type cache struct {
+	NextPeer  string    `json:"next_peer,omitempty"`
 	Version   int       `json:"version"`
 	AccountID string    `json:"account_id"`
 	SenderUID string    `json:"sender_user_id"`
@@ -77,7 +78,7 @@ func main() {
 	timeout := flag.Duration("timeout", 60*time.Second, "overall timeout")
 	headless := flag.Bool("headless", true, "run headless")
 	var targets peers
-	flag.Var(&targets, "peer-uid", "restrict to a test peer (repeatable)")
+	flag.Var(&targets, "peer-uid", "known-contact peer scope (repeatable)")
 	flag.Parse()
 	out := result{Version: 1, AccountID: *account, SenderUID: *sender, Status: "unavailable", Messages: []message{}}
 	defer func() {
@@ -145,68 +146,143 @@ func main() {
 		out.Reason = "incomplete inbox: conversation-list and stranger-folder pagination termination not verified; use explicit test peer scope"
 		return
 	}
+	targets = normalizedPeers(targets)
 	for _, peer := range targets {
 		if peer == *sender {
 			out.Reason = "peer must differ from sender"
 			return
 		}
-		page.MustNavigate("https://www.xiaohongshu.com/chat?openUid=" + url.QueryEscape(peer)).MustWaitLoad()
-		if !pause(ctx, 3*time.Second) {
-			out.Reason = "conversation timeout"
+	}
+	batch := selectBatch(targets, state.NextPeer, 5)
+	for _, peer := range batch {
+		status, reason := scanPeer(ctx, page, &state, cpath, peer)
+		advancePeer(&state, targets, peer)
+		if err = saveCache(cpath, state); err != nil {
+			out.Reason = "observation/rotation cache write failed"
 			return
 		}
-		prior := ""
-		stable := 0
-		complete := false
-		for attempt := 0; attempt < 100; attempt++ {
-			s, e := readSnapshot(page)
-			if e != nil {
-				out.Reason = "could not read inbox DOM"
-				return
-			}
-			if s.Login {
-				out.Status = "requires_auth"
-				out.Reason = "login required"
-				return
-			}
-			added, e := ingest(&state, s, peer, time.Now().UTC())
-			if e != nil {
-				out.Reason = e.Error()
-				return
-			}
-			// Persist first observations before any later scan failure. No outgoing text
-			// or unknown-direction text ever enters this file.
-			if added {
-				if e = saveCache(cpath, state); e != nil {
-					out.Reason = "observation cache write failed"
-					return
-				}
-			}
-			signatureBytes, _ := json.Marshal(s.Messages)
-			signature := string(signatureBytes)
-			if s.Top && !s.Busy && signature == prior {
-				stable++
-			} else {
-				stable = 0
-			}
-			if stable >= 3 {
-				complete = true
-				break
-			}
-			prior = signature
-			_, e = page.Eval(`() => { const el=document.querySelector('.xhs-im-msg-list-wrap'); if(!el) throw Error('no history'); el.scrollTop=0; el.dispatchEvent(new Event('scroll')); }`)
-			if e != nil || !pause(ctx, time.Second) {
-				out.Reason = "incomplete conversation history: timeout"
-				return
-			}
-		}
-		if !complete {
-			out.Reason = "incomplete conversation history: stable oldest boundary not reached"
+		if status != "ok" {
+			out.Status = status
+			out.Reason = reason
 			return
 		}
 	}
 	out.Messages = replay(state, since, targets)
 	out.Status = "ok"
+}
+
+// A failed peer advances rotation too, so it cannot permanently starve later peers.
+// The envelope still fails; replay on the next successful batch includes every
+// configured peer, including observations persisted during earlier failed batches.
+func scanPeer(ctx context.Context, page *rod.Page, state *cache, cpath, peer string) (status, reason string) {
+	status = "unavailable"
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	page = page.Context(ctx)
+	defer func() {
+		if recover() != nil {
+			status = "unavailable"
+			reason = "browser operation failed while scanning peer"
+		}
+	}()
+	page.MustNavigate("https://www.xiaohongshu.com/chat?openUid=" + url.QueryEscape(peer)).MustWaitLoad()
+	if !pause(ctx, 3*time.Second) {
+		reason = "conversation timeout"
+		return
+	}
+	prior := ""
+	stable := 0
+	complete := false
+	for attempt := 0; attempt < 100; attempt++ {
+		s, e := readSnapshot(page)
+		if e != nil {
+			reason = "could not read inbox DOM"
+			return
+		}
+		if s.Login {
+			status = "requires_auth"
+			reason = "login required"
+			return
+		}
+		added, e := ingest(state, s, peer, time.Now().UTC())
+		if e != nil {
+			reason = e.Error()
+			return
+		}
+		// Persist first observations before any later scan failure. No outgoing text
+		// or unknown-direction text ever enters this file.
+		if added {
+			if e = saveCache(cpath, *state); e != nil {
+				reason = "observation cache write failed"
+				return
+			}
+		}
+		signatureBytes, _ := json.Marshal(s.Messages)
+		signature := string(signatureBytes)
+		if s.Top && !s.Busy && signature == prior {
+			stable++
+		} else {
+			stable = 0
+		}
+		if stable >= 3 {
+			reason = "incomplete conversation history: stable DOM is not a verified terminal boundary"
+			return
+		}
+		prior = signature
+		_, e = page.Eval(`() => { const el=document.querySelector('.xhs-im-msg-list-wrap'); if(!el) throw Error('no history'); el.scrollTop=0; el.dispatchEvent(new Event('scroll')); }`)
+		if e != nil || !pause(ctx, time.Second) {
+			reason = "incomplete conversation history: timeout"
+			return
+		}
+	}
+	if !complete {
+		reason = "incomplete conversation history: stable oldest boundary not reached"
+		return
+	}
+	status = "ok"
+	return
+}
+func normalizedPeers(input []string) []string {
+	unique := map[string]bool{}
+	for _, p := range input {
+		unique[p] = true
+	}
+	out := make([]string, 0, len(unique))
+	for p := range unique {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+func selectBatch(input []string, next string, limit int) []string {
+	peers := normalizedPeers(input)
+	if len(peers) == 0 || limit <= 0 {
+		return nil
+	}
+	start := sort.SearchStrings(peers, next)
+	if start == len(peers) {
+		start = 0
+	}
+	if limit > len(peers) {
+		limit = len(peers)
+	}
+	out := make([]string, 0, limit)
+	for i := 0; i < limit; i++ {
+		out = append(out, peers[(start+i)%len(peers)])
+	}
+	return out
+}
+func advancePeer(c *cache, input []string, scanned string) {
+	peers := normalizedPeers(input)
+	if len(peers) == 0 {
+		c.NextPeer = ""
+		return
+	}
+	next := sort.SearchStrings(peers, scanned)
+	if next < len(peers) && peers[next] == scanned {
+		next++
+	}
+	c.NextPeer = peers[next%len(peers)]
 }
 func pause(ctx context.Context, d time.Duration) bool {
 	t := time.NewTimer(d)
@@ -289,7 +365,7 @@ func ingest(c *cache, s snapshot, peer string, now time.Time) (bool, error) {
 	return len(pending) > 0, nil
 }
 func loadCache(path, account, sender string) (cache, error) {
-	c := cache{1, account, sender, []message{}}
+	c := cache{Version: 1, AccountID: account, SenderUID: sender, Messages: []message{}}
 	raw, e := os.ReadFile(path)
 	if errors.Is(e, os.ErrNotExist) {
 		return c, nil
