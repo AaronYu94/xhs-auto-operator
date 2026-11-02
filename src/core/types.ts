@@ -418,6 +418,8 @@ export interface ScoringThresholds {
 export interface GoalSpec {
   type: GoalType;
   brand?: string;
+  /** Explicit buyer category; new_energy includes EV, PHEV and EREV. */
+  category?: 'new_energy' | 'electric';
   models: string[];
   location?: string;
   province?: string;

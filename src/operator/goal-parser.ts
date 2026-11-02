@@ -227,10 +227,15 @@ export function parseGoal(text: string, dealer: Dealer, now: Date, catalog?: Goa
     if (modelBrand) brand = getBrandInfo(modelBrand)?.brand ?? modelBrand;
   }
   if (models.length > 0) notes.push(`目标车型：${models.join('、')}`);
-  else if (type === 'lead_generation' || type === 'content_campaign') notes.push('未指定车型：按门店库存与在售车型自动选择');
+  else if ((type === 'lead_generation' || type === 'content_campaign') && !/新能源|纯电/u.test(raw)) notes.push('未指定车型：按门店库存与在售车型自动选择');
 
   // ── location ────────────────────────────────────────────────────────────────
   const spec: GoalSpec = { type, models };
+  if (/纯电/u.test(raw)) spec.category = 'electric';
+  else if (/新能源/u.test(raw)) spec.category = 'new_energy';
+  if (spec.category) notes.push(spec.category === 'electric' ? '搜索范围：纯电车型买家' : '搜索范围：新能源车型买家（含纯电、插混和增程），不限本店品牌');
+  const explicitBrand = /品牌[：:「“"]\s*([^」”"，,。\s]+)/u.exec(raw)?.[1];
+  if (explicitBrand && findBrands(explicitBrand).length === 0) throw new ValidationError('text', `未识别品牌「${explicitBrand}」，请补充明确的品牌或车型范围`);
   if (brand) spec.brand = brand;
   if (competitors.size > 0) {
     spec.competitors = [...competitors].map(([b, list]) => ({ brand: b, models: list }));

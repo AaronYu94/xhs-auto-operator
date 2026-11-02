@@ -196,3 +196,15 @@ every price, offer, stock and competitor mentioned in a query or reason comes fr
   exports, skill definition and SKILL.md sections.
 
 Run: `node --test test/unit/query-generation/*.test.ts`
+
+## Goal scope isolation (2026-11)
+
+- `GoalSpec.category?: 'new_energy' | 'electric'`: a generic category goal searches category buyer questions without
+  restricting to store brands. New energy includes EV/PHEV/EREV; pure electric means EV.
+- Province-only goals keep city null even inside the dealer province; nationwide plans have no local place words.
+- `selectQueriesToRun(ctx, dealerId, limit, goalId?, queryIds?: readonly string[])` filters the active pool by explicit
+  membership before ranking/exploration. Empty membership stays empty. Its legacy goal-only ranking remains compatible.
+- Workflows save the generated membership and original goal/area in ensure_queries output, then use those IDs for discovery.
+  A shared text retains its original goal_id but participates in the current goal through its generated ID membership.
+- Search area does not redefine the dealer service area or §5.2 qualification cap.
+- Regression: `test/integration/goal-query-scope.test.ts`, including prior 惠州 queries and shared query rows.

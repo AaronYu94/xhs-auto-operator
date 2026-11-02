@@ -643,13 +643,15 @@ export function evolveQueries(ctx: AppContext, dealerId: string): EvolveResult {
  * queries are guaranteed at least one slot in every block of four (when available) so new and derived queries get
  * explored instead of starving behind proven ones.
  */
-export function selectQueriesToRun(ctx: AppContext, dealerId: string, limit: number, goalId: string | null = null): SearchQuery[] {
+export function selectQueriesToRun(ctx: AppContext, dealerId: string, limit: number, goalId: string | null = null, queryIds?: readonly string[]): SearchQuery[] {
   getDealer(ctx, dealerId);
   if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 0) {
     throw new ValidationError('limit', 'expected a non-negative integer');
   }
   if (limit === 0) return [];
-  const active = ctx.db.table('search_queries').findMany({ dealer_id: dealerId, status: 'active' });
+  const allowed = queryIds === undefined ? null : new Set(queryIds);
+  const active = ctx.db.table('search_queries').findMany({ dealer_id: dealerId, status: 'active' })
+    .filter((q) => allowed === null || allowed.has(q.id));
   if (active.length === 0) return [];
 
   const completed = completedRunCounts(ctx, dealerId);

@@ -201,7 +201,7 @@ describe('automotive-query-generation: hardening regressions', () => {
     assert.ok(texts(district).includes('浙江宝马价格'));
 
     const provinceOnly = plan({ province: '浙江省' });
-    assert.ok(texts(provinceOnly).includes('浙江宝马价格') && texts(provinceOnly).includes('杭州宝马'));
+    assert.ok(texts(provinceOnly).includes('浙江宝马价格') && !texts(provinceOnly).includes('杭州宝马'));
   });
 
   it('resolves goal models through lexicon aliases the catalog does not list (三系, 五系)', () => {

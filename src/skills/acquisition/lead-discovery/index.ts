@@ -28,6 +28,7 @@ import {
   type PublicPost,
   type ScoreTier,
   type SearchRun,
+  type SearchQuery,
   type SignalContext,
 } from '../../../core/types.ts';
 import { type Validator, v } from '../../../core/validate.ts';
@@ -38,6 +39,7 @@ import type { ProviderMode, ProviderResult, XhsAuthor, XhsComment, XhsNoteDetail
 import { defineSkill } from '../../registry.ts';
 import { getDealer } from '../../operations/dealer-brain/index.ts';
 import { selectQueriesToRun } from '../automotive-query-generation/intelligence.ts';
+import { buildQueryPlan, queryKey } from '../automotive-query-generation/plan.ts';
 import { analyzedTextFor, prefilter } from '../intent-detection/nlu.ts';
 import { upsertLeadFromSignal } from '../lead-deduplication/index.ts';
 import { GroupEvaluator, groupDealerIds, type DealerSignalResult } from './evaluate.ts';
@@ -277,10 +279,12 @@ export const discoveryInputValidator = v.object({
   dealer_id: v.string({ min: 1 }),
   goal_id: v.optional(v.nullable(v.string({ min: 1 }))),
   max_queries: v.optional(v.number({ int: true, min: 1, max: 50 })),
+  query_ids: v.optional(v.array(v.string({ min: 1 }))),
+  search_area: v.optional(v.nullable(v.object({ city: v.nullable(v.string()), province: v.nullable(v.string()) }))),
   limits: v.optional(limitsV),
 });
 
-export type DiscoveryInput = { dealer_id: string; goal_id?: string | null; max_queries?: number; limits?: DiscoveryLimits };
+export type DiscoveryInput = { dealer_id: string; goal_id?: string | null; query_ids?: string[]; search_area?: TargetArea | null; max_queries?: number; limits?: DiscoveryLimits };
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Public rows
@@ -806,10 +810,12 @@ async function executeSearchQuery(
   ctx: AppContext,
   rawInput: { dealer_id: string; query_id: string; limits?: DiscoveryLimits },
   onProgress: (p: QueryProgress) => void = () => {},
+  searchArea?: TargetArea | null,
+  querySnapshot?: SearchQuery,
 ): Promise<ExecutedRun> {
   const req = runSearchQueryInputV(rawInput, 'input');
   const dealer = getDealer(ctx, req.dealer_id);
-  const query = ctx.db.table('search_queries').get(req.query_id);
+  const query = querySnapshot ?? ctx.db.table('search_queries').get(req.query_id);
   if (!query) throw new ValidationError('input.query_id', `search query not found: ${req.query_id}`);
   if (query.dealer_id !== dealer.id) throw new ValidationError('input.query_id', 'search query belongs to another dealer');
   const maxPosts = req.limits?.max_posts ?? DEFAULT_MAX_POSTS;
@@ -960,7 +966,7 @@ async function executeSearchQuery(
         search_run_id: run.id,
         query_id: query.id,
         data_mode: ingestMode,
-        area: targetAreaFor(ctx, dealer, query.goal_id),
+        area: searchArea === undefined ? targetAreaFor(ctx, dealer, query.goal_id) : searchArea,
         fresh_since: new Date(ctx.clock.now().getTime() - LEAD_FRESH_DAYS * DAY_MS).toISOString(),
       });
     }
@@ -1025,7 +1031,22 @@ export async function runSearchQuery(
 export async function runDiscovery(ctx: AppContext, input: DiscoveryInput, onProgress: (p: DiscoveryProgress) => void = () => {}): Promise<DiscoveryResult> {
   const req = discoveryInputValidator(input, 'input');
   const dealer = getDealer(ctx, req.dealer_id);
-  const queries = selectQueriesToRun(ctx, dealer.id, req.max_queries ?? DEFAULT_MAX_QUERIES, req.goal_id ?? null);
+  const goal = req.goal_id ? ctx.db.table('operator_goals').get(req.goal_id) : undefined;
+  if (req.goal_id && (!goal || goal.dealer_id !== dealer.id)) throw new ValidationError('goal_id', 'goal does not belong to dealer');
+  let queryIds = req.query_ids;
+  if (queryIds === undefined && goal) {
+    const keys = new Set(buildQueryPlan(ctx, dealer, goal.spec).queries.map((q) => queryKey(q.text)));
+    queryIds = ctx.db.table('search_queries').findMany({ dealer_id: dealer.id }).filter((q) => keys.has(queryKey(q.text))).map((q) => q.id);
+  }
+  for (const id of queryIds ?? []) {
+    if (ctx.db.table('search_queries').get(id)?.dealer_id !== dealer.id) throw new ValidationError('query_ids', 'query does not belong to dealer');
+  }
+  const searchArea = req.search_area === undefined ? targetAreaFor(ctx, dealer, req.goal_id ?? null) : req.search_area;
+  const queries = selectQueriesToRun(ctx, dealer.id, req.max_queries ?? DEFAULT_MAX_QUERIES, req.goal_id ?? null, queryIds);
+  // Persist before the first provider call: later edits to goals, catalog or query rows cannot rewrite this run's scope.
+  ctx.audit.event({ actor: ACTOR, action: 'discovery.scope_selected', entity_type: 'dealer', entity_id: dealer.id,
+    details: { goal_id: req.goal_id ?? null, search_area: searchArea,
+      query_ids: queries.map((q) => q.id), queries: queries.map((q) => ({ query_id: q.id, text: q.text })) } });
   if (queries.length === 0) {
     const blocked: DiscoveryBlock = { status: 'UNAVAILABLE', reason: NO_QUERIES_REASON, query_id: null };
     ctx.audit.event({ actor: ACTOR, action: 'discovery.blocked', entity_type: 'dealer', entity_id: dealer.id, details: { ...blocked, goal_id: req.goal_id ?? null } });
@@ -1044,7 +1065,7 @@ export async function runDiscovery(ctx: AppContext, input: DiscoveryInput, onPro
     });
     const report = (p: QueryProgress) => onProgress({ ...p, queries_total: queries.length, query_index: runs.length + 1, query_text: q.text, done });
     report({ phase: 'search', notes_total: 0, notes_done: 0 });
-    const executed = await executeSearchQuery(ctx, { dealer_id: dealer.id, query_id: q.id, limits: req.limits }, report);
+    const executed = await executeSearchQuery(ctx, { dealer_id: dealer.id, query_id: q.id, limits: req.limits }, report, searchArea, q);
     runs.push(executed.run);
     for (const id of executed.lead_ids) touched.add(id);
     transientInARow = executed.transient ? transientInARow + 1 : 0;

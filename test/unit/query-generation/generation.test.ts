@@ -257,7 +257,7 @@ describe('automotive-query-generation: generateQueries (spec §5)', () => {
     const { ctx, hz } = setup();
     const province = texts(generateQueries(ctx, { dealer_id: hz, goal: { type: 'lead_generation', brand: '宝马', models: ['i3'], location: '浙江' } }));
     assert.ok(province.includes('浙江宝马价格'));
-    assert.ok(province.includes('杭州宝马'), 'dealer city is used for a province goal in the dealer province');
+    assert.ok(!province.includes('杭州宝马'), 'province-only scope must not narrow to the dealer city');
 
     const fresh = setup();
     const ningbo = generateQueries(fresh.ctx, { dealer_id: fresh.hz, goal: { type: 'lead_generation', brand: 'BMW', models: ['宝马i3'], location: '宁波' } });

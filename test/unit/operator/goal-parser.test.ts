@@ -150,3 +150,15 @@ describe('resolveGoalTimeframe (Asia/Shanghai)', () => {
     assert.equal(resolveGoalTimeframe('买车', NOW), null);
   });
 });
+
+it('explicit categories, province scope and unknown explicit brands remain visible', () => {
+  const dealer = { brands: ['BMW'], city: '杭州', province: '浙江', settings: { timezone: 'Asia/Shanghai' } } as Dealer;
+  const spec = parseGoal('浙江新能源客户', dealer, NOW);
+  assert.equal(spec.province, '浙江');
+  assert.equal(spec.location, undefined);
+  assert.equal(spec.category, 'new_energy');
+  assert.ok(spec.notes?.some((n) => n.includes('插混和增程')));
+  assert.equal(parseGoal('浙江纯电客户', dealer, NOW).category, 'electric');
+  assert.throws(() => parseGoal('浙江品牌：未收录品牌客户', dealer, NOW), /未识别品牌.*请补充/);
+  assert.deepEqual(parseGoal('广西关注问届和智届的客户', dealer, NOW).competitors?.map((c) => c.brand), ['AITO', 'Luxeed']);
+});

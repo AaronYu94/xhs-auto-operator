@@ -625,7 +625,7 @@ export interface QueryEffectiveness { query: SearchQuery; runs: number; posts_di
   candidate_rate: number; appointments: number; won: number; conversion_rate: number; smoothed_density: number }
 export function getQueryEffectiveness(ctx, dealerId: string, opts?: {from?: string; to?: string}): QueryEffectiveness[]
 export function evolveQueries(ctx, dealerId: string): { reprioritized: number; derived: SearchQuery[]; retired: SearchQuery[] }
-export function selectQueriesToRun(ctx, dealerId: string, limit: number, goalId?: string|null): SearchQuery[]
+export function selectQueriesToRun(ctx, dealerId: string, limit: number, goalId?: string|null, queryIds?: readonly string[]): SearchQuery[]
 export const skill
 ```
 `lead_density = qualified / max(1, users_evaluated)`.
@@ -686,7 +686,7 @@ are assigned; everything else returns `assignment:null` with a reason.
 ```ts
 export interface DiscoveryLimits { max_posts?: number; max_comments_per_post?: number }
 export async function runSearchQuery(ctx, input: {dealer_id: string; query_id: string; limits?: DiscoveryLimits}): Promise<SearchRun>
-export async function runDiscovery(ctx, input: {dealer_id: string; goal_id?: string|null; max_queries?: number; limits?: DiscoveryLimits}):
+export async function runDiscovery(ctx, input: {dealer_id: string; goal_id?: string|null; query_ids?: string[]; search_area?: {city: string|null; province: string|null}|null; max_queries?: number; limits?: DiscoveryLimits}):
   Promise<{ runs: SearchRun[]; leads_touched: string[] }>
 export function ingestPublicContent(ctx, input: {dealer_id: string; notes: (XhsNoteDetail & {comments: XhsComment[]})[];
   search_run_id?: string|null; query_id?: string|null}): Promise<IngestSummary>     // also the manual JSON import path
@@ -1015,3 +1015,20 @@ Reference assets carry optional `caption` and `color` metadata. Imports validate
 ### Console business run outcomes
 
 `src/server/pages/run-view.ts` owns the derived `RunView.outcome` (`pending | running | completed | partial | blocked | failed | cancelled`) and `outcome_label`. Goal execution labels, run lists/details and workspace activity use these fields; persisted workflow status remains unchanged. A successful workflow with blocked business work is `blocked`; completed business work with unavailable later steps is `partial`. Explicit idle skips count as completed work. Missing historical output is displayed as `结果未记录`, never inferred zero counts. Workspace operational evidence exposes the same outcome fields for frontend rendering.
+
+### Goal search scope (2026-11 remediation)
+
+`GoalSpec.category?: 'new_energy' | 'electric'` records explicit category intent. Generic category goals produce
+brand-independent buyer queries: new_energy includes EV/PHEV/EREV, electric means EV. Province-only goals never
+inject the dealer city; nationwide goals never inject dealer geography. Search geography is independent of service
+geography; §5.2 scoring and §5.3 routing remain binding.
+
+`selectQueriesToRun(..., queryIds?)` filters membership before ranking/exploration; an explicit empty list selects
+nothing. Goal workflows persist `goal_spec`, `query_ids`, and `search_area` in `ensure_queries` output, then pass the
+IDs and area to discovery (including shared texts whose original goal_id belongs to an earlier goal). Direct discovery
+with a goal and no explicit IDs matches the current buildQueryPlan texts against persisted rows; it never fills spare
+slots with unrelated queries. Unknown/foreign goal IDs and foreign query IDs fail validation.
+
+Before provider calls, `discovery.scope_selected` records the selected query IDs/texts and search area on the run-bound
+audit event. Workflow outputs and audit events are historical snapshots; goal/catalog edits do not rebuild them.
+A discovery batch executes its selected query text snapshots and fixed area even if rows change between calls.

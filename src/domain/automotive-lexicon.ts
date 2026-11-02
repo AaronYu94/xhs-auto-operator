@@ -276,8 +276,9 @@ export const BRANDS: readonly BrandInfo[] = [
   { brand: 'Geely', brand_zh: '吉利', aliases: ['吉利汽车', 'geely'] },
   // 鸿蒙智行 (HIMA) is the umbrella Huawei sells these brands under; a goal naming it means all of them (BRAND_GROUPS).
   { brand: 'HIMA', brand_zh: '鸿蒙智行', aliases: ['鸿蒙智行', 'hima'] },
-  { brand: 'AITO', brand_zh: '问界', aliases: ['问界', 'aito'] },
-  { brand: 'Luxeed', brand_zh: '智界', aliases: ['智界', 'luxeed'] },
+  { brand: 'Voyah', brand_zh: '岚图', aliases: ['岚图', 'voyah'] },
+  { brand: 'AITO', brand_zh: '问界', aliases: ['问界', '问届', 'aito'] },
+  { brand: 'Luxeed', brand_zh: '智界', aliases: ['智界', '智届', 'luxeed'] },
   { brand: 'Stelato', brand_zh: '享界', aliases: ['享界', 'stelato'] },
   { brand: 'Maextro', brand_zh: '尊界', aliases: ['尊界', 'maextro'] },
   { brand: 'XPeng', brand_zh: '小鹏', aliases: ['小鹏汽车', '小鹏', 'xpeng'] },

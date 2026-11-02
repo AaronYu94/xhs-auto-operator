@@ -208,3 +208,12 @@ describe('automotive-query-generation: selectQueriesToRun', () => {
     assert.ok(selected.every((s) => s.status === 'active'));
   });
 });
+
+it('explicit query membership filters before priority and exploration, including an empty set', () => {
+  const { ctx, hz } = pool();
+  try {
+    const allowed = ctx.db.table('search_queries').findMany({ dealer_id: hz }).filter((q) => ['E5', 'U2'].includes(q.text));
+    assert.deepEqual(texts(selectQueriesToRun(ctx, hz, 50, null, allowed.map((q) => q.id))), ['E5', 'U2']);
+    assert.deepEqual(selectQueriesToRun(ctx, hz, 50, null, []), []);
+  } finally { ctx.db.close(); }
+});

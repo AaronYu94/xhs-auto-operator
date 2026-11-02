@@ -152,6 +152,7 @@ export interface QueryPlanTargets {
   competitors: CompetitorTarget[];
   /** the goal is about competitor shoppers only (no store model named): store-model words would miss its people */
   competitor_focus: boolean;
+  category?: GoalSpec['category'];
   city: string | null;
   province: string | null;
   location_source: 'goal' | 'dealer';
@@ -270,6 +271,7 @@ function normalizeProvince(raw: string | null | undefined): string | null {
 type ResolvedLocation = Pick<QueryPlanTargets, 'city' | 'province' | 'location_source' | 'ignored_province'>;
 
 function resolveLocation(dealer: Dealer, goal: GoalSpec): ResolvedLocation {
+  if (goal.nationwide) return { city: null, province: null, location_source: 'goal', ignored_province: null };
   const raw = goal.location?.trim();
   const goalProvince = normalizeProvince(goal.province);
   const dealerProvince = normalizeProvince(dealer.province);
@@ -284,7 +286,7 @@ function resolveLocation(dealer: Dealer, goal: GoalSpec): ResolvedLocation {
     if (found?.province) {
       const ignored = goalProvince !== null && goalProvince !== found.province ? goalProvince : null;
       return {
-        city: dealerProvince === found.province ? dealer.city || null : null,
+        city: null,
         province: found.province,
         location_source: 'goal',
         ignored_province: ignored,
@@ -295,7 +297,7 @@ function resolveLocation(dealer: Dealer, goal: GoalSpec): ResolvedLocation {
   }
   if (goalProvince) {
     return {
-      city: dealerProvince === goalProvince ? dealer.city || null : null,
+      city: null,
       province: goalProvince,
       location_source: 'goal',
       ignored_province: null,
@@ -573,6 +575,16 @@ function cashNote(m: ModelTarget): string {
 /** Build every template query for the resolved targets (deduplicated by queryKey, spec §5 class order). */
 export function buildPlannedQueries(t: QueryPlanTargets): PlannedQuery[] {
   const b = new PlanBuilder();
+  if (t.category) {
+    const label = t.category === 'electric' ? '纯电车' : '新能源车';
+    const area = t.city ?? t.province;
+    const why = `经营目标指定${label}买家，不限本店品牌；搜索地域与门店服务地域独立，明确异地买家仍按地域评分规则判断是否合格`;
+    for (const question of ['推荐', '怎么选', '落地价', '值得买吗']) {
+      b.add({ text: `${label}${question}`, query_class: 'purchase_scenario', brand: null, model: null, location: null, boost: false, generation_reason: why });
+      if (area) b.add({ text: `${area}${label}${question}`, query_class: 'location', brand: null, model: null, location: area, boost: false, generation_reason: why });
+    }
+    return b.list();
+  }
   addCompetitorGoalQueries(b, t);
   if (t.competitor_focus) return b.list();
   const allModels = t.brands.flatMap((br) => br.models);
@@ -727,7 +739,7 @@ export function buildPlannedQueries(t: QueryPlanTargets): PlannedQuery[] {
  */
 function addCompetitorGoalQueries(b: PlanBuilder, t: QueryPlanTargets): void {
   const area = t.city ?? t.province;
-  const areaWhy = t.location_source === 'goal' ? '经营目标指定地域' : '门店所在地';
+  const areaWhy = `${t.location_source === 'goal' ? '经营目标指定地域' : '门店所在地'}；搜索地域与门店服务地域独立，异地线索可能不达本店合格条件`;
   for (const c of t.competitors) {
     const why = `经营目标要找关注${c.brand_zh}的人，本店不卖${c.brand_zh}，找到后向他们推荐本店车型`;
     const brandBase = { query_class: 'competitor' as const, brand: c.brand, model: null, location: null, boost: false };
@@ -815,6 +827,7 @@ function planEvidence(t: QueryPlanTargets): Evidence[] {
 /** Resolve targets and build the (unpersisted) query plan for a goal. */
 export function buildQueryPlan(ctx: AppContext, dealer: Dealer, goal: GoalSpec): QueryPlan {
   const targets = resolveQueryTargets(ctx, dealer, goal);
+  if (goal.category && !goal.brand && goal.models.length === 0 && !goal.competitors?.length) targets.category = goal.category;
   const queries = buildPlannedQueries(targets);
   return { targets, queries, evidence: planEvidence(targets) };
 }

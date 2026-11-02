@@ -90,3 +90,13 @@ attribution, decisions and skill registration.
 
 ## Worker responsibilities and account resources
 See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks require explicitly assigned responsibilities and an authorized account from the same dealer. Accounts remain shared identity/session resources; their legacy duty fields are compatibility metadata. Ordinary business entry points retain their existing identity, capability and review guards. Workers V1 cannot send messages, reply, like or publish, regardless of assigned responsibility.
+
+## Run scope snapshots (2026-11)
+
+`runDiscovery` additionally accepts `query_ids?: string[]` and `search_area?: {city: string|null; province: string|null}|null`.
+Explicit membership restricts selection before ranking; an empty array never widens the search. Goal-only calls resolve
+membership from the current goal plan texts, including shared deduplicated rows. Unknown/foreign goals and foreign queries
+fail validation. Workflows supply the persisted ensure_queries membership and area rather than the mutable query.goal_id.
+Before provider calls, `discovery.scope_selected` records selected IDs/texts and area in the run-bound audit event;
+ensure_queries retains the original goal spec. Query texts and area remain fixed during the batch. Historical snapshots
+are read directly, never rebuilt from current dealer vocabulary. Search geography does not change service-area scoring.

@@ -28,7 +28,7 @@ import type { CapabilityReport } from '../providers/xhs/types.ts';
 import { assignLead, getActiveAssignment } from '../skills/acquisition/account-assignment/index.ts';
 import { STAGE_INDEX } from '../skills/operations/crm/index.ts';
 import { evolveQueries, generateQueries } from '../skills/acquisition/automotive-query-generation/index.ts';
-import { dataModeForProvider, ingestPublicContent, runDiscovery } from '../skills/acquisition/lead-discovery/index.ts';
+import { dataModeForProvider, ingestPublicContent, runDiscovery, targetAreaFor } from '../skills/acquisition/lead-discovery/index.ts';
 import { researchLead } from '../skills/acquisition/lead-research/index.ts';
 import { reviewPost } from '../skills/content/content-review/index.ts';
 import { planContent } from '../skills/content/content-planning/index.ts';
@@ -305,11 +305,14 @@ export function ensureQueriesStep(mode: 'goal' | 'if_missing'): WorkflowStepDef 
       const dealerId = dealerIdOf({ run, input });
       const goal = resolveGoal(ctx, dealerId, goalIdOf({ run, input }));
       const activeBefore = ctx.db.table('search_queries').count({ dealer_id: dealerId, status: 'active' });
-      if (mode === 'if_missing' && activeBefore > 0) return { generated: 0, active: activeBefore, reason: `已有 ${activeBefore} 个活跃搜索词` };
+      if (mode === 'if_missing' && !goal && activeBefore > 0) return { generated: 0, active: activeBefore, reason: `已有 ${activeBefore} 个活跃搜索词` };
       const spec: GoalSpec = goal?.spec ?? { type: 'lead_generation', models: [] };
       const queries = generateQueries(ctx, { dealer_id: dealerId, goal: spec, goal_id: goal?.id ?? null });
       return {
         goal_id: goal?.id ?? null,
+        goal_spec: spec,
+        query_ids: queries.map((q) => q.id),
+        search_area: targetAreaFor(ctx, getDealer(ctx, dealerId), goal?.id ?? null),
         generated: queries.length,
         active: ctx.db.table('search_queries').count({ dealer_id: dealerId, status: 'active' }),
         by_class: countBy(queries, (q) => q.query_class),
@@ -319,7 +322,7 @@ export function ensureQueriesStep(mode: 'goal' | 'if_missing'): WorkflowStepDef 
 }
 
 export function discoverStep(): WorkflowStepDef {
-  return step('discover', 'lead-hunting-agent', 'lead-discovery', '按搜索词在小红书搜索公开笔记与评论，先粗筛再识别购车意向、判断发言人身份、评分并去重入库', async ({ ctx, run, input, progress }) => {
+  return step('discover', 'lead-hunting-agent', 'lead-discovery', '按搜索词在小红书搜索公开笔记与评论，先粗筛再识别购车意向、判断发言人身份、评分并去重入库', async ({ ctx, run, input, outputs, progress }) => {
     const dealerId = dealerIdOf({ run, input });
     const goal = resolveGoal(ctx, dealerId, goalIdOf({ run, input }));
     // Optional run input (e.g. a small trial run from 系统 → 手动运行); absent = the skill's defaults.
@@ -328,6 +331,7 @@ export function discoverStep(): WorkflowStepDef {
     const result = await runDiscovery(ctx, {
       dealer_id: dealerId,
       goal_id: goal?.id ?? null,
+      ...(Array.isArray(outputs.ensure_queries?.query_ids) ? { query_ids: outputs.ensure_queries.query_ids as string[], search_area: outputs.ensure_queries.search_area as { city: string | null; province: string | null } | null } : {}),
       max_queries: positiveInt(input.max_queries),
       ...(maxPosts || maxComments
         ? { limits: { ...(maxPosts ? { max_posts: maxPosts } : {}), ...(maxComments ? { max_comments_per_post: maxComments } : {}) } }

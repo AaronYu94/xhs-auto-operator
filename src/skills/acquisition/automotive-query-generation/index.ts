@@ -65,6 +65,7 @@ const shortText = v.string({ min: 1, max: 60 });
 export const goalSpecValidator = v.object({
   type: v.literal(GOAL_TYPES),
   brand: v.optional(shortText),
+  category: v.optional(v.literal(['new_energy', 'electric'] as const)),
   models: v.withDefault(v.array(shortText, { max: 20 }), []),
   location: v.optional(shortText),
   province: v.optional(shortText),
