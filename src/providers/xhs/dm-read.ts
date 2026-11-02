@@ -1,0 +1,90 @@
+/** Opt-in protocol adapter. The bundled Go inbox probe does not implement this protocol. */
+import { spawn } from 'node:child_process';
+import type { XhsInboundMessage } from './types.ts';
+
+export interface DmReadRequest {
+  helperPath: string;
+  cookiesPath: string;
+  /** Expected platform account identity, never the internal database id. */
+  accountId: string;
+  since: string | null;
+  timeoutMs: number;
+}
+export type DmReadOutcome = { ok: true; messages: XhsInboundMessage[] } | { ok: false; status: 'UNAVAILABLE' | 'REQUIRES_AUTH'; reason: string };
+export type DmReadRunner = (request: DmReadRequest) => Promise<DmReadOutcome>;
+export const DEFAULT_DM_READ_TIMEOUT_MS = 120_000;
+const MAX_OUTPUT_BYTES = 1024 * 1024;
+const failed = (reason: string): DmReadOutcome => ({ ok: false, status: 'UNAVAILABLE', reason });
+const id = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_:.-]{0,255}$/.test(value);
+const timestamp = (value: unknown): value is string => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)) return false;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && ms > 0 && new Date(ms).toISOString() === value.replace(/(?<=:\d{2})Z$/, '.000Z');
+};
+/** Stdout is exactly one complete JSON result. Stderr never supplies evidence. */
+export function parseReaderOutput(output: string, exitCode: number | null, accountId: string): DmReadOutcome {
+  if (exitCode !== 0 || Buffer.byteLength(output) > MAX_OUTPUT_BYTES) return failed('Inbox reader exited unsuccessfully or exceeded its output limit');
+  let result: unknown;
+  try { result = JSON.parse(output); } catch { return failed('Inbox reader returned invalid JSON'); }
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return failed('Inbox reader returned an invalid envelope');
+  const r = result as Record<string, unknown>;
+  if (r.version !== 1 || !id(accountId) || r.account_id !== accountId) return failed('Inbox reader protocol or account identity mismatch');
+  if (r.status === 'requires_auth' || r.status === 'unavailable') {
+    if (typeof r.reason !== 'string' || !r.reason.trim() || 'messages' in r) return failed('Inbox reader returned an invalid failure');
+    return { ok: false, status: r.status === 'requires_auth' ? 'REQUIRES_AUTH' : 'UNAVAILABLE', reason: r.reason.slice(0, 300) };
+  }
+  if (r.status !== 'ok' || !Array.isArray(r.messages) || 'reason' in r) return failed('Inbox reader returned an invalid status');
+  const seen = new Set<string>();
+  for (const value of r.messages) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return failed('Inbox reader returned an invalid message');
+    const m = value as Record<string, unknown>;
+    if (!id(m.provider_message_id) || !id(m.from_user_id) || m.account_id !== accountId || !timestamp(m.sent_at)
+      || typeof m.content !== 'string' || !m.content.trim() || (m.from_nickname !== null && typeof m.from_nickname !== 'string')
+      || seen.has(m.provider_message_id)) return failed('Inbox reader returned invalid or duplicate message evidence');
+    seen.add(m.provider_message_id);
+  }
+  return { ok: true, messages: r.messages as XhsInboundMessage[] };
+}
+
+/** Bounded wall-clock deadline, including children holding inherited stdout open. Never throws. */
+export const runDmReadHelper: DmReadRunner = (req) => new Promise((resolve) => {
+  if (!Number.isSafeInteger(req.timeoutMs) || req.timeoutMs < 1 || req.timeoutMs > 2_147_483_647 || !id(req.accountId) || (req.since !== null && !timestamp(req.since))) {
+    resolve(failed('Invalid inbox reader request')); return;
+  }
+  const env: NodeJS.ProcessEnv = { ...process.env, COOKIES_PATH: req.cookiesPath, XHS_ACCOUNT_ID: req.accountId };
+  delete env.XHS_PROXY; delete env.XHS_FP_SEED;
+  const args = ['-account-id', req.accountId, '-timeout', `${Math.ceil(req.timeoutMs / 1000)}s`];
+  if (req.since !== null) args.push('-since', req.since);
+  let settled = false;
+  let output = '';
+  let bytes = 0;
+  const processGroup = process.platform !== 'win32';
+  const child = spawn(req.helperPath, args, { env, detached: processGroup, stdio: ['ignore', 'pipe', 'pipe'] });
+  const done = (outcome: DmReadOutcome) => {
+    if (settled) return;
+    settled = true; clearTimeout(timer);
+    child.stdout.destroy(); child.stderr.destroy();
+    resolve(outcome);
+  };
+  const stop = (reason: string) => {
+    // Kill the helper's browser children too before releasing the provider lane.
+    try {
+      if (processGroup && child.pid) process.kill(-child.pid, 'SIGKILL');
+      else child.kill('SIGKILL');
+    } catch { /* The process may have already exited. */ }
+    done(failed(reason));
+  };
+  const timer = setTimeout(() => stop('Inbox reader deadline exceeded'), req.timeoutMs);
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => {
+    bytes += Buffer.byteLength(chunk);
+    if (bytes > MAX_OUTPUT_BYTES) stop('Inbox reader output limit exceeded');
+    else output += chunk;
+  });
+  child.stderr.on('data', (chunk: Buffer) => {
+    bytes += chunk.length;
+    if (bytes > MAX_OUTPUT_BYTES) stop('Inbox reader output limit exceeded');
+  });
+  child.on('error', () => done(failed('Unable to start inbox reader')));
+  child.on('close', (code) => done(parseReaderOutput(output, code, req.accountId)));
+});

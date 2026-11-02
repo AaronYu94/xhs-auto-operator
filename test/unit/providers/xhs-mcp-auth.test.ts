@@ -1,3 +1,4 @@
+import type { DmReadRunner } from '../../../src/providers/xhs/dm-read.ts';
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -88,6 +89,7 @@ function setup(
     runAgentLogin?: AgentLoginRunner;
     startLocalInstance?: LocalInstanceRunner;
     runDmSend?: DmSendRunner;
+    runDmRead?: DmReadRunner;
     probePort?: PortProbe;
     fetchImpl?: (inner: typeof fetch) => typeof fetch;
   } = {},
@@ -106,6 +108,7 @@ function setup(
       startLocalInstance: opts.startLocalInstance,
       probePort: opts.probePort,
       runDmSend: opts.runDmSend,
+      runDmRead: opts.runDmRead,
     },
   );
   return { clock, net, provider };
@@ -962,7 +965,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
 
   it('sends through the account’s own cookies and only reports SENT with the id read back in the conversation', async () => {
     const f = fixture();
-    const { provider } = setup({ [RESEARCH]: loggedOutServer(), [I3]: loggedOutServer() }, { cfg: { dm_sender: f.cfg }, runDmSend: f.runner });
+    const { provider } = setup({ [RESEARCH]: loggedOutServer(), [I3]: { loggedIn: true, handlers: {} } }, { cfg: { dm_sender: f.cfg }, runDmSend: f.runner });
     const cap = await capabilityOf(provider, 'xhs-hz-i3');
     assert.equal(cap?.status, 'AVAILABLE');
     assert.match(cap?.reason ?? '', /自己的登录会话/);
@@ -981,13 +984,13 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
 
   it('an unknown outcome is REQUIRES_REVIEW and never retryable; a pre-send failure may be retried', async () => {
     const unknown = fixture({ state: 'unknown', message_id: null, peer_avatar_url: null, detail: '提交后未能在会话中读回' });
-    const a = setup({ [RESEARCH]: loggedOutServer(), [I3]: loggedOutServer() }, { cfg: { dm_sender: unknown.cfg }, runDmSend: unknown.runner });
+    const a = setup({ [RESEARCH]: loggedOutServer(), [I3]: { loggedIn: true, handlers: {} } }, { cfg: { dm_sender: unknown.cfg }, runDmSend: unknown.runner });
     const r1 = await a.provider.sendMessage('xhs-hz-i3', 'buyer-1', '您好');
     assert.ok(!r1.ok && r1.status === 'REQUIRES_REVIEW' && r1.retryable === false);
     if (!r1.ok) assert.match(r1.reason, new RegExp(DM_SEND_UNKNOWN_MARK));
 
     const failed = fixture({ state: 'failed', message_id: null, peer_avatar_url: null, detail: '主页上没有私信入口' });
-    const b = setup({ [RESEARCH]: loggedOutServer(), [I3]: loggedOutServer() }, { cfg: { dm_sender: failed.cfg }, runDmSend: failed.runner });
+    const b = setup({ [RESEARCH]: loggedOutServer(), [I3]: { loggedIn: true, handlers: {} } }, { cfg: { dm_sender: failed.cfg }, runDmSend: failed.runner });
     const r2 = await b.provider.sendMessage('xhs-hz-i3', 'buyer-1', '您好');
     assert.ok(!r2.ok && r2.status === 'UNAVAILABLE' && r2.retryable === true, 'nothing was sent: this one may be tried again');
   });
@@ -1010,6 +1013,42 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
     const r2 = await noSession.provider.sendMessage('xhs-hz-i3', 'buyer-1', '您好');
     assert.ok(!r2.ok && r2.status === 'REQUIRES_AUTH');
     assert.equal(f.requests.length, 0, 'nothing was sent');
+  });
+
+  it('expired login prevents both configured helpers despite existing cookies', async () => {
+    const f = fixture();
+    const server = { loggedIn: true, handlers: {} };
+    let reads = 0;
+    const { provider } = setup({ [I3]: server }, { cfg: { dm_sender: f.cfg, dm_reader: f.cfg }, runDmSend: f.runner, runDmRead: async () => { reads++; return { ok: true, messages: [] }; } });
+    assert.equal((await provider.capabilities('xhs-hz-i3')).capabilities.receive_messages?.status, 'AVAILABLE');
+    server.loggedIn = false;
+    const send = await provider.sendMessage('xhs-hz-i3', 'buyer', 'hello');
+    const read = await provider.listInboundMessages('xhs-hz-i3', null);
+    assert.ok(!send.ok && send.status === 'REQUIRES_AUTH');
+    assert.ok(!read.ok && read.status === 'REQUIRES_AUTH');
+    assert.equal(reads, 0); assert.equal(f.requests.length, 0);
+  });
+
+  it('inbox reader excludes send helpers and MCP operations on the same endpoint lane', async () => {
+    const f = fixture();
+    let release!: () => void;
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const { provider, net } = setup({ [I3]: { loggedIn: true, handlers: {} } }, {
+      cfg: { dm_reader: f.cfg, dm_sender: f.cfg }, runDmSend: f.runner,
+      runDmRead: async (req) => { assert.equal(req.accountId, 'xhs-hz-i3'); entered(); await blocked; return { ok: true, messages: [] }; },
+    });
+    const reading = provider.listInboundMessages('xhs-hz-i3', null);
+    await started;
+    const count = net.calls.length;
+    const sending = provider.sendMessage('xhs-hz-i3', 'buyer', 'hello');
+    const probing = provider.auth.status('xhs-hz-i3');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(f.requests.length, 0); assert.equal(net.calls.length, count);
+    release();
+    assert.ok((await reading).ok); assert.ok((await sending).ok); await probing;
+    assert.equal(f.requests.length, 1);
   });
 
   it('parses the helper verdict, treating anything unrecognised as unknown', () => {

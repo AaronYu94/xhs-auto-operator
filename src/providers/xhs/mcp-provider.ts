@@ -1,3 +1,4 @@
+import { DEFAULT_DM_READ_TIMEOUT_MS, runDmReadHelper, type DmReadRunner } from './dm-read.ts';
 import { constants as fsConstants, accessSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Clock } from '../../core/clock.ts';
@@ -126,6 +127,8 @@ export interface McpProviderConfig {
    * `send_messages` UNAVAILABLE: there is no authorized DM API, so without this the console never sends a DM itself.
    */
   dm_sender?: McpDmSenderConfig;
+  /** Independently configured v1 inbox reader; bundled Go probe is not compatible. */
+  dm_reader?: McpDmSenderConfig;
 }
 
 export interface McpDmSenderConfig {
@@ -170,6 +173,7 @@ export interface McpProviderOptions {
   startLocalInstance?: LocalInstanceRunner;
   /** sends one reviewed DM through the account's own session (tests inject a fake); default spawns tools/xhs-dm-send */
   runDmSend?: DmSendRunner;
+  runDmRead?: DmReadRunner;
   /** checks whether a port is free (tests inject a fake) */
   probePort?: PortProbe;
   /** internal account id → platform account id (bootstrap passes a DB lookup); default identity */
@@ -267,6 +271,9 @@ const configV = v.object({
       base_port: v.optional(v.number({ int: true, min: 1, max: 65_535 })),
       token: v.string({ min: 1 }),
     }),
+  ),
+  dm_reader: v.optional(
+    v.object({ helper_path: v.string({ min: 1 }), data_dir: v.string({ min: 1 }), timeout_ms: v.optional(v.number({ int: true, min: 1, max: 2_147_483_647 })) }),
   ),
   dm_sender: v.optional(
     v.object({ helper_path: v.string({ min: 1 }), data_dir: v.string({ min: 1 }), timeout_ms: v.optional(v.number({ int: true, min: 1 })) }),
@@ -744,6 +751,7 @@ export class McpXhsProvider implements XhsProvider {
   private readonly qrPaths = new Map<string, string>();
   private readonly runLocalInstance: LocalInstanceRunner;
   private readonly runDmSend: DmSendRunner;
+  private readonly runDmRead: DmReadRunner;
   private readonly probePort: PortProbe;
   /** instance name → the start in flight (a second click waits for the first instead of starting a second process) */
   private readonly localStarts = new Map<string, Promise<ProviderResult<XhsLocalInstance>>>();
@@ -807,6 +815,7 @@ export class McpXhsProvider implements XhsProvider {
     }
     this.runLocalInstance = options.startLocalInstance ?? startLocalInstanceProcess;
     this.runDmSend = options.runDmSend ?? runDmSendHelper;
+    this.runDmRead = options.runDmRead ?? runDmReadHelper;
     this.probePort = options.probePort ?? probePortFree;
     const visibleLogin: XhsVisibleLoginApi | undefined = this.cfg.visible_login
       ? {
@@ -891,14 +900,22 @@ export class McpXhsProvider implements XhsProvider {
     for (const cap of ['receive_messages', 'send_messages'] as const) {
       states[cap] = dmTools.length > 0 ? { status: 'REQUIRES_REVIEW', reason: this.dmReviewReason(dmTools) } : { status: 'UNAVAILABLE', reason: MCP_DM_REASONS[cap] };
     }
-    // Opt-in sending through the account's own session (tools/xhs-dm-send). Reading the inbox stays impossible, and a
-    // DM-like tool on the instance still wins: an unknown tool is reviewed, never trusted because we also have a sender.
+    // Independent opt-in helpers never override an unknown DM tool requiring integration review.
     if (this.cfg.dm_sender && accountId && dmTools.length === 0) {
       const ready = this.dmSenderReady(accountId, this.cfg.dm_sender);
       states.send_messages =
         typeof ready === 'string'
-          ? { status: 'AVAILABLE', reason: `由该账号自己的登录会话发送（tools/xhs-dm-send，实例 ${ready}）：没有官方私信接口，发送后以会话中读回的消息为准` }
+          ? probes.some((p) => p.endpoint.key === lookup.ep?.key && p.login === 'logged_in')
+            ? { status: 'AVAILABLE', reason: `由该账号自己的登录会话发送（实例 ${ready}）；配置不证明送达，必须取得有效回执` }
+            : { status: probes.some((p) => p.endpoint.key === lookup.ep?.key && p.login === 'logged_out') ? 'REQUIRES_AUTH' : 'UNAVAILABLE', reason: '发送私信前需要验证当前登录状态' }
           : { status: ready.status, reason: ready.reason };
+    }
+    if (this.cfg.dm_reader && accountId && dmTools.length === 0) {
+      const ready = this.dmSenderReady(accountId, this.cfg.dm_reader);
+      const probe = probes.find((p) => p.endpoint.key === lookup.ep?.key);
+      states.receive_messages = typeof ready !== 'string' ? { status: ready.status, reason: ready.reason }
+        : probe?.login === 'logged_in' ? { status: 'AVAILABLE', reason: 'Opt-in account-bound v1 inbox reader configured; each read verifies login and protocol' }
+        : { status: probe?.login === 'logged_out' ? 'REQUIRES_AUTH' : 'UNAVAILABLE', reason: 'Inbox reader requires a verified current login' };
     }
     return buildReport(this.name, this.mode, accountId, this.clock, states);
   }
@@ -1179,8 +1196,28 @@ export class McpXhsProvider implements XhsProvider {
     );
   }
 
-  async listInboundMessages(accountId: string, _since: string | null): Promise<ProviderResult<XhsInboundMessage[]>> {
-    return this.dmFailure(accountId, 'receive_messages');
+  async listInboundMessages(accountId: string, since: string | null): Promise<ProviderResult<XhsInboundMessage[]>> {
+    const cfg = this.cfg.dm_reader;
+    if (!cfg) return this.dmFailure(accountId, 'receive_messages');
+    const review = await this.dmToolReview(accountId);
+    if (review) return review;
+    const ready = this.dmSenderReady(accountId, cfg);
+    if (typeof ready !== 'string') return ready;
+    const ep = this.requireAccountEndpoint(accountId);
+    if (!isEndpoint(ep)) return ep;
+    const platformAccount = this.resolveAccount(accountId);
+    if (!platformAccount) return fail('UNAVAILABLE', 'No platform account identity for inbox reader');
+    const tools = await this.tools(ep).catch(() => []);
+    if (!tools.some((tool) => tool.name === 'check_login_status')) return fail('UNAVAILABLE', 'Inbox reader requires check_login_status');
+    return this.runOnLane(ep.lane, async () => {
+      try {
+        // Already holding the endpoint lane: calling the queued wrapper here would deadlock.
+        const login = await ep.client.callTool('check_login_status', {});
+        if (login.isError || !parseLoginStatusText(login.text).logged_in) return fail('REQUIRES_AUTH', 'Inbox reader requires a fresh authenticated session');
+        const outcome = await this.runDmRead({ helperPath: cfg.helper_path, cookiesPath: join(cfg.data_dir, ready, 'cookies.json'), accountId: platformAccount, since, timeoutMs: cfg.timeout_ms ?? DEFAULT_DM_READ_TIMEOUT_MS });
+        return outcome.ok ? { ok: true, data: outcome.messages } : fail(outcome.status, outcome.reason);
+      } catch (err) { return this.toFailure(ep, err); }
+    });
   }
 
   /**
@@ -1202,15 +1239,24 @@ export class McpXhsProvider implements XhsProvider {
     if (review) return review;
     const ready = this.dmSenderReady(accountId, cfg);
     if (typeof ready !== 'string') return ready;
-    const outcome = await this.runOnLane(ready, () =>
-      this.runDmSend({
+    const ep = this.requireAccountEndpoint(accountId);
+    if (!isEndpoint(ep)) return ep;
+    const tools = await this.tools(ep).catch(() => []);
+    if (!tools.some((tool) => tool.name === 'check_login_status')) return fail('UNAVAILABLE', 'DM sending requires check_login_status');
+    const outcome = await this.runOnLane(ep.lane, async () => {
+      try {
+        const login = await ep.client.callTool('check_login_status', {});
+        if (!parseLoginStatusText(login.text).logged_in) return fail('REQUIRES_AUTH', 'DM sending requires a fresh authenticated session');
+      } catch (err) { return this.toFailure(ep, err); }
+      return this.runDmSend({
         helperPath: cfg.helper_path,
         cookiesPath: join(cfg.data_dir, ready, 'cookies.json'),
         profileUrl: xhsProfileUrl(target),
         text: body,
         timeoutMs: cfg.timeout_ms ?? DEFAULT_DM_SEND_TIMEOUT_MS,
-      }),
-    );
+      });
+    });
+    if ('ok' in outcome) return outcome;
     if (outcome.state === 'sent' && outcome.message_id) {
       // The instance and the helper share one session: a fresh login state is safer than the cached one.
       this.clearLoginCache();
@@ -1245,7 +1291,7 @@ export class McpXhsProvider implements XhsProvider {
     try {
       accessSync(cfg.helper_path, fsConstants.X_OK);
     } catch {
-      return fail('UNAVAILABLE', `私信发送助手 ${cfg.helper_path} 不存在或不可执行（XHS_DM_SENDER）`);
+      return fail('UNAVAILABLE', `私信助手 ${cfg.helper_path} 不存在或不可执行`);
     }
     if (!existsSync(join(cfg.data_dir, instance, 'cookies.json'))) {
       return fail('REQUIRES_AUTH', `账号「${instance}」在本机没有登录会话文件，请先扫码登录后再发送私信`);
@@ -1254,8 +1300,7 @@ export class McpXhsProvider implements XhsProvider {
   }
 
   /** Run something on an instance's lane: a browser started by the helper must not overlap the instance's own calls. */
-  private runOnLane<T>(instance: string, fn: () => Promise<T>): Promise<T> {
-    const lane = `dm:${instance}`;
+  private runOnLane<T>(lane: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.lanes.get(lane) ?? Promise.resolve();
     const run = prev.then(fn);
     const tail = run.catch(() => undefined);

@@ -218,10 +218,12 @@ export function xhsProviderConfigFromEnv(env: Env): XhsProviderConfig {
     const binary = env.XHS_MCP_BIN?.trim();
     // Opt-in DM sending through the account's own session (tools/xhs-dm-send). Off unless a deployment sets it.
     const sender = env.XHS_DM_SENDER?.trim();
+    const reader = env.XHS_DM_READER?.trim();
+    if (reader && !dataDir) throw new ValidationError('XHS_MCP_DATA_DIR', 'required with XHS_DM_READER');
     if (helper && !dataDir) throw new ValidationError('XHS_MCP_DATA_DIR', 'required with XHS_LOGIN_HELPER: the instances’ state dir (<dir>/<instance>/cookies.json)');
     if (binary && !dataDir) throw new ValidationError('XHS_MCP_DATA_DIR', 'required with XHS_MCP_BIN: the instances’ state dir (<dir>/<instance>/{cookies.json,pid,port})');
     if (sender && !dataDir) throw new ValidationError('XHS_MCP_DATA_DIR', 'required with XHS_DM_SENDER: the session a DM is sent from is <dir>/<instance>/cookies.json');
-    if (dataDir && !helper && !binary && !sender)
+    if (dataDir && !helper && !binary && !sender && !reader)
       throw new ValidationError('XHS_LOGIN_HELPER', 'required with XHS_MCP_DATA_DIR: path of the built tools/xhs-visible-login binary (or set XHS_MCP_BIN to start instances from the console)');
     // On a server the login windows are opened by the login agent, as the instances' user (login-agent.ts).
     const agentDir = env.XHS_LOGIN_AGENT_DIR?.trim();
@@ -271,6 +273,12 @@ export function xhsProviderConfigFromEnv(env: Env): XhsProviderConfig {
         data_dir: resolvePath(dataDir),
         ...(timeoutMs === undefined ? {} : { timeout_ms: timeoutMs }),
       };
+    }
+    if (reader && dataDir) {
+      const timeout = env.XHS_DM_READ_TIMEOUT_MS?.trim();
+      const timeoutMs = timeout ? Number(timeout) : undefined;
+      if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647)) throw new ValidationError('XHS_DM_READ_TIMEOUT_MS', 'expected a positive bounded integer (ms)');
+      mcp.dm_reader = { helper_path: resolvePath(reader), data_dir: resolvePath(dataDir), ...(timeoutMs === undefined ? {} : { timeout_ms: timeoutMs }) };
     }
     // No env endpoints is valid (v3): account endpoints may come from xhs_accounts.mcp_endpoint_url through the
     // bootstrap's resolveEndpoint. Missing endpoints are reported per capability (UNAVAILABLE with the reason), never mocked.
