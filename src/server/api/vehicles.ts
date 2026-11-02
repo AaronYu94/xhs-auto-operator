@@ -52,6 +52,7 @@ export function registerVehicleRoutes(router: Router, runtime: ServerRuntime): v
       vehicles: listVehicleCards(ctx, dealerId, {
         include_archived: queryString(rc.query, 'include_archived') === '1',
         brand: queryString(rc.query, 'brand') ?? undefined,
+        series: queryString(rc.query, 'series') ?? undefined,
         model: queryString(rc.query, 'model') ?? undefined,
         model_year: queryString(rc.query, 'year') == null ? undefined : Number(queryString(rc.query, 'year')),
         query: queryString(rc.query, 'query') ?? undefined,

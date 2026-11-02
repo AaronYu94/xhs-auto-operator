@@ -105,7 +105,7 @@ function card(card_: VehicleCard, dealerId: string, query = '', archived = false
 }
 
 /** Keep configuration facts as leaves; a model/year heading never invents an aggregate quote. */
-function groupedCards(cards: VehicleCard[], dealerId: string, query: string, archived: boolean, filters: Record<string, string | undefined>): string {
+function modelCards(cards: VehicleCard[], dealerId: string, query: string, archived: boolean, filters: Record<string, string | undefined>): string {
   const models = new Map<string, VehicleCard[]>();
   for (const item of cards) {
     const key = vehicleIdentity(item.vehicle.brand, item.vehicle.model);
@@ -121,6 +121,20 @@ function groupedCards(cards: VehicleCard[], dealerId: string, query: string, arc
   }).join('');
 }
 
+/** Series is an optional extra level; unclassified cars keep the familiar model layout. */
+function groupedCards(cards: VehicleCard[], dealerId: string, query: string, archived: boolean, filters: Record<string, string | undefined>): string {
+  const groups = new Map<string, VehicleCard[]>();
+  for (const item of cards) {
+    const key = item.vehicle.series ? JSON.stringify([item.vehicle.brand, item.vehicle.series]) : '';
+    groups.set(key, [...(groups.get(key) ?? []), item]);
+  }
+  return [...groups.values()].map(group => {
+    const first = group[0]!.vehicle;
+    const body = modelCards(group, dealerId, query, archived, filters);
+    return first.series ? `<section class="veh-series-group">${sectionHead(`${first.brand_zh} · ${first.series}`)}${body}</section>` : body;
+  }).join('');
+}
+
 // ── list ─────────────────────────────────────────────────────────────────────
 
 const SOURCE_OF_TRUTH_HELP = [
@@ -132,7 +146,7 @@ const SOURCE_OF_TRUTH_HELP = [
 /** 表头说明 belongs behind the 「?」: the box itself only has to say what to paste. */
 const IMPORT_HELP = [
   '把 4S 店的价格表整列复制过来就行：第一行是表头，后面每行一款车。',
-  '表头这样写都认：品牌、车型、配置、年款、指导价、当前售价、动力形式、卖点、客户常用叫法、图片、描述。',
+  '表头这样写都认：品牌、系列（选填）、车型、配置、年款、指导价、当前售价、动力形式、卖点、客户常用叫法、图片、描述。',
   '同一个品牌 + 车型 + 配置 + 年款已经在列表里时，这次导入会更新它，不会多出一条重复的。',
 ];
 
@@ -149,7 +163,7 @@ function importForm(dealer: Dealer): string {
 }
 
 function addVehicleForm(dealer: Dealer, prefill?: {brand: string; model: string; year: number}): string {
-  return `<details class="vehicle-adder" id="vehicle-add"${prefill ? ' open' : ''}><summary class="btn btn-ghost btn-sm">添加车型</summary><form class="stack" data-api="/api/dealers/${esc(dealer.id)}/vehicles" data-success="车型已添加"><div class="fields"><label>品牌<select name="brand">${dealer.brands.map(b=>`<option${prefill && brandKey(prefill.brand)===brandKey(b) ? ' selected' : ''}>${esc(b)}</option>`).join('')}</select></label><label>车型<input name="model" required maxlength="40" value="${esc(prefill?.model ?? '')}"></label><label>配置 / 版本<input name="trim" required maxlength="60"></label><label>年款<input name="model_year" value="${prefill?.year ?? ''}" type="number" required min="1990" max="2100"></label><label>指导价（万元）<input name="msrp" type="number" data-type="wan" required min="0.0001" step="0.0001"></label><label>当前售价（万元）<input name="current_price" type="number" data-type="wan" data-optional min="0.0001" step="0.0001" placeholder="选填"></label></div><button class="btn btn-primary" type="submit">保存车型</button></form></details>`;
+  return `<details class="vehicle-adder" id="vehicle-add"${prefill ? ' open' : ''}><summary class="btn btn-ghost btn-sm">添加车型</summary><form class="stack" data-api="/api/dealers/${esc(dealer.id)}/vehicles" data-success="车型已添加"><div class="fields"><label>品牌<select name="brand">${dealer.brands.map(b=>`<option${prefill && brandKey(prefill.brand)===brandKey(b) ? ' selected' : ''}>${esc(b)}</option>`).join('')}</select></label><label>系列<span class="opt">选填</span><input name="series" maxlength="40" placeholder="未分类"></label><label>车型<input name="model" required maxlength="40" value="${esc(prefill?.model ?? '')}"></label><label>配置 / 版本<input name="trim" required maxlength="60"></label><label>年款<input name="model_year" value="${prefill?.year ?? ''}" type="number" required min="1990" max="2100"></label><label>指导价（万元）<input name="msrp" type="number" data-type="wan" required min="0.0001" step="0.0001"></label><label>当前售价（万元）<input name="current_price" type="number" data-type="wan" data-optional min="0.0001" step="0.0001" placeholder="选填"></label></div><button class="btn btn-primary" type="submit">保存车型</button></form></details>`;
 }
 
 export function vehiclesPage(env: PageEnv, rc: RequestContext): Reply {
@@ -161,9 +175,10 @@ export function vehiclesPage(env: PageEnv, rc: RequestContext): Reply {
   const query = queryString(rc.query, 'q') ?? '';
   const brand = queryString(rc.query, 'brand') ?? '';
   const model = queryString(rc.query, 'model') ?? '';
+  const series = queryString(rc.query, 'series') ?? '';
   const year = queryString(rc.query, 'year') ?? '';
   const scoped = (c: VehicleCard) => dealerCarries(dealer, c.vehicle.brand);
-  const all = listVehicleCards(ctx, dealer.id, { include_archived: showArchived, query: query || undefined });
+  const all = listVehicleCards(ctx, dealer.id, { include_archived: showArchived, query: query || undefined, series: series || undefined });
   // 「已归档」is a tab, not an addition: the archived view shows archived cards ONLY, never the live line-up again.
   const cards = (showArchived ? all.filter(c => c.archived) : all).filter(scoped).filter(c => (!brand || brandKey(c.vehicle.brand)===brandKey(brand)) && (!model || c.vehicle.model===model) && (!year || String(c.vehicle.model_year)===year));
   const choices = listVehicleCards(ctx, dealer.id, { include_archived: true }).filter(scoped);
@@ -172,9 +187,9 @@ export function vehiclesPage(env: PageEnv, rc: RequestContext): Reply {
   const prefill = lineup.assets.find(a => vehicleIdentity(a.brand, a.model, a.model_year) === vehicleIdentity(queryString(rc.query, 'add_brand') ?? '', queryString(rc.query, 'add_model') ?? '', Number(queryString(rc.query, 'add_year'))));
 
   const tab = (label: string, on: boolean, params: Record<string, string | undefined>) =>
-    `<a class="im-tab${on ? ' is-on' : ''}" href="${esc(href('/vehicles', { dealer: dealer.id, q: query || undefined, brand: brand || undefined, model: model || undefined, year: year || undefined, ...params }))}">${esc(label)}</a>`;
+    `<a class="im-tab${on ? ' is-on' : ''}" href="${esc(href('/vehicles', { dealer: dealer.id, q: query || undefined, brand: brand || undefined, series: series || undefined, model: model || undefined, year: year || undefined, ...params }))}">${esc(label)}</a>`;
 
-  const hasFilters = Boolean(query || brand || model || year);
+  const hasFilters = Boolean(query || brand || series || model || year);
   const empty = showArchived
     ? emptyState(hasFilters ? '归档里没有匹配的车型' : '还没有归档的车型。')
     : emptyState(hasFilters ? '没有匹配的车型' : '尚未登记车型的价格与库存资料。图片素材可独立用于内容生成。');
@@ -187,6 +202,7 @@ export function vehiclesPage(env: PageEnv, rc: RequestContext): Reply {
     <input type="hidden" name="dealer" value="${esc(dealer.id)}">
     ${showArchived ? '<input type="hidden" name="archived" value="1">' : ''}
     <select name="brand" aria-label="品牌"><option value="">全部品牌</option>${dealer.brands.map(b=>`<option value="${esc(b)}"${brandKey(b)===brandKey(brand)?' selected':''}>${esc(b)}</option>`).join('')}</select>
+    <select name="series" aria-label="系列"><option value="">全部系列</option>${[...new Set(choices.map(c => c.vehicle.series).filter((s): s is string => Boolean(s)))].map(s => `<option value="${esc(s)}"${series === s ? ' selected' : ''}>${esc(s)}</option>`).join('')}</select>
     <select name="model" aria-label="车型"><option value="">全部车型</option>${[...new Set(choices.map(c=>c.vehicle.model))].map(m=>`<option${model===m?' selected':''}>${esc(m)}</option>`).join('')}</select>
     <select name="year" aria-label="年款"><option value="">全部年款</option>${[...new Set(choices.map(c=>c.vehicle.model_year))].map(y=>`<option${year===String(y)?' selected':''}>${y}</option>`).join('')}</select>
     <input type="search" name="q" value="${esc(query)}" placeholder="搜车型、配置、卖点" aria-label="搜车型">
@@ -200,7 +216,7 @@ export function vehiclesPage(env: PageEnv, rc: RequestContext): Reply {
 ${hasFilters ? `<p role="status" class="small muted">匹配 ${cards.length} 条配置 · 门店总量不随搜索变化</p>` : ''}
 <a class="link small" href="${esc(href('/operations',{dealer:dealer.id}))}#new-plan">新建竞品寻客任务</a>
 ${importForm(dealer)}
-${cards.length === 0 ? empty : groupedCards(cards, dealer.id, query, showArchived, {brand: brand || undefined, model: model || undefined, year: year || undefined})}
+${cards.length === 0 ? empty : groupedCards(cards, dealer.id, query, showArchived, {brand: brand || undefined, series: series || undefined, model: model || undefined, year: year || undefined})}
 <div class="veh-library">${referenceLibrary(ctx, dealer)}</div>`;
 
   return renderPage(env, rc, {
@@ -239,6 +255,7 @@ function editForm(card_: VehicleCard): string {
   };
   return `<form class="stack" data-vehicle-editor data-api="/api/vehicles/${esc(veh.id)}" data-method="PATCH" data-success="车型已更新">
   <div class="fields">
+    <label><span>系列<span class="opt">选填</span></span><input name="series" value="${esc(veh.series ?? '')}" maxlength="40" placeholder="未分类"></label>
     <label><span>配置/版本</span><input type="text" name="trim" value="${esc(veh.trim)}" maxlength="60"></label>
     <label><span>年款</span><input type="number" name="model_year" value="${esc(veh.model_year)}" min="1990" max="2100"></label>
     <label><span>厂商指导价（万元）</span><input type="number" name="msrp" data-type="wan" value="${esc(veh.msrp / 10000)}" min="0.0001" step="0.0001"></label>
@@ -280,7 +297,7 @@ export function vehicleDetailPage(env: PageEnv, rc: RequestContext): Reply {
         .join('')}</ul>`
     : `<p class="muted small">${card_.inventory_recorded ? '已登记库存，当前没有可售现车。' : '未登记现车库存。请先补充库存记录，内容生成不会据此声称有现车。'}</p>`;
 
-  const body = `<nav class="toolbar" aria-label="车型导航"><a class="btn btn-ghost btn-sm" href="${esc(href('/vehicles', { dealer: dealer.id, brand: queryString(rc.query,'brand') ?? undefined, model: queryString(rc.query,'model') ?? undefined, year: queryString(rc.query,'year') ?? undefined, q: queryString(rc.query, 'q') ?? undefined, archived: queryString(rc.query, 'archived') ?? undefined }))}">返回车型列表</a></nav><div class="veh-detail">
+  const body = `<nav class="toolbar" aria-label="车型导航"><a class="btn btn-ghost btn-sm" href="${esc(href('/vehicles', { dealer: dealer.id, brand: queryString(rc.query,'brand') ?? undefined, series: queryString(rc.query,'series') ?? undefined, model: queryString(rc.query,'model') ?? undefined, year: queryString(rc.query,'year') ?? undefined, q: queryString(rc.query, 'q') ?? undefined, archived: queryString(rc.query, 'archived') ?? undefined }))}">返回车型列表</a></nav><div class="veh-detail">
   <div class="veh-hero">
     ${cover(card_, 'veh-hero-cover')}
     <div class="veh-hero-body">

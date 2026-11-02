@@ -1035,4 +1035,7 @@ CREATE TABLE workflow_signal_searches (
  PRIMARY KEY(workflow_run_id,signal_id,query_id)
 );
 ` },
+  { version: 22, name: 'vehicle_series', sql: `
+ALTER TABLE vehicles ADD COLUMN series TEXT DEFAULT NULL;
+` },
 ];

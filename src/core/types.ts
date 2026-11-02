@@ -628,6 +628,7 @@ export interface Vehicle {
   group_id: string;
   brand: string; // canonical, e.g. 'BMW'
   brand_zh: string; // e.g. '宝马'
+  series?: string | null; // optional human-defined series, independent of model identity
   model: string; // canonical, e.g. 'i3'
   model_zh: string; // e.g. 'i3'
   trim: string; // e.g. 'eDrive35L'

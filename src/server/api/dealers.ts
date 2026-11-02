@@ -55,6 +55,7 @@ export function exportDealerBrainBundle(ctx: AppContext, groupId: string): Deale
       brand_zh: x.brand_zh,
       model: x.model,
       model_zh: x.model_zh,
+      series: x.series ?? null,
       trim: x.trim,
       model_year: x.model_year,
       msrp: x.msrp,

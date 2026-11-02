@@ -133,3 +133,26 @@ it('adds a priced trim in place and keeps one edit and one shared material secti
     assert.doesNotMatch(detail,/车型图片素材 ·/);
   } finally {ctx.db.close();}
 });
+
+
+it('groups explicit series above model/year/trims and retains series navigation', () => {
+  const {ctx,hz,i3}=setup();
+  try {
+    const before=String(vehiclesPage(env(ctx),rc({dealer:hz})).html);
+    assert.doesNotMatch(before,/veh-series-group/);
+    updateVehicle(ctx,i3,{series:'A 系列'},'test');
+    const list=String(vehiclesPage(env(ctx),rc({dealer:hz,series:'A 系列'})).html);
+    assert.match(list,/veh-series-group/);
+    assert.match(list,/宝马 · A 系列/);
+    assert.match(list,/veh-model-group/);
+    assert.match(list,/年款 · 1 配置/);
+    assert.match(list,/name="series"/);
+    assert.doesNotMatch(list.split('veh-series-group')[1] ?? '',/530Li/);
+    const detail=String(vehicleDetailPage(env(ctx),rc({dealer:hz,series:'A 系列'},{id:i3})).html);
+    assert.match(detail,/series=A/);
+    assert.match(detail,/name="series" value="A 系列"/);
+    const missing=String(vehiclesPage(env(ctx),rc({dealer:hz,series:'不存在'})).html);
+    assert.match(missing,/没有匹配的车型/);
+    assert.match(missing,/清除搜索/);
+  } finally {ctx.db.close();}
+});

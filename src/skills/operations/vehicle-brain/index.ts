@@ -17,6 +17,7 @@
  * character-bigram overlap. There are no embeddings and no vector store — with a few dozen trims per store, the
  * catalog's own vocabulary is the index, and a deterministic match is auditable, which a nearest-neighbour hit is not.
  */
+import { vehicleSeries } from '../../../core/vehicle-series.ts';
 import type { AppContext } from '../../../app/context.ts';
 import { NotFoundError, PolicyError, ValidationError } from '../../../core/errors.ts';
 import { newId } from '../../../core/ids.ts';
@@ -142,6 +143,7 @@ export function buildVehicleCard(ctx: AppContext, dealerId: string, vehicle: Veh
 }
 
 export interface VehicleListOptions {
+  series?: string;
   include_archived?: boolean;
   model?: string;
   model_year?: number;
@@ -161,6 +163,7 @@ export function listVehicleCards(ctx: AppContext, dealerId: string, opts: Vehicl
   const canonicalBrand = (b: string) => matchKey(getBrandInfo(b)?.brand ?? b);
   const filtered = all.filter((veh) => {
     if (!dealer.brands.some(b => canonicalBrand(b) === canonicalBrand(veh.brand))) return false;
+    if (opts.series && matchKey(opts.series) !== matchKey(veh.series ?? '')) return false;
     if (opts.model && matchKey(opts.model) !== matchKey(veh.model) && matchKey(opts.model) !== matchKey(veh.model_zh)) return false;
     if (opts.model_year !== undefined && opts.model_year !== veh.model_year) return false;
     if (opts.brand && matchKey(opts.brand) !== matchKey(veh.brand) && matchKey(opts.brand) !== matchKey(veh.brand_zh)) return false;
@@ -200,6 +203,7 @@ function cardBlob(vehicle: Vehicle): string {
       vehicle.brand_zh,
       vehicle.model,
       vehicle.model_zh,
+      vehicle.series ?? '',
       vehicle.trim,
       `${vehicle.model_year}款`,
       ...vehicle.aliases,
@@ -430,6 +434,7 @@ const specsValidator = v.object({
 });
 
 export const vehiclePatchValidator = v.object({
+  series: v.optional(vehicleSeries),
   trim: v.optional(v.string({ min: 1, max: 60 })),
   model_year: v.optional(v.number({ int: true, min: 1990, max: 2100 })),
   msrp: v.optional(v.number({ int: true, min: 1, max: 100_000_000 })),
@@ -470,6 +475,7 @@ export function updateVehicle(ctx: AppContext, vehicleId: string, raw: unknown, 
   const vehicle = requireVehicle(ctx, vehicleId);
   const patch = vehiclePatchValidator(raw, 'body');
   const next: Partial<Vehicle> = {};
+  if (patch.series !== undefined) next.series = patch.series;
   if (patch.trim !== undefined) next.trim = patch.trim.trim();
   if (patch.model_year !== undefined) next.model_year = patch.model_year;
   if (patch.msrp !== undefined) next.msrp = patch.msrp;
@@ -531,6 +537,7 @@ export function restoreVehicle(ctx: AppContext, vehicleId: string, actor: string
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface VehicleImportRow {
+  series?: string | null;
   brand?: string;
   model?: string;
   trim?: string;
@@ -553,6 +560,9 @@ export interface VehicleImportResult {
 }
 
 const IMPORT_HEADERS: Record<string, keyof VehicleImportRow> = {
+  系列: 'series',
+  '系列（选填）': 'series',
+  series: 'series',
   品牌: 'brand',
   brand: 'brand',
   车型: 'model',
@@ -619,7 +629,7 @@ export function parseVehicleRows(text: string): VehicleImportRow[] {
     headers.forEach((key, i) => {
       if (!key) return;
       const value = (cells[i] ?? '').trim();
-      if (value) (row as Record<string, unknown>)[key] = value;
+      if (value || key === 'series') (row as Record<string, unknown>)[key] = value;
     });
     return row;
   });
@@ -684,6 +694,7 @@ export function importVehicles(
   rows.forEach((row, i) => {
     const line = i + 1;
     try {
+      const series = row.series === undefined ? undefined : vehicleSeries(row.series);
       const brand = String(row.brand ?? dealer.brands[0] ?? '').trim();
       const model = String(row.model ?? '').trim();
       const trim = String(row.trim ?? '').trim();
@@ -707,6 +718,7 @@ export function importVehicles(
       };
       if (existing) {
         const patch: Record<string, unknown> = { msrp };
+        if (series !== undefined) patch.series = series;
         if (extra.current_price !== undefined && extra.current_price !== null) patch.current_price = extra.current_price;
         if (extra.images.length > 0) patch.images = extra.images;
         if (extra.description) patch.description = extra.description;
@@ -722,6 +734,7 @@ export function importVehicles(
         dealerId,
         {
           brand,
+          series,
           model,
           trim,
           model_year: year,

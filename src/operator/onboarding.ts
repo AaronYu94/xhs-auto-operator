@@ -10,6 +10,7 @@
  * - getSetupStatus / requireReadyToRun: goals and manual workflow runs need ≥ 1 active account whose login was
  *   verified; providers without a login-session API (simulation, none) only need an active account.
  */
+import { vehicleSeries } from '../core/vehicle-series.ts';
 import type { AppContext } from '../app/context.ts';
 import { NotFoundError, PolicyError, ValidationError } from '../core/errors.ts';
 import { newId } from '../core/ids.ts';
@@ -266,6 +267,7 @@ export function addVehicle(ctx: AppContext, dealerId: string, raw: unknown, acto
   const dealer = getDealer(ctx, dealerId);
   const body = bodyObject(raw);
   const typedBrand = requiredText('品牌', 30)(body.brand, 'brand');
+  const series = vehicleSeries(body.series);
   const typedModel = requiredText('车型', 40)(body.model, 'model');
   const trim = requiredText('配置/版本名称', 60)(body.trim, 'trim');
   const modelYear = intField(body.model_year, 'model_year', '年款', 1990, 2100);
@@ -302,6 +304,7 @@ export function addVehicle(ctx: AppContext, dealerId: string, raw: unknown, acto
       brand_zh: brand.brand_zh,
       model,
       model_zh: modelZh,
+      series,
       trim,
       model_year: modelYear,
       msrp,

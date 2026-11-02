@@ -1,3 +1,4 @@
+import { vehicleSeries } from '../../../core/vehicle-series.ts';
 import type { AppContext } from '../../../app/context.ts';
 import { ValidationError } from '../../../core/errors.ts';
 import {
@@ -63,6 +64,7 @@ export interface DealerSeed {
 }
 
 export interface VehicleSeed {
+  series?: string | null;
   key: string;
   brand: string;
   brand_zh: string;
@@ -326,6 +328,7 @@ const bundleShape = v.object({
       brand_zh: text(),
       model: text(),
       model_zh: text(),
+      series: v.optional(vehicleSeries),
       trim: text(),
       model_year: v.number({ int: true, min: 1990, max: 2100 }),
       msrp: money,
@@ -610,6 +613,7 @@ export function importDealerBrain(ctx: AppContext, input: DealerBrainBundle, opt
         brand_zh: seed.brand_zh,
         model: seed.model,
         model_zh: seed.model_zh,
+        series: seed.series === undefined ? (existing?.series ?? null) : seed.series,
         trim: seed.trim,
         model_year: seed.model_year,
         msrp: seed.msrp,
