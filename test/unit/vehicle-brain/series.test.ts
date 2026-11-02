@@ -70,3 +70,30 @@ it('series filters never widen the dealer group or operating brands', () => {
     assert.equal(listVehicleCards(ctx,'other-dealer',{series:'A'}).length,0);
   } finally {ctx.db.close();}
 });
+
+
+it('import rejects non-carried existing brands without mutation and accepts canonical aliases', () => {
+  const ctx = createTestContext();
+  try {
+    const seed = loadDealerFixture(ctx);
+    const dealer = dealerIdByKey(seed,'hz-bmw');
+    const id = vehicleIdByKey(seed,'i3-edrive35l');
+    updateVehicle(ctx,id,{series:'Original'},'test');
+    const before = ctx.db.table('vehicles').require(id);
+    const row = {brand:'宝马',model:before.model,trim:before.trim,model_year:before.model_year,msrp:before.msrp,series:'Changed'};
+    ctx.db.table('dealers').update(dealer,{brands:['Other']});
+    const refused = importVehicles(ctx,dealer,[row,{...row,model:'NewModel'}],'test',addVehicle);
+    assert.equal(refused.updated,0);
+    assert.equal(refused.created,0);
+    assert.equal(refused.failed.length,2);
+    assert.match(refused.failed[0].reason,/不在门店经营品牌/);
+    assert.deepEqual(ctx.db.table('vehicles').require(id),before);
+    assert.equal(ctx.db.table('vehicles').findOne({model:'NewModel'}),undefined);
+    ctx.db.table('dealers').update(dealer,{brands:['BMW']});
+    const allowed = importVehicles(ctx,dealer,[row],'test',addVehicle);
+    assert.equal(allowed.updated,1);
+    assert.deepEqual(allowed.failed,[]);
+    assert.equal(allowed.vehicles[0].id,id);
+    assert.equal(allowed.vehicles[0].series,'Changed');
+  } finally {ctx.db.close();}
+});

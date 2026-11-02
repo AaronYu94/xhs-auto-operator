@@ -705,6 +705,9 @@ export function importVehicles(
       if (year === null) throw new ValidationError('model_year', '缺少年款');
       if (msrp === null) throw new ValidationError('msrp', '缺少厂商指导价');
       const canonical = getBrandInfo(brand)?.brand ?? brand;
+      if (!dealer.brands.some(b => matchKey(getBrandInfo(b)?.brand ?? b) === matchKey(canonical))) {
+        throw new ValidationError('brand', `品牌「${brand}」不在门店经营品牌（${dealer.brands.join('、')}）中，请先在门店信息里添加该品牌`);
+      }
       const existing = ctx.db
         .table('vehicles')
         .findMany({ group_id: dealer.group_id, model_year: year })
