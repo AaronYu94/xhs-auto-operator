@@ -221,6 +221,15 @@ export function xhsProviderConfigFromEnv(env: Env): XhsProviderConfig {
     // Opt-in DM sending through the account's own session (tools/xhs-dm-send). Off unless a deployment sets it.
     const sender = env.XHS_DM_SENDER?.trim();
     const reader = env.XHS_DM_READER?.trim();
+    const dmAgentSocket = env.XHS_DM_AGENT_SOCKET?.trim();
+    if (dmAgentSocket) {
+      const instances = env.XHS_DM_AGENT_INSTANCES?.split(',').map(value => value.trim());
+      if (!instances?.length || instances.some(value => !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value))) {
+        throw new ValidationError('XHS_DM_AGENT_INSTANCES', 'required with XHS_DM_AGENT_SOCKET: comma-separated safe instance names matching the agent allowlist');
+      }
+      mcp.dm_agent_socket = resolvePath(dmAgentSocket);
+      mcp.dm_agent_instances = [...new Set(instances)];
+    }
     if (reader && !dataDir) throw new ValidationError('XHS_MCP_DATA_DIR', 'required with XHS_DM_READER');
     if (helper && !dataDir) throw new ValidationError('XHS_MCP_DATA_DIR', 'required with XHS_LOGIN_HELPER: the instances’ state dir (<dir>/<instance>/cookies.json)');
     if (binary && !dataDir) throw new ValidationError('XHS_MCP_DATA_DIR', 'required with XHS_MCP_BIN: the instances’ state dir (<dir>/<instance>/{cookies.json,pid,port})');

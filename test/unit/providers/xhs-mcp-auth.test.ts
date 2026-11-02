@@ -1179,9 +1179,38 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
     const disabled = xhsProviderConfigFromEnv(base);
     assert.ok(disabled.kind === 'mcp');
     assert.equal(disabled.mcp.dm_agent_socket, undefined);
-    const enabled = xhsProviderConfigFromEnv({ ...base, XHS_DM_AGENT_SOCKET: ' ./data/dm.sock ' });
+    const enabled = xhsProviderConfigFromEnv({ ...base, XHS_DM_AGENT_SOCKET: ' ./data/dm.sock ', XHS_DM_AGENT_INSTANCES: ' slot3,slot3 ' });
     assert.ok(enabled.kind === 'mcp');
     assert.equal(enabled.mcp.dm_agent_socket, join(process.cwd(), 'data/dm.sock'));
+    assert.deepEqual(enabled.mcp.dm_agent_instances, ['slot3']);
+    for (const instances of [undefined, '', ' ', 'slot3,', '../slot3', 'slot.3']) {
+      assert.throws(() => xhsProviderConfigFromEnv({ ...base, XHS_DM_AGENT_SOCKET: '/run/dm.sock', XHS_DM_AGENT_INSTANCES: instances }), /XHS_DM_AGENT_INSTANCES/);
+    }
+    assert.throws(() => setup({}, { cfg: { dm_agent_socket: '/run/dm.sock' } }), /dm_agent_instances/);
+    for (const instances of [[], ['../slot3'], ['']]) {
+      assert.throws(() => setup({}, { cfg: { dm_agent_socket: '/run/dm.sock', dm_agent_instances: instances } }), /dm_agent_instances/);
+    }
+  });
+
+  it('non-allowlisted instances cannot advertise DM capabilities or invoke either helper', async () => {
+    const f = fixture();
+    let reads = 0;
+    const { provider, net } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, {
+      cfg: { dm_sender: f.cfg, dm_reader: f.cfg, dm_agent_socket: '/run/dm.sock', dm_agent_instances: ['slot3'] },
+      runDmSend: f.runner, runDmRead: async () => { reads++; throw new Error('must not run'); },
+    });
+    const report = await provider.capabilities('xhs-hz-i3');
+    for (const name of ['send_messages', 'receive_messages'] as const) {
+      assert.equal(report.capabilities[name].status, 'UNAVAILABLE');
+      assert.match(report.capabilities[name].reason, /未获私信执行服务授权/);
+    }
+    for (const result of [await provider.sendMessage('xhs-hz-i3', '5a5ad21f4eacab4fe4b19852', 'hello'), await provider.listInboundMessages('xhs-hz-i3', null)]) {
+      assert.ok(!result.ok && result.status === 'UNAVAILABLE');
+      assert.match(result.reason, /未获私信执行服务授权/);
+    }
+    assert.equal(net.count('get_my_profile'), 0);
+    assert.equal(f.requests.length, 0);
+    assert.equal(reads, 0);
   });
 
   it('missing or ordinary-file agent paths refuse both helpers before any session probe', async () => {
@@ -1189,7 +1218,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
     for (const socketPath of [join(f.dir, 'missing.sock'), f.helper]) {
       let reads = 0;
       const { provider, net } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, {
-        cfg: { dm_sender: f.cfg, dm_reader: f.cfg, dm_agent_socket: socketPath },
+        cfg: { dm_sender: f.cfg, dm_reader: f.cfg, dm_agent_socket: socketPath, dm_agent_instances: ['xhs-hz-i3'] },
         runDmSend: f.runner, runDmRead: async () => { reads++; throw new Error('must not run'); },
       });
       for (const result of [await provider.sendMessage('xhs-hz-i3', '5a5ad21f4eacab4fe4b19852', 'hello'), await provider.listInboundMessages('xhs-hz-i3', null)]) {
@@ -1210,7 +1239,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
     let reads = 0;
     let profile = text(JSON.stringify(MY_PROFILE));
     const { provider, net } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => profile } } }, {
-      cfg: { dm_sender: f.cfg, dm_reader: f.cfg, dm_agent_socket: socketPath }, runDmSend: f.runner,
+      cfg: { dm_sender: f.cfg, dm_reader: f.cfg, dm_agent_socket: socketPath, dm_agent_instances: ['xhs-hz-i3'] }, runDmSend: f.runner,
       runDmRead: async (req) => { reads++; return { ok: true, senderPlatformUserId: req.senderPlatformUserId, messages: [] }; },
     });
     try {
@@ -1247,7 +1276,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
       },
     });
     const { provider } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, {
-      cfg: { dm_reader: { ...f.cfg, data_dir: dataDir }, dm_agent_socket: socketPath },
+      cfg: { dm_reader: { ...f.cfg, data_dir: dataDir }, dm_agent_socket: socketPath, dm_agent_instances: ['xhs-hz-i3'] },
       resolveAccount: (id) => id === 'acc_internal' ? 'xhs-hz-i3' : null,
       resolveInboxPeers: (id) => { assert.equal(id, 'acc_internal'); return ['5a5ad21f4eacab4fe4b19852']; },
     });

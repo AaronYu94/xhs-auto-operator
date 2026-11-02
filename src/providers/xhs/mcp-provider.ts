@@ -1,5 +1,6 @@
+import { runDmReadViaAgent, runDmSendViaAgent } from './dm-agent.ts';
 import { DEFAULT_DM_READ_TIMEOUT_MS, runDmReadHelper, type DmReadRunner } from './dm-read.ts';
-import { constants as fsConstants, accessSync, existsSync } from 'node:fs';
+import { constants as fsConstants, accessSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Clock } from '../../core/clock.ts';
 import { DAY_MS } from '../../core/time.ts';
@@ -129,6 +130,10 @@ export interface McpProviderConfig {
   dm_sender?: McpDmSenderConfig;
   /** Independently configured v1 inbox reader; bundled Go probe is not compatible. */
   dm_reader?: McpDmSenderConfig;
+  /** Execute as the isolated session owner; console never reads cookie files. */
+  dm_agent_socket?: string;
+  /** Same instance allowlist as the isolated agent; gates capabilities before send reservation. */
+  dm_agent_instances?: string[];
 }
 
 export interface McpDmSenderConfig {
@@ -274,6 +279,8 @@ const configV = v.object({
       token: v.string({ min: 1 }),
     }),
   ),
+  dm_agent_socket: v.optional(v.string({ min: 1 })),
+  dm_agent_instances: v.optional(v.array(v.string({ pattern: /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/ }), { min: 1 })),
   dm_reader: v.optional(
     v.object({ helper_path: v.string({ min: 1 }), data_dir: v.string({ min: 1 }), timeout_ms: v.optional(v.number({ int: true, min: 1, max: 2_147_483_647 })) }),
   ),
@@ -783,6 +790,9 @@ export class McpXhsProvider implements XhsProvider {
   constructor(clock: Clock, cfg: McpProviderConfig, fetchOrOptions?: typeof fetch | McpProviderOptions) {
     this.clock = clock;
     this.cfg = configV(cfg, 'mcp') as McpProviderConfig;
+    if (this.cfg.dm_agent_socket && !this.cfg.dm_agent_instances?.length) {
+      throw new ValidationError('mcp.dm_agent_instances', 'required with dm_agent_socket');
+    }
     // One instance per managed account: a shared endpoint would run account actions in another account's session.
     for (const [account, ep] of Object.entries(this.cfg.account_endpoints)) {
       const norm = normalizeEndpointUrl(ep.url);
@@ -817,8 +827,8 @@ export class McpXhsProvider implements XhsProvider {
       }
     }
     this.runLocalInstance = options.startLocalInstance ?? startLocalInstanceProcess;
-    this.runDmSend = options.runDmSend ?? runDmSendHelper;
-    this.runDmRead = options.runDmRead ?? runDmReadHelper;
+    this.runDmSend = options.runDmSend ?? (this.cfg.dm_agent_socket ? req => runDmSendViaAgent(this.cfg.dm_agent_socket!, req) : runDmSendHelper);
+    this.runDmRead = options.runDmRead ?? (this.cfg.dm_agent_socket ? req => runDmReadViaAgent(this.cfg.dm_agent_socket!, req) : runDmReadHelper);
     this.resolveInboxPeers = options.resolveInboxPeers ?? (() => []);
     this.probePort = options.probePort ?? probePortFree;
     const visibleLogin: XhsVisibleLoginApi | undefined = this.cfg.visible_login
@@ -1313,6 +1323,9 @@ export class McpXhsProvider implements XhsProvider {
   private dmSenderReady(accountId: string, cfg: McpDmSenderConfig): string | ProviderFailure {
     const instance = this.instanceName(accountId);
     if (typeof instance !== 'string') return instance;
+    if (this.cfg.dm_agent_socket && !this.cfg.dm_agent_instances?.includes(instance)) {
+      return fail('UNAVAILABLE', `账号实例「${instance}」未获私信执行服务授权`);
+    }
     const ep = this.requireAccountEndpoint(accountId);
     if (!isEndpoint(ep)) return ep;
     if (this.isRednoteEndpoint(ep.url)) return fail('UNAVAILABLE', 'Rednote 测试账号仅支持资料读取，不支持发送私信');
@@ -1323,6 +1336,13 @@ export class McpXhsProvider implements XhsProvider {
       accessSync(cfg.helper_path, fsConstants.X_OK);
     } catch {
       return fail('UNAVAILABLE', `私信助手 ${cfg.helper_path} 不存在或不可执行`);
+    }
+    if (this.cfg.dm_agent_socket) {
+      try {
+        if (!statSync(this.cfg.dm_agent_socket).isSocket()) return fail('UNAVAILABLE', '私信执行服务尚未就绪');
+        accessSync(this.cfg.dm_agent_socket, fsConstants.R_OK | fsConstants.W_OK);
+      } catch { return fail('UNAVAILABLE', '私信执行服务暂时不可用'); }
+      return instance;
     }
     if (!existsSync(join(cfg.data_dir, instance, 'cookies.json'))) {
       return fail('REQUIRES_AUTH', `账号「${instance}」在本机没有登录会话文件，请先扫码登录后再发送私信`);
