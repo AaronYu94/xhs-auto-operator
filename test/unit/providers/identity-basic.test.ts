@@ -100,3 +100,17 @@ it('accepts responsive sidebar duplicates only when every link resolves to the s
     assert.equal(result.link, '');
   }
 });
+
+it('failure-only projection reports counts without identity values, URL queries, or raw page state', () => {
+  const failure = /const identityFailureScript = `([\s\S]*?)`/.exec(source)![1];
+  const secret = 'SECRET_MUST_NOT_LEAK';
+  const links = [own, {...own, href: expected + '?token=' + secret}];
+  const output = runInNewContext(`(${failure})()`, {
+    URL, location: {origin: 'https://www.rednote.com', pathname: '/explore'},
+    document: {readyState: 'complete', querySelectorAll: () => links},
+    window: {__INITIAL_STATE__: {user: {userInfo: {...info, token: secret}}}},
+  });
+  assert.equal(output.includes(secret), false);
+  assert.equal(output.includes(uid), false);
+  assert.deepEqual(JSON.parse(output), {readyState: 'complete', origin: 'https://www.rednote.com', pathKind: 'explore', ownLinks: 2, uniqueOwnUIDs: 1, foreignLinks: 0, invalidLinks: 0});
+});

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -100,6 +101,9 @@ func TestIdentityUnavailableIsBoundedAndCancellationStopsFallback(t *testing.T) 
 			if script == identityLinkScript {
 				return testIdentityLink, nil
 			}
+			if script == identityFailureScript {
+				return `{}`, nil
+			}
 			reads++
 			return "", nil
 		}, func(context.Context) error {
@@ -136,5 +140,29 @@ func TestIdentityDoesNotReuseDisappearedNavigation(t *testing.T) {
 	}, func(context.Context) error { return nil })
 	if err == nil || navigations != 1 {
 		t.Fatal("reused stale own navigation")
+	}
+}
+
+func TestIdentityFailureDiagnosticsDoNotExposeRawErrorsOrPageValues(t *testing.T) {
+	_, err := readMyIdentity(context.Background(), testIdentityOrigin, func(string) error { return nil }, func(script string, args ...any) (string, error) {
+		if script == identityFailureScript {
+			return `{"readyState":"complete","origin":"https://secret.example/token","pathKind":"SECRET","ownLinks":2,"uniqueOwnUIDs":1,"secret":"SECRET"}`, nil
+		}
+		return "", fmt.Errorf("SECRET cookies or CDP URL")
+	}, func(context.Context) error { return nil })
+	if err == nil || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "secret.example") {
+		t.Fatalf("unsafe diagnostic: %v", err)
+	}
+	for _, want := range []string{`"link_reads":40`, `"link_transport":40`, `"readyState":"complete"`, `"origin":"other"`, `"ownLinks":2`, `"uniqueOwnUIDs":1`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("missing %s in %v", want, err)
+		}
+	}
+}
+
+func TestIdentityFailureDiagnosticProjectionErrorIsCategorized(t *testing.T) {
+	err := identityUnavailable("unavailable", map[string]int{"link_empty": 40}, func(string, ...any) (string, error) { return "", context.DeadlineExceeded })
+	if !strings.Contains(err.Error(), `"snapshotError":"deadline"`) {
+		t.Fatal(err)
 	}
 }

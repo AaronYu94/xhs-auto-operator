@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/go-rod/rod"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/xpzouying/xiaohongshu-mcp/xiaohongshu"
 	"net/url"
@@ -45,6 +47,78 @@ const identityBasicScript = `(expected, currentUserOnly = false) => {
 }`
 
 var identityPath = regexp.MustCompile(`^/user/profile/([a-f0-9]{24})/?$`)
+
+// Failure-only projection: never return URLs, UIDs, page state or error text.
+const identityFailureScript = `() => {
+ const allowed=['https://www.rednote.com','https://www.xiaohongshu.com'].includes(location.origin);
+ const own=[...document.querySelectorAll('.main-container .user a[href]')].filter(a=>a.textContent.trim()==='我');
+ const ids=new Set();let foreign=0,invalid=0;
+ for(const a of own.slice(0,100)){try{const u=new URL(a.href),m=u.pathname.match(/^\/user\/profile\/([a-f0-9]{24})\/?$/);if(u.origin!==location.origin)foreign++;else if(m)ids.add(m[1]);else invalid++;}catch{invalid++;}}
+ return JSON.stringify({readyState:document.readyState,origin:allowed?location.origin:'other',pathKind:['/','/explore','/explore/'].includes(location.pathname)?'explore':/^\/user\/profile\/[a-f0-9]{24}\/?$/.test(location.pathname)?'profile':'other',ownLinks:Math.min(own.length,100),uniqueOwnUIDs:ids.size,foreignLinks:foreign,invalidLinks:invalid});
+}`
+
+type identityFailureSnapshot struct {
+	ReadyState    string `json:"readyState"`
+	Origin        string `json:"origin"`
+	PathKind      string `json:"pathKind"`
+	OwnLinks      int    `json:"ownLinks"`
+	UniqueOwnUIDs int    `json:"uniqueOwnUIDs"`
+	ForeignLinks  int    `json:"foreignLinks"`
+	InvalidLinks  int    `json:"invalidLinks"`
+}
+
+func identityErrorCategory(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "deadline"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "canceled"
+	}
+	var js *rod.EvalError
+	if errors.As(err, &js) {
+		return "javascript"
+	}
+	return "transport"
+}
+
+func identityUnavailable(reason string, counts map[string]int, eval func(string, ...any) (string, error)) error {
+	diagnostic := struct {
+		Counts        map[string]int           `json:"counts"`
+		Snapshot      *identityFailureSnapshot `json:"snapshot,omitempty"`
+		SnapshotError string                   `json:"snapshotError,omitempty"`
+	}{Counts: counts}
+	raw, err := eval(identityFailureScript)
+	if err != nil {
+		diagnostic.SnapshotError = identityErrorCategory(err)
+	} else {
+		var snapshot identityFailureSnapshot
+		if json.Unmarshal([]byte(raw), &snapshot) != nil {
+			diagnostic.SnapshotError = "invalid_projection"
+		} else {
+			// Constrain even the failure projection before putting it in an MCP error.
+			if snapshot.ReadyState != "loading" && snapshot.ReadyState != "interactive" && snapshot.ReadyState != "complete" {
+				snapshot.ReadyState = "unknown"
+			}
+			if snapshot.Origin != "https://www.xiaohongshu.com" && snapshot.Origin != "https://www.rednote.com" {
+				snapshot.Origin = "other"
+			}
+			if snapshot.PathKind != "explore" && snapshot.PathKind != "profile" {
+				snapshot.PathKind = "other"
+			}
+			for _, n := range []*int{&snapshot.OwnLinks, &snapshot.UniqueOwnUIDs, &snapshot.ForeignLinks, &snapshot.InvalidLinks} {
+				if *n < 0 {
+					*n = 0
+				}
+				if *n > 100 {
+					*n = 100
+				}
+			}
+			diagnostic.Snapshot = &snapshot
+		}
+	}
+	data, _ := json.Marshal(diagnostic)
+	return fmt.Errorf("%s (diagnostic=%s)", reason, data)
+}
 
 func identityUID(link, origin string) (string, error) {
 	parsed, err := url.Parse(link)
@@ -104,8 +178,21 @@ func readMyIdentity(ctx context.Context, origin string, navigate func(string) er
 		return nil, err
 	}
 	var link string
+	counts := map[string]int{}
+	read := func(kind, script string, args ...any) (string, error) {
+		r, err := eval(script, args...)
+		counts[kind+"_reads"]++
+		if err != nil {
+			counts[kind+"_"+identityErrorCategory(err)]++
+		} else if r == "" {
+			counts[kind+"_empty"]++
+		} else {
+			counts[kind+"_present"]++
+		}
+		return r, err
+	}
 	for i := 0; i < 40; i++ {
-		r, err := eval(identityLinkScript)
+		r, err := read("link", identityLinkScript)
 		link = ""
 		if err == nil {
 			link = r
@@ -115,7 +202,7 @@ func readMyIdentity(ctx context.Context, origin string, navigate func(string) er
 			if err != nil {
 				return nil, err
 			}
-			raw, err := eval(identityBasicScript, link, true)
+			raw, err := read("current", identityBasicScript, link, true)
 			if err == nil && raw != "" {
 				return decodeIdentity(raw, uid)
 			}
@@ -125,7 +212,7 @@ func readMyIdentity(ctx context.Context, origin string, navigate func(string) er
 		}
 	}
 	if link == "" {
-		return nil, fmt.Errorf("signed-in own-profile identity unavailable")
+		return nil, identityUnavailable("signed-in own-profile identity unavailable", counts, eval)
 	}
 	uid, err := identityUID(link, origin)
 	if err != nil {
@@ -135,7 +222,7 @@ func readMyIdentity(ctx context.Context, origin string, navigate func(string) er
 		return nil, err
 	}
 	for i := 0; i < 60; i++ {
-		r, err := eval(identityBasicScript, link, false)
+		r, err := read("profile", identityBasicScript, link, false)
 		if err == nil && r != "" {
 			return decodeIdentity(r, uid)
 		}
@@ -143,7 +230,7 @@ func readMyIdentity(ctx context.Context, origin string, navigate func(string) er
 			return nil, err
 		}
 	}
-	return nil, fmt.Errorf("account basic identity unavailable")
+	return nil, identityUnavailable("account basic identity unavailable", counts, eval)
 }
 
 func registerIdentityTool(server *mcp.Server, app *AppServer) {
