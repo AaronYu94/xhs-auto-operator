@@ -21,7 +21,6 @@ import { getScoringConfig, updateScoringConfig } from '../../skills/acquisition/
 import {
   buildLeadCard,
   getLeadDetail,
-  getLeadInbox,
   type AnalyticsFilters,
   type LeadCard,
 } from '../../skills/operations/analytics/index.ts';
@@ -29,6 +28,9 @@ import { recordConversion, reopenLead, suppressContact, transitionLead } from '.
 import { qualifyLead } from '../../skills/sales/qualification/index.ts';
 import { queryEnum, queryString, type RequestContext, type Router } from '../http.ts';
 import type { ServerRuntime } from '../runtime.ts';
+import { getTaskLeadResults } from '../lead-task-results.ts';
+import { normalizeFilters, leadScope } from '../../skills/operations/analytics/filters.ts';
+import type { SqlParam } from '../../db/database.ts';
 import { json, likePattern, paging, readBody, requireDealer, requireRow } from './common.ts';
 
 export interface LeadCardView extends LeadCard {
@@ -45,6 +47,10 @@ export interface InboxQuery {
   actor_type?: (typeof ACTOR_TYPES)[number];
   /** hide closed leads (LOST / WON) unless a stage was asked for explicitly; default true */
   open_only?: boolean;
+  workflow_run_id?: string;
+  goal_id?: string;
+  discovered_from?: string;
+  discovered_to?: string;
   limit: number;
   offset: number;
 }
@@ -54,63 +60,49 @@ const view = (ctx: AppContext, card: LeadCard, lead?: Lead): LeadCardView => {
   return { ...card, data_mode: row?.data_mode ?? 'unknown', actor_type: row?.actor_type ?? null };
 };
 
-/**
- * Inbox with the analytics filters plus console extras (free text, data provenance, actor type). Extras are
- * answered straight from the leads table; analytics-only filters (brand/model/location/account/source/dates) use
- * getLeadInbox. When both kinds are combined the analytics result (max 500 cards) is filtered in memory.
- */
-export function leadInbox(ctx: AppContext, q: InboxQuery): LeadCardView[] {
-  const f = q.filters;
-  const analyticsOnly = Boolean(f.account_id || f.brand || f.model || f.location || f.source_type || f.from || f.to);
-  const extras = Boolean(q.q || q.data_mode || q.actor_type);
-  if (!extras) {
-    return getLeadInbox(ctx, { ...f, dealer_id: q.dealer_id, tier: q.tier, open_only: q.open_only !== false, limit: q.limit, offset: q.offset }).map((c) => view(ctx, c));
+/** All inbox predicates and totals share one parameterized scope before pagination. */
+export function leadInbox(ctx: AppContext, q: InboxQuery, counts?: { total: number }): LeadCardView[] {
+  const f = normalizeFilters(ctx, { ...q.filters, dealer_id: q.dealer_id });
+  const scope = leadScope(f, 'l');
+  const where = [scope.sql];
+  const params: SqlParam[] = [...scope.params];
+  const add = (sql: string, ...values: SqlParam[]) => { where.push(sql); params.push(...values); };
+  if (q.tier) add('l.tier = ?', q.tier);
+  if (!f.stage && q.open_only !== false) add("l.stage NOT IN ('LOST','WON')");
+  if (q.data_mode) add('l.data_mode = ?', q.data_mode);
+  if (q.actor_type) add('l.actor_type = ?', q.actor_type);
+  if (f.from) add('l.last_signal_at >= ?', f.from);
+  if (f.to) add('l.last_signal_at < ?', f.to);
+  const dates = normalizeFilters(ctx, { dealer_id: q.dealer_id, from: q.discovered_from, to: q.discovered_to });
+  if (dates.from) add('l.created_at >= ?', dates.from);
+  if (dates.to) add('l.created_at < ?', dates.to);
+  if (q.workflow_run_id) {
+    const ids = getTaskLeadResults(ctx, q.dealer_id, q.workflow_run_id).lead_ids;
+    add(ids.length ? `l.id IN (${ids.map(() => '?').join(',')})` : '0', ...ids);
   }
-  if (analyticsOnly) {
-    const needle = q.q?.toLowerCase();
-    return getLeadInbox(ctx, { ...f, dealer_id: q.dealer_id, tier: q.tier, open_only: q.open_only !== false, limit: 500, offset: 0 })
-      .map((c) => view(ctx, c))
-      .filter((c) => (!q.data_mode || c.data_mode === q.data_mode) && (!q.actor_type || c.actor_type === q.actor_type))
-      .filter((c) => !needle || `${c.username} ${c.original_signal} ${c.model_label} ${c.location_label}`.toLowerCase().includes(needle))
-      .slice(q.offset, q.offset + q.limit);
-  }
-  const where: string[] = ['dealer_id = ?'];
-  const params: (string | number)[] = [q.dealer_id];
-  if (q.data_mode) {
-    where.push('data_mode = ?');
-    params.push(q.data_mode);
-  }
-  if (q.actor_type) {
-    where.push('actor_type = ?');
-    params.push(q.actor_type);
-  }
-  if (f.stage) {
-    where.push('stage = ?');
-    params.push(f.stage);
-  } else if (q.open_only !== false) {
-    // closed leads (e.g. the ones the LLM screen rejected) stay in the database and in the funnel stats, but the
-    // inbox is the work list: they are shown only when asked for (?closed=1 or a stage filter).
-    where.push("stage NOT IN ('LOST', 'WON')");
-  }
-  if (q.tier) {
-    where.push('tier = ?');
-    params.push(q.tier);
+  if (q.goal_id) {
+    const goal = ctx.db.table('operator_goals').get(q.goal_id);
+    if (!goal || goal.dealer_id !== q.dealer_id) throw new ValidationError('goal_id', '目标不属于当前门店');
+    const ids = [...new Set(ctx.db.table('workflow_runs').findMany({ dealer_id: q.dealer_id, goal_id: q.goal_id }).flatMap(run => getTaskLeadResults(ctx, q.dealer_id, run.id).lead_ids))];
+    add(ids.length ? `l.id IN (${ids.map(() => '?').join(',')})` : '0', ...ids);
   }
   if (q.q) {
     const like = likePattern(q.q);
-    where.push(
-      "(username LIKE ? ESCAPE '\\' OR platform_user_id = ? OR intent LIKE ? ESCAPE '\\' OR id IN (SELECT lead_id FROM lead_signals WHERE content LIKE ? ESCAPE '\\' OR post_title LIKE ? ESCAPE '\\'))",
-    );
-    params.push(like, q.q, like, like, like);
+    add("(l.username LIKE ? ESCAPE '\\' OR l.platform_user_id = ? OR l.intent LIKE ? ESCAPE '\\' OR l.id IN (SELECT lead_id FROM lead_signals WHERE content LIKE ? ESCAPE '\\' OR post_title LIKE ? ESCAPE '\\'))", like, q.q, like, like, like);
   }
-  const rows = ctx.db.table('leads').query(where.join(' AND '), params, { orderBy: 'score DESC, last_signal_at DESC', limit: q.limit, offset: q.offset });
-  return rows.map((lead) => view(ctx, buildLeadCard(ctx, lead), lead));
+  if (counts) counts.total = Number(ctx.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM leads l WHERE ${where.join(' AND ')}`, ...params)?.n ?? 0);
+  return ctx.db.all(`SELECT l.* FROM leads l WHERE ${where.join(' AND ')} ORDER BY l.score DESC,l.last_signal_at DESC,l.id ASC LIMIT ? OFFSET ?`, ...params, q.limit, q.offset)
+    .map(row => { const lead = ctx.db.table('leads').decode(row); return view(ctx, buildLeadCard(ctx, lead), lead); });
 }
 
 export function inboxQueryFrom(rc: RequestContext, dealerId: string): InboxQuery {
   const { limit, offset } = paging(rc, 50, 500);
   return {
     dealer_id: dealerId,
+    workflow_run_id: queryString(rc.query, 'workflow_run_id'),
+    goal_id: queryString(rc.query, 'goal_id'),
+    discovered_from: queryString(rc.query, 'discovered_from'),
+    discovered_to: queryString(rc.query, 'discovered_to'),
     filters: {
       dealer_id: dealerId,
       account_id: queryString(rc.query, 'account_id'),
@@ -152,7 +144,9 @@ export function registerLeadRoutes(router: Router, runtime: ServerRuntime): void
   router.get('/api/leads', (rc) => {
     const dealerId = requireDealer(ctx, queryString(rc.query, 'dealer_id') ?? queryString(rc.query, 'dealer') ?? '');
     const q = inboxQueryFrom(rc, dealerId);
-    return json({ leads: leadInbox(ctx, q), limit: q.limit, offset: q.offset });
+    const counts = { total: 0 };
+    const leads = leadInbox(ctx, q, counts);
+    return json({ leads, total: counts.total, limit: q.limit, offset: q.offset });
   });
 
   router.get('/api/leads/:id', (rc) => {

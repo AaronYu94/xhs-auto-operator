@@ -1477,6 +1477,7 @@ export interface WorkerTask {
 }
 
 export interface EntityMap {
+  workflow_signal_hits: { id: string; workflow_run_id: string; signal_id: string; dealer_id: string; is_new: number | null; observed_at: string };
   workers: WorkerRecord;
   worker_account_grants: WorkerAccountGrant;
   worker_tasks: WorkerTask;

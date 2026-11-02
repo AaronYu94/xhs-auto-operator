@@ -83,7 +83,7 @@ Persisted effects:
 - **Idempotency:** a comment signal is unique by `public_comment_id` (global DB index); a post signal by
   `(lead_id, public_post_id)`; every other signal by `(lead_id, source_type, public_post_id, normalizeText(content))`.
   A duplicate returns `{signal: null, duplicate: true, created: false, merged: false, stage_changes: []}` and writes
-  nothing (no score row, event or decision).
+  no score row, event or decision; it may add an idempotent task observation.
 - **Identity integrity:** referenced `public_posts` / `public_comments` must exist (`NotFoundError`); a comment (or a
   `post`-sourced note) authored by another user, or a comment already attached to a different lead of the same group →
   `PolicyError('signal_identity_conflict')`; a comment id not belonging to the given post → `ValidationError`.
@@ -162,3 +162,10 @@ profile-note signals, conversation (C3) for `reply` signals, manual import.
   provenance filled from the stored comment; stale IP-verified evidence dropped on a cross-province re-route.
 
 Run: `node --test test/unit/dedup/*.test.ts`
+
+## Task observation provenance
+
+When a valid current workflow/search run belongs to the evaluated dealer, every stored or duplicate signal
+records an idempotent `workflow_signal_hits` association in the same transaction. The explicit creation flag
+marks only actual lead insertion and survives same-run retries. Duplicate API results still return `signal:null`;
+no first-touch attribution or signal row is overwritten. Historical unknown creation attribution stays unknown.

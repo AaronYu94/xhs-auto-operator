@@ -47,14 +47,15 @@ describe('inbox avatars', () => {
     assert.match(html, /who%3Daccount/, 'the owning account avatar is shown too');
   });
 
-  it('falls back to the first character of the name when the platform showed no avatar', () => {
+  it('shows a neutral fallback and the customer name when the platform showed no avatar', () => {
     const ctx = createTestContext();
     const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
     const lead = seedLead(ctx, { dealer_id: dealerId, platform_user_id: 'faceless' });
     ctx.db.table('leads').update(lead.id, { username: '路人甲' });
 
     const html = render(ctx, dealerId);
-    assert.match(html, /<span class="avatar" aria-hidden="true">路<\/span>/);
+    assert.match(html, /<span class="avatar" aria-hidden="true"><svg[^>]*class="avatar-fallback"/);
+    assert.match(html, /路人甲/);
     assert.doesNotMatch(html, /media\/xhs-image/, 'no image is invented for a lead without an avatar');
   });
 });

@@ -1057,3 +1057,18 @@ visible scope correction rather than dropping the category or model. Brand/categ
 models also requires correction. Named-category query texts include the energy category, and fuel competitors are
 excluded. Detectable unresolved explicit brand intent, including ordinary `浙江未收录品牌客户`, raises a Chinese scope
 clarification before fallback; plain geographic goals and references to 本店品牌 remain valid generic goals.
+
+### Task lead attribution (console)
+
+`getTaskLeadResults(ctx, dealerId, workflowRunId)` in `src/server/lead-task-results.ts` returns
+`{ lead_ids, new_lead_ids, repeated_lead_ids, unattributed_count }`. Run/goal membership is store-validated.
+`workflow_signal_hits` records each run/signal pair once inside dedup's synchronous transaction, including exact
+signal duplicates; creation attribution is preserved on subsequent hits. First-touch query/search fields never change.
+Historical signal/search-run links and exact `discover.leads_touched` output prove membership; unknown historical
+creation attribution contributes to `unattributed_count`, never new/repeated. Present lead ownership gates access
+if a lead moved stores. Recently cached notes skipped without ingestion remain skipped, not repeated-customer claims.
+
+`/leads` and `/api/leads` accept `workflow_run_id`, `goal_id`, `discovered_from`, `discovered_to`.
+Discovered bounds are dealer-local dates, inclusive days converted to half-open UTC bounds on `leads.created_at`;
+existing `from/to` retain last-signal semantics. Every predicate applies before pagination; API `total` and page
+counts use that same predicate. Task links include closed leads and retain scope through detail/return navigation.

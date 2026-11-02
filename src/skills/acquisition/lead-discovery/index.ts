@@ -1045,7 +1045,7 @@ export async function runDiscovery(ctx: AppContext, input: DiscoveryInput, onPro
   const queries = selectQueriesToRun(ctx, dealer.id, req.max_queries ?? DEFAULT_MAX_QUERIES, req.goal_id ?? null, queryIds);
   // Persist before the first provider call: later edits to goals, catalog or query rows cannot rewrite this run's scope.
   ctx.audit.event({ actor: ACTOR, action: 'discovery.scope_selected', entity_type: 'dealer', entity_id: dealer.id,
-    details: { goal_id: req.goal_id ?? null, search_area: searchArea,
+    details: { workflow_run_id: ctx.runId, goal_id: req.goal_id ?? null, search_area: searchArea,
       query_ids: queries.map((q) => q.id), queries: queries.map((q) => ({ query_id: q.id, text: q.text })) } });
   if (queries.length === 0) {
     const blocked: DiscoveryBlock = { status: 'UNAVAILABLE', reason: NO_QUERIES_REASON, query_id: null };

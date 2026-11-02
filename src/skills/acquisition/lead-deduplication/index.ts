@@ -846,6 +846,14 @@ type TxOutcome =
  * one transaction; then re-score, pick the primary signal, advance CANDIDATE / QUALIFIED (never demote, never for
  * suppressed users or non-purchase signals), record decisions and refresh the next action.
  */
+function recordTaskHit(ctx: AppContext, dealerId: string, signalId: string, created: boolean, searchRunId?: string | null): void {
+  const search = searchRunId ? ctx.db.table('search_runs').get(searchRunId) : undefined;
+  const runId = search?.workflow_run_id ?? ctx.runId;
+  const run = runId ? ctx.db.table('workflow_runs').get(runId) : undefined;
+  if (!run || run.dealer_id !== dealerId || (search && search.dealer_id !== dealerId)) return;
+  ctx.db.run('INSERT OR IGNORE INTO workflow_signal_hits (id,workflow_run_id,signal_id,dealer_id,is_new,observed_at) VALUES (?,?,?,?,?,?)', `${run.id}:${signalId}`, run.id, signalId, dealerId, created ? 1 : 0, ctx.clock.iso());
+}
+
 export function upsertLeadFromSignal(ctx: AppContext, input: UpsertLeadInput): UpsertLeadResult {
   const req = upsertLeadInputValidator(input, 'input');
   const { identity } = req;
@@ -901,7 +909,10 @@ export function upsertLeadFromSignal(ctx: AppContext, input: UpsertLeadInput): U
       });
 
     const lookup = findExistingSignal(ctx, existing, groupId, signal);
-    if (existing && lookup.duplicate) return { kind: 'duplicate', lead: existing };
+    if (existing && lookup.duplicate) {
+      recordTaskHit(ctx, dealer.id, lookup.duplicate.id, false, signal.search_run_id);
+      return { kind: 'duplicate', lead: existing };
+    }
 
     const suppression: ContactSuppression | null = isSuppressed(ctx, userId, PLATFORM);
     let lead: Lead;
@@ -1071,6 +1082,7 @@ export function upsertLeadFromSignal(ctx: AppContext, input: UpsertLeadInput): U
     if (dealerMatch?.moved) patch.dealer_id = dealer.id;
     lead = leads.update(lead.id, patch);
 
+    recordTaskHit(ctx, dealer.id, stored.id, created, signal.search_run_id);
     ctx.audit.event({
       actor: ACTOR,
       action: 'lead.signal_added',

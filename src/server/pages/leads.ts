@@ -313,7 +313,8 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
   const { dealer, dealers } = resolveDealer(ctx, rc);
   if (!dealer) return renderPage(env, rc, { title: '线索', active: 'leads', dealer: null, dealers, h1: '线索', subtitle: '尚未配置门店', body: noDealerBody() });
   const q = inboxQueryFrom(rc, dealer.id);
-  const cards = leadInbox(ctx, q);
+  const counts = { total: 0 };
+  const cards = leadInbox(ctx, q, counts);
   const nowMs = ctx.clock.now().getTime();
   const f = q.filters;
   // Only filters that can actually split this store's leads are shown; the rest live under 更多筛选 (and always appear
@@ -339,6 +340,7 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
   const moreActive = Boolean(f.stage || f.source_type);
   const filters = `<form class="filters" method="get" action="/leads">
   <input type="hidden" name="dealer" value="${esc(dealer.id)}">
+  ${['workflow_run_id', 'goal_id', 'discovered_from', 'discovered_to'].map(key => rc.query.get(key) ? `<input type="hidden" name="${key}" value="${esc(rc.query.get(key)!)}">` : '').join('')}
   ${bar.join('\n  ')}
   <button class="btn btn-ink btn-sm" type="submit">筛选</button>
   <a class="btn btn-ghost btn-sm" href="${esc(href('/leads', { dealer: dealer.id }))}">清除</a>
@@ -362,7 +364,7 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
     right: legend(ctx, dealer.id),
   })}
 ${filters}
-<p class="small muted lead-count-summary">当前可跟进 ${currentBuyerCount(ctx, dealer.id)} 位 · 本页筛选结果 ${cards.length} 条</p>
+<p class="small muted lead-count-summary">筛选结果 ${counts.total} 位 · 本页 ${cards.length} 条</p>
 ${cards.length ? `<div class="lead-list"><div class="lead-head">${ROW_COLUMNS.map((h) => `<span>${esc(h)}</span>`).join('')}</div>${cards.map((c) => leadRow(c, dealer.id, nowMs, href('/leads', Object.fromEntries(rc.query)))).join('')}</div>` : emptyState('没有符合条件的线索。')}
 <div class="pager">${prev}${next}</div><style>.lead-list .lead-head,.lead-list .lead-row{grid-template-columns:84px minmax(160px,1fr) minmax(130px,.7fr) minmax(120px,.65fr) 110px 108px;min-height:76px}.lead-list .lead-col-why,.lead-list .lead-head span:nth-child(3){display:flex}.lead-list .lead-recommendation{white-space:nowrap}@media(max-width:1400px){.lead-list .lead-head,.lead-list .lead-row{grid-template-columns:84px minmax(180px,1fr) minmax(130px,.8fr) 110px 108px}.lead-list .lead-col-origin,.lead-list .lead-head span:nth-child(4){display:none}.lead-list .lead-col-owner,.lead-list .lead-head span:nth-child(5){display:flex}}@media(max-width:900px){.lead-list .lead-head{display:none}.lead-list .lead-row{grid-template-columns:minmax(0,1fr) auto;gap:10px;min-height:0;padding:16px}.lead-list .lead-col-score{grid-column:1;grid-row:1}.lead-list .lead-col-status{grid-column:2;grid-row:1;white-space:normal}.lead-list .lead-col-signal{grid-column:1/-1;grid-row:2}.lead-list .lead-col-why{grid-column:1/-1;grid-row:3;display:block}.lead-list .lead-col-owner{display:none}.lead-list .lead-row-meta{white-space:normal;flex-wrap:wrap}.lead-list .lead-col-status a{min-height:44px;display:inline-flex;align-items:center}.lead-list .lead-row-quote{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}}</style>`;
   return renderPage(env, rc, {

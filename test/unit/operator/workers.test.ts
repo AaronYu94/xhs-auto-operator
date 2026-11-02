@@ -265,7 +265,7 @@ describe('independent Workers', () => {
     seedAssignment(ctx, { lead_id: lead.id, account_id: account.id });
     const accountsBefore = ctx.db.table('xhs_accounts').findMany();
     const assignmentsBefore = ctx.db.table('lead_assignments').findMany();
-    assert.equal(MIGRATIONS.at(-1)?.version, 19);
+    assert.equal(MIGRATIONS.at(-1)?.version, 20);
     assert.deepEqual(ctx.db.migrate(), [14]); assert.deepEqual(ctx.db.migrate(), []);
     assert.deepEqual(ctx.db.table('xhs_accounts').findMany(), accountsBefore);
     assert.deepEqual(ctx.db.table('lead_assignments').findMany(), assignmentsBefore);

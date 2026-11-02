@@ -45,6 +45,7 @@ const inList = (col: string, values: readonly string[], nullable = false) =>
 
 /** JSON and boolean column registry — drives encode/decode in the typed data layer. */
 export const TABLE_META: Record<TableName, { json: readonly string[]; bool: readonly string[] }> = {
+  workflow_signal_hits: { json: [], bool: [] },
   workers: { json: ['duties'], bool: [] },
   worker_account_grants: { json: [], bool: [] },
   worker_tasks: { json: ['output'], bool: [] },
@@ -1009,4 +1010,19 @@ ALTER TABLE vehicle_reference_assets ADD COLUMN caption TEXT NOT NULL DEFAULT ''
 ALTER TABLE vehicle_reference_assets ADD COLUMN color TEXT NOT NULL DEFAULT '';
 ` },
 
+  { version: 20, name: 'task_signal_attribution', sql: `
+CREATE TABLE workflow_signal_hits (
+ id TEXT NOT NULL UNIQUE,
+ workflow_run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+ signal_id TEXT NOT NULL REFERENCES lead_signals(id) ON DELETE CASCADE,
+ dealer_id TEXT NOT NULL REFERENCES dealers(id),
+ is_new INTEGER DEFAULT NULL, observed_at TEXT NOT NULL,
+ PRIMARY KEY(workflow_run_id, signal_id)
+);
+INSERT OR IGNORE INTO workflow_signal_hits
+ SELECT r.workflow_run_id || ':' || s.id,r.workflow_run_id,s.id,r.dealer_id,
+ NULL,s.created_at
+ FROM lead_signals s JOIN search_runs r ON r.id=s.search_run_id
+ JOIN workflow_runs w ON w.id=r.workflow_run_id AND w.dealer_id=r.dealer_id;
+` },
 ];

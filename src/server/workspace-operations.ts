@@ -1,12 +1,13 @@
 /** Read-only operational evidence for the home page, never a trigger for work. */
 import type { AppContext } from '../app/context.ts';
 import type { WorkflowRun, WorkflowStep } from '../core/types.ts';
-import { localDateKey, startOfLocalDay } from '../core/time.ts';
+import { localDateKey, startOfLocalDay, addDaysToKey, zonedTimeToUtc } from '../core/time.ts';
 import { evaluateSchedule } from '../operator/scheduler.ts';
 import { isRecentCheck } from './pages/connection-state.ts';
 import { buildRunView } from './pages/run-view.ts';
 import { WORKFLOW_LABEL, href } from './render.ts';
 import { scrubInternals } from './humanize.ts';
+import { getTaskLeadResults } from './lead-task-results.ts';
 import { workerResultLines, presentWorkerTask } from './worker-results.ts';
 
 export interface OperationsAttention {
@@ -60,13 +61,15 @@ export function workspaceOperations(ctx: AppContext, dealerId: string, scheduler
     const taskView = task ? presentWorkerTask(task) : null;
     const summary = task ? workerResultLines(task.action, task.output).slice(0,2).join(' · ') : keyOutcomes(steps) ?? view.steps.find(s => s.summary)?.summary;
     const goal = run.goal_id ? ctx.db.table('operator_goals').get(run.goal_id) : null;
+    const results = getTaskLeadResults(ctx, dealerId, run.id);
+    const resultSummary = results.lead_ids.length ? `新增 ${results.new_lead_ids.length} 位 · 重复命中 ${results.repeated_lead_ids.length} 位${results.unattributed_count ? ` · ${results.unattributed_count} 位历史来源未记录` : ''}` : results.unattributed_count ? '历史来源未记录' : null;
     const duration = run.finished_at ? Date.parse(run.finished_at) - Date.parse(run.started_at) : null;
     return {
       responsibility: task ? `worker:${task.worker_id}:${task.action}` : `${run.workflow}:${run.goal_id ?? 'scheduled'}`,
       id: run.id, title: worker ? `${worker.name} · 任务执行` : goal?.text ?? WORKFLOW_LABEL[run.workflow] ?? '运营任务',
       status: run.status, outcome: view.outcome, outcome_label: view.outcome_label, at: run.finished_at ?? run.started_at,
-      summary: summary ? scrubInternals(summary) : view.running ? null : '结果未记录',
-      business_link: (['lead_discovery','signal_processing'].includes(run.workflow) || steps.some(s=>['discover','research_leads','assign_leads','prepare_outreach'].includes(s.step_key))) || task && ['discovery','qualification'].includes(task.action) ? { label:'线索', href:href('/leads',{dealer:dealerId}) } : ['content_publishing','account_planning'].includes(run.workflow) || task?.action==='draft' ? { label:'内容日历', href:href('/content',{dealer:dealerId}) } : run.workflow==='reply_processing' ? { label:'对话', href:href('/conversations',{dealer:dealerId}) } : null,
+      summary: resultSummary ?? (summary ? scrubInternals(summary) : view.running ? null : '结果未记录'),
+      business_link: (['lead_discovery','signal_processing'].includes(run.workflow) || steps.some(s=>['discover','research_leads','assign_leads','prepare_outreach'].includes(s.step_key))) || task && ['discovery','qualification'].includes(task.action) ? { label:'线索', href:href('/leads',{dealer:dealerId,workflow_run_id:run.id,closed:'1'}) } : ['content_publishing','account_planning'].includes(run.workflow) || task?.action==='draft' ? { label:'内容日历', href:href('/content',{dealer:dealerId}) } : run.workflow==='reply_processing' ? { label:'对话', href:href('/conversations',{dealer:dealerId}) } : null,
       href: href(`/system/runs/${run.id}`, { dealer: dealerId }),
       duration_ms: duration !== null && Number.isFinite(duration) && duration >= 0 ? duration : null,
       // SUCCEEDED can contain skipped work; an idle skip is not an exception.
@@ -104,7 +107,7 @@ export function workspaceOperations(ctx: AppContext, dealerId: string, scheduler
     scheduler_enabled: schedulerEnabled,
     today: {
       date: localDateKey(now, timezone),
-      leads_created: count('SELECT COUNT(*) AS n FROM leads WHERE dealer_id = ? AND created_at >= ? AND created_at <= ?'),
+      leads_created: Number(ctx.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM leads WHERE dealer_id = ? AND created_at >= ? AND created_at < ?', dealerId, start, (() => { const [y,m,d] = addDaysToKey(localDateKey(now, timezone), 1).split('-').map(Number); return zonedTimeToUtc(y,m,d,0,0,timezone).toISOString(); })())?.n ?? 0),
       content_created: count('SELECT COUNT(*) AS n FROM posts WHERE dealer_id = ? AND created_at >= ? AND created_at <= ?'),
       published: count("SELECT COUNT(*) AS n FROM posts WHERE dealer_id = ? AND status = 'PUBLISHED' AND published_at >= ? AND published_at <= ?"),
     },
