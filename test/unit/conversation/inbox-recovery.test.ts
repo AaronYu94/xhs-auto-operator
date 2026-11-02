@@ -152,3 +152,28 @@ it('recovering an older failed message cannot overwrite a newer contact from the
   assert.equal((await pollInbox(s.ctx, s.account)).processed, 1);
   assert.deepEqual(s.ctx.db.table('leads').require(lead.id).contact, contact);
 });
+
+it('recovers an older previously absent WeChat field without changing a newer phone', async () => {
+  const s = setup();
+  s.setInbox([
+    { ...s.message('wechat-old', '我的微信是buyer_abc'), from_user_id: 'same-peer' },
+    { ...s.message('phone-new', '手机号13900139000', '2026-09-12T01:05:00.000Z'), from_user_id: 'same-peer' },
+  ]);
+  const decision = s.ctx.audit.decision.bind(s.ctx.audit);
+  let fail = true;
+  s.ctx.audit.decision = input => {
+    if (fail && input.decision_type === 'conversation_reply' && input.inputs.content === '我的微信是buyer_abc') throw new Error('injected failure');
+    return decision(input);
+  };
+  assert.equal((await pollInbox(s.ctx, s.account)).processed, 1);
+  const lead = s.ctx.db.table('leads').findOne({ platform_user_id: 'same-peer' })!;
+  const phoneProvenance = structuredClone(lead.contact.provenance?.phone);
+  assert.equal(lead.contact.wechat, undefined);
+  fail = false;
+  assert.equal((await pollInbox(s.ctx, s.account)).processed, 1);
+  const recovered = s.ctx.db.table('leads').require(lead.id);
+  assert.equal(recovered.contact.phone, '13900139000');
+  assert.equal(recovered.contact.wechat, 'buyer_abc');
+  assert.deepEqual(recovered.contact.provenance?.phone, phoneProvenance);
+  assert.equal(recovered.contact.provenance?.wechat?.provided_at, '2026-09-12T01:00:00.000Z');
+});

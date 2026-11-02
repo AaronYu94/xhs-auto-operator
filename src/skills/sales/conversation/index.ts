@@ -672,6 +672,9 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
   // but never rewind independently recorded contact facts (including an operator's correction).
   for (const field of ['phone', 'wechat'] as const) {
     const provenance = lead.contact.provenance?.[field];
+    // Shared legacy metadata belongs only to fields actually present; a newer phone is not
+    // evidence that an absent WeChat field was changed. Cleared fields retain their provenance.
+    if (!provenance && !lead.contact[field]) continue;
     const currentAt = provenance?.source === 'operator' ? provenance.recorded_at : provenance?.provided_at ?? lead.contact.provided_at;
     if (contact[field] && currentAt && Date.parse(currentAt) > Date.parse(receivedAt)) {
       delete contact[field];
