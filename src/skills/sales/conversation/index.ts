@@ -1,3 +1,4 @@
+import { updateLeadContact } from '../../operations/crm/contact.ts';
 import { requireAccountDuty } from '../../../operator/account-duties.ts';
 /**
  * Conversation agent (spec §13, ARCHITECTURE §6 / §8 C3 / §10.4).
@@ -610,20 +611,28 @@ export async function processInboundMessage(ctx: AppContext, rawInput: InboundMe
 
   // 5. voluntarily provided contact
   const contact = detectContactInfo(content);
-  const contactAcquired = Boolean(contact.phone || contact.wechat);
+  // Extraction is evidence, not authority to choose among conflicting/corrected numbers.
+  if ((contact.phone || contact.wechat) && (/不是|改成|改为|留错|填错|撤回|别人的|他人的/.test(content) || new Set(content.match(/1[3-9]\d{9}/g) ?? []).size > 1)) {
+    setHandoff('联系方式需核对，请核实原话后更正客户记录');
+    recordDecision({ reply: null, reason: 'contact_needs_review', extracted_contact: contact }, 0.9);
+    refreshNextAction(ctx, lead.id);
+    return finish(ctx, conversation.id, message, lead.id, intents, null, actions, false);
+  }
+  let contactAcquired = Boolean(contact.phone || contact.wechat);
   if (contactAcquired) {
-    lead = ctx.db.table('leads').update(lead.id, {
-      contact: { ...lead.contact, ...contact, provided_at: receivedAt, source_message_id: message.id },
-    });
-    ctx.audit.event({
+    lead = updateLeadContact(ctx, lead.id, contact, { dealer_id: lead.dealer_id, actor, reason: '客户在私信中主动留下联系方式', source: 'conversation', reference: message.id, provided_at: receivedAt });
+    contactAcquired = (Object.keys(contact) as ('phone' | 'wechat')[]).some(field => lead.contact.provenance?.[field]?.reference === message.id);
+    if (contactAcquired) ctx.audit.event({
       actor,
       action: 'lead.contact_acquired',
       entity_type: 'lead',
       entity_id: lead.id,
       details: { message_id: message.id, fields: Object.keys(contact), source: 'conversation' },
     });
-    advance(ctx, lead, 'CONTACT_ACQUIRED', '客户在私信中主动留下联系方式', actor, actions);
-    actions.push('contact_acquired');
+    if (contactAcquired) {
+      advance(ctx, lead, 'CONTACT_ACQUIRED', '客户在私信中主动留下联系方式', actor, actions);
+      actions.push('contact_acquired');
+    }
   }
 
   // 6. appointment intent
@@ -986,7 +995,7 @@ export function ingestJuguangLeads(ctx: AppContext, leads: JuguangLead[], opts: 
       let lead = res.lead;
       const contact = { ...(record.phone ? { phone: record.phone } : {}), ...(record.wechat ? { wechat: record.wechat } : {}) };
       if (contact.phone || contact.wechat) {
-        lead = ctx.db.table('leads').update(lead.id, { contact: { ...lead.contact, ...contact, provided_at: record.occurred_at ?? ctx.clock.iso() } });
+        lead = updateLeadContact(ctx, lead.id, contact, { dealer_id: lead.dealer_id, actor, reason: '聚光留资导入', source: 'juguang', provided_at: record.occurred_at ?? ctx.clock.iso() });
         const actions: string[] = [];
         advance(ctx, lead, 'CONTACT_ACQUIRED', '聚光私信留资（用户主动提供联系方式）', actor, actions);
       }

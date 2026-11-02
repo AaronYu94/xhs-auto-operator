@@ -1,3 +1,4 @@
+import { contactVersion } from '../../skills/operations/crm/contact.ts';
 import { messageQueueBucket } from '../message-queue.ts';
 import { currentBuyerCount } from '../console-metrics.ts';
 import { localDateKey } from '../../core/time.ts';
@@ -293,7 +294,7 @@ function leadRow(c: LeadCardView, dealerId: string, nowMs: number, returnTo = ''
   <div class="lead-col-signal">
     ${avatar(c.username, c.avatar_url)}
     <a class="lead-row-quote" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}" aria-label="${esc(`查看${c.username}的线索`)}">${esc(c.username)} · ${esc(quote || '（还没有他说的话）')}</a>
-    <span class="lead-row-meta">${facts.map((f) => esc(f)).join(' · ')}${c.signal_count > 1 ? ` · ${esc(c.signal_count)} 条信号` : ''}</span>
+    <span class="lead-row-meta">${facts.map((f) => esc(f)).join(' · ')}${c.has_phone ? ' · 已获手机' : ''}${c.has_wechat ? ' · 已获微信' : ''}${c.signal_count > 1 ? ` · ${esc(c.signal_count)} 条信号` : ''}</span>
   </div>
   <div class="lead-col-why"><span class="small">${esc(status.tone === 'stop' ? sayHuman(c.next_action) || '请查看跟进记录' : chips[0] || '购车需求待确认')}</span><details class="lead-reason-details"><summary>查看依据</summary><p class="small">${esc([...chips, ...restChips].join('；') || '暂无更多依据')}</p><p class="tiny muted">意向评分 ${esc(Math.round(c.score))} · ${esc(TIER[c.tier][0])}</p></details></div>
   <div class="lead-col-origin">
@@ -358,6 +359,7 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
   <input type="hidden" name="dealer" value="${esc(dealer.id)}">
   ${['workflow_run_id', 'goal_id', 'discovered_from', 'discovered_to', 'closed', 'account_id', 'brand', 'model', 'from', 'to', 'data_mode', 'actor_type', 'limit'].map(key => rc.query.get(key) ? `<input type="hidden" name="${key}" value="${esc(rc.query.get(key)!)}">` : '').join('')}
   ${bar.join('\n  ')}
+  <select name="contact" aria-label="联系方式">${options(['any', 'phone', 'wechat', 'none'] as const, q.contact, x => ({any:'已有联系方式',phone:'已获手机',wechat:'已获微信',none:'未留联系方式'}[x]), '全部留资状态')}</select>
   <button class="btn btn-ink btn-sm" type="submit">筛选</button>
   <a class="btn btn-ghost btn-sm" href="${esc(href('/leads', { dealer: dealer.id }))}">清除</a>
   ${
@@ -430,7 +432,7 @@ function intentKv(lead: Lead, detail: LeadDetail): string {
     ['他想干什么', flags.length ? flags.join('、') : null],
     ['指定颜色', i.color_intent ?? null],
     ['还在比的车', i.competing_models?.join('、') || null],
-    ['他自己留的联系方式', contact || null],
+    ['当前联系方式', contact || null],
     ['这单大概值', lead.estimated_value ? cny(lead.estimated_value) : null],
   ];
   const known = rows.filter((r): r is [string, string] => Boolean(r[1]));
@@ -616,7 +618,9 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
     : `<div class="muted small">暂无预约。${hint('客户在对话里说要来店里看车时，系统会自动生成一条待确认的预约。')}</div>`;
   const appointmentsBlock = `<div id="appointments">${appointments}<div class="row" style="margin-top:8px">${unfinishedButton('appointment_cancel_list', '取消预约 · 预约列表')}</div></div>`;
 
-  const actions = `<div class="panel stack"><h2 class="panel-title">线索操作</h2>
+  const contactHistory = (['phone', 'wechat'] as const).map(field => { const source = lead.contact.provenance?.[field]; if (!source) return lead.contact[field] ? `<p class="small">${field === 'phone' ? '手机' : '微信'}：历史记录，来源未独立核实${lead.contact.provided_at ? ` · ${esc(fmtTime(lead.contact.provided_at, tz))}` : ''}</p>` : ''; const message = source.source === 'conversation' && source.reference ? ctx.db.table('conversation_messages').get(source.reference) : null; const thread = message ? ctx.db.table('conversations').get(message.conversation_id) : null; return `<p class="small">${field === 'phone' ? '手机' : '微信'}：${esc(({conversation:'客户消息',juguang:'聚光留资',operator:'人工补录或更正',legacy:'历史记录，来源未独立核实'})[source.source])} · ${esc(fmtTime(source.provided_at ?? source.recorded_at, tz))}${source.actor ? ` · ${esc(humanActor(source.actor))}` : ''} · ${esc(scrubInternals(source.reason))}${thread?.lead_id === lead.id ? ` <a href="${esc(href(`/conversations/${thread.id}`, {dealer:lead.dealer_id}))}">查看来源对话</a><q>${esc(scrubInternals(message?.content ?? ''))}</q>` : ''}</p>`; }).join('');
+  const contactForm = `<details id="contact"><summary>补录或更正联系方式</summary>${contactHistory}<form class="stack" data-contact-form data-url="${esc(href(`/api/leads/${lead.id}/contact`, {dealer:lead.dealer_id}))}" data-updated="${esc(lead.updated_at)}" data-version="${esc(contactVersion(lead))}">${(['phone','wechat'] as const).map(field => `<label>${field === 'phone' ? '手机' : '微信'}<select name="${field}_action"><option value="keep">保持不变</option><option value="set">补录或更正</option><option value="clear">清除错误信息</option></select><input name="${field}" value="${esc(lead.contact[field] ?? '')}" maxlength="40"></label>`).join('')}<label>原因<input name="reason" required maxlength="300"></label><button class="btn btn-ink btn-sm" type="submit">保存联系方式</button><p role="status" data-contact-result></p></form></details>`;
+  const actions = `${contactForm}<div class="panel stack"><h2 class="panel-title">线索操作</h2>
   <div class="row"><button class="btn btn-ghost btn-sm" data-rovi="menu" data-rovi-detail="读这位客户的公开笔记，补全需求" data-action="call" data-url="/api/leads/${esc(lead.id)}/research" data-success="已完成公开主页研究">研究公开主页</button>
   <button class="btn btn-ghost btn-sm" data-rovi="menu" data-rovi-detail="按他说过的话判断预算、时间和车型" data-action="call" data-url="/api/leads/${esc(lead.id)}/qualify" data-success="已更新销售资格">判断销售资格</button>
   ${unfinishedButton('lead_stage_negotiating', '标记洽谈中')}</div>

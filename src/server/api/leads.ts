@@ -1,3 +1,4 @@
+import { contactVersion, updateLeadContact } from '../../skills/operations/crm/contact.ts';
 /**
  * Lead inbox, lead detail and lead actions (assignment, research, qualification, do-not-contact, funnel moves,
  * won/lost), scoring configuration and the global do-not-contact list.
@@ -36,11 +37,14 @@ import { json, likePattern, paging, readBody, requireDealer, requireRow } from '
 export interface LeadCardView extends LeadCard {
   data_mode: Lead['data_mode'];
   actor_type: Lead['actor_type'];
+  has_phone: boolean;
+  has_wechat: boolean;
 }
 
 export interface InboxQuery {
   dealer_id: string;
   filters: AnalyticsFilters;
+  contact?: 'any' | 'phone' | 'wechat' | 'none';
   tier?: (typeof SCORE_TIERS)[number];
   q?: string;
   data_mode?: (typeof DATA_MODES)[number];
@@ -57,7 +61,7 @@ export interface InboxQuery {
 
 const view = (ctx: AppContext, card: LeadCard, lead?: Lead): LeadCardView => {
   const row = lead ?? ctx.db.table('leads').get(card.lead_id);
-  return { ...card, data_mode: row?.data_mode ?? 'unknown', actor_type: row?.actor_type ?? null };
+  return { ...card, data_mode: row?.data_mode ?? 'unknown', actor_type: row?.actor_type ?? null, has_phone: Boolean(row?.contact.phone?.trim()), has_wechat: Boolean(row?.contact.wechat?.trim()) };
 };
 
 /** All inbox predicates and totals share one parameterized scope before pagination. */
@@ -67,6 +71,9 @@ export function leadInbox(ctx: AppContext, q: InboxQuery, counts?: { total: numb
   const where = [scope.sql];
   const params: SqlParam[] = [...scope.params];
   const add = (sql: string, ...values: SqlParam[]) => { where.push(sql); params.push(...values); };
+  const phone = "length(trim(coalesce(json_extract(l.contact, '$.phone'), ''))) > 0";
+  const wechat = "length(trim(coalesce(json_extract(l.contact, '$.wechat'), ''))) > 0";
+  if (q.contact) add(q.contact === 'phone' ? phone : q.contact === 'wechat' ? wechat : q.contact === 'none' ? `NOT (${phone} OR ${wechat})` : `(${phone} OR ${wechat})`);
   if (q.tier) add('l.tier = ?', q.tier);
   if (!f.stage && q.open_only !== false) add("l.stage NOT IN ('LOST','WON')");
   if (q.data_mode) add('l.data_mode = ?', q.data_mode);
@@ -114,6 +121,7 @@ export function inboxQueryFrom(rc: RequestContext, dealerId: string): InboxQuery
       source_type: queryEnum(rc.query, 'source_type', SIGNAL_SOURCE_TYPES),
       stage: queryEnum(rc.query, 'stage', LEAD_STAGES),
     },
+    contact: queryEnum(rc.query, 'contact', ['any', 'phone', 'wechat', 'none'] as const),
     tier: queryEnum(rc.query, 'tier', SCORE_TIERS),
     q: queryString(rc.query, 'q', 100),
     data_mode: queryEnum(rc.query, 'data_mode', DATA_MODES),
@@ -141,6 +149,15 @@ export function registerLeadRoutes(router: Router, runtime: ServerRuntime): void
   const { ctx } = runtime;
   const lead = (id: string) => requireRow(ctx.db.table('leads').get(id), 'lead', id);
 
+  router.patch('/api/leads/:id/contact', async (rc) => {
+    const dealerId = requireDealer(ctx, queryString(rc.query, 'dealer') ?? queryString(rc.query, 'dealer_id') ?? '');
+    const body = await readBody(rc, v.object({ phone: v.optional(v.nullable(v.string({ max: 40 }))), wechat: v.optional(v.nullable(v.string({ max: 40 }))), reason: v.string({ min: 1, max: 300 }), expected_updated_at: v.string({ min: 1 }), expected_contact_version: v.string({ min: 1 }) }));
+    if (body.phone === undefined && body.wechat === undefined) throw new ValidationError('contact', '请选择要补录、更正或清除的联系方式');
+    const patch = { ...(body.phone !== undefined ? { phone: body.phone } : {}), ...(body.wechat !== undefined ? { wechat: body.wechat } : {}) };
+    const updated = updateLeadContact(ctx, rc.params.id, patch, { dealer_id: dealerId, actor: rc.actor, reason: body.reason, source: 'operator', expected_updated_at: body.expected_updated_at, expected_contact_version: body.expected_contact_version });
+    return json({ lead: updated, contact_version: contactVersion(updated) });
+  });
+
   router.get('/api/leads', (rc) => {
     const dealerId = requireDealer(ctx, queryString(rc.query, 'dealer_id') ?? queryString(rc.query, 'dealer') ?? '');
     const q = inboxQueryFrom(rc, dealerId);
@@ -151,7 +168,7 @@ export function registerLeadRoutes(router: Router, runtime: ServerRuntime): void
 
   router.get('/api/leads/:id', (rc) => {
     const detail = getLeadDetail(ctx, rc.params.id);
-    return json({ ...detail, data_mode: detail.lead.data_mode ?? 'unknown', actor_type: detail.lead.actor_type ?? null });
+    return json({ contact_version: contactVersion(detail.lead), ...detail, data_mode: detail.lead.data_mode ?? 'unknown', actor_type: detail.lead.actor_type ?? null });
   });
 
   router.post('/api/leads/:id/assign', async (rc) => {

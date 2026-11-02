@@ -1063,7 +1063,11 @@ export interface Lead {
   last_signal_at: string;
   suppressed: boolean;
   suppression_reason: string | null;
-  contact: { phone?: string; wechat?: string; provided_at?: string; source_message_id?: string };
+  contact: { phone?: string; wechat?: string; provided_at?: string; source_message_id?: string;
+    revision?: string;
+    provenance?: Partial<Record<'phone' | 'wechat', { source: 'conversation' | 'juguang' | 'operator' | 'legacy'; recorded_at: string; provided_at?: string; reference?: string; actor: string; reason: string }>>;
+    rejected_values?: Partial<Record<'phone' | 'wechat', string[]>>;
+  };
   lost_reason: string | null;
   estimated_value: number; // CNY pipeline value (MSRP-based)
   attributed_post_id: string | null; // our own Post that sourced this lead, if any

@@ -92,3 +92,12 @@ need review; approved manual replies need sending; confirmed retryable failures 
 need human reconciliation. Closed conversations and suppressed leads contribute no active reply work.
 Inbox tabs count conversations, whereas the workspace and Rovi count individual work items. This projection
 does not change approval/send guards or authorize a send.
+
+## Contact provenance and corrections
+Inbound and 聚光 writers reuse CRM `updateLeadContact`. Per-field source preserves the phone's original message
+when WeChat arrives later; imports use import provenance and never claim a conversation message. Operator-cleared
+or replaced values are not automatically restored. Ambiguous correction wording or multiple phone candidates hand
+off with “联系方式需核对” while retaining original evidence; NLU recognition remains unchanged. Contact badges and
+filters derive from actual current fields, independent of the forward-only attained stage. Manual corrections use
+PATCH `/api/leads/:id/contact?dealer=...` with explicit null clears, reason, expected_updated_at and the additive
+expected_contact_version returned as contact_version by lead GET/PATCH. See ARCHITECTURE for the full contract.

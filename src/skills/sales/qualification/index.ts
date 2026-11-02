@@ -117,7 +117,7 @@ export function evaluateQualification(ctx: AppContext, lead: Lead): Qualificatio
   } else missing.push('暂无到店意向');
 
   const contact = lead.contact ?? {};
-  if (contact.phone || contact.wechat || slots.contact_phone || slots.contact_wechat) {
+  if (contact.phone || contact.wechat) {
     met.push('contact');
     reasons.push('客户已主动留下联系方式');
   } else missing.push('未留联系方式');

@@ -152,3 +152,10 @@ Callers:
   - amount and vehicle validation
   - next-action strings for every stage, outreach status, follow-up countdown, hand-off and appointment time
   - `refreshNextAction`, `getLeadTimeline`, skill convert and refresh
+
+## Current contact updates (additive)
+`contact.ts` owns `contactVersion` and `updateLeadContact`; see ARCHITECTURE Contact availability and correction.
+The synchronous transaction validates dealer/source ownership, requires timestamp plus opaque content-version
+for operator writes, updates only requested fields, records per-field provenance and immutable before/after audit,
+and advances through the existing forward-only state machine only when current contact exists. Null clears without
+stage regression. Operator-rejected values cannot be automatically restored. No-op submissions write nothing.

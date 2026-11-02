@@ -79,10 +79,13 @@ describe('qualifyLead', () => {
     assert.equal(b.sales_qualified, true);
   });
 
-  it('conversation slots (contact, trade-in) and appointments count; later conversations win', () => {
+  it('current contact and conversation trade-in count; historical contact slots alone do not', () => {
     const { ctx, hz, wang } = setup();
     const lead = leadWith(ctx, hz, 'u-q-6', {});
     conversationWith(ctx, lead.id, wang, { model: 'X3', trade_in: true, trade_in_vehicle: '2019年大众迈腾', contact_phone: '13800001234' });
+    const historical = evaluateQualification(ctx, ctx.db.table('leads').require(lead.id));
+    assert.equal(historical.met.includes('contact'), false);
+    ctx.db.table('leads').update(lead.id, { contact: { phone: '13800001234' } });
     const res = evaluateQualification(ctx, ctx.db.table('leads').require(lead.id));
     assert.deepEqual(res.met.sort(), ['contact', 'payment']);
     assert.ok(res.reasons.some((r) => r.includes('2019年大众迈腾')));

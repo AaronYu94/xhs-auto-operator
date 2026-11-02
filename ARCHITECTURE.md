@@ -1098,3 +1098,29 @@ outreach, never conversation replies and never sends. Unknown/in-progress send o
 optional `OutreachReviewVersion {expected_updated_at,snapshot_token}`. Approval rechecks the complete
 row after capability awaits and inside its commit transaction. Replays using an old snapshot conflict;
 an up-to-date already processed snapshot is unchanged with no writes or duplicate audit.
+
+### Contact availability and correction (additive, 2026-11-02)
+
+`Lead.contact.phone/wechat` are current availability, independent of attained CRM stage. Historical
+conversation slots are evidence only and cannot restore or qualify a cleared number. `contact=any|phone|wechat|none`
+on `/leads` and `/api/leads` filters actual trimmed fields before pagination and totals; badges expose presence only.
+
+`src/skills/operations/crm/contact.ts` exports `contactVersion(lead): string` and
+`updateLeadContact(ctx, leadId, {phone?:string|null,wechat?:string|null}, options): Lead`.
+Options require `dealer_id`, `actor`, `reason`, `source` (`conversation|juguang|operator`), optionally
+`reference`, `provided_at`; operator writes require `expected_updated_at` **and** `expected_contact_version`.
+`PATCH /api/leads/:id/contact?dealer=<selected dealer>` accepts the same field patch, reason and both expected
+values. Obtain the opaque `contact_version` from GET `/api/leads/:id` or a successful PATCH. This additive
+version is required because timestamps can repeat within one millisecond. A stale version returns 409 and writes
+nothing; omitted fields stay unchanged, null explicitly clears, empty values fail validation. Manual phone input
+normalizes spaces/dashes; WeChat accepts explicit IDs or phone-as-WeChat. The UI retains input on errors and
+requires the user to reload/review a conflict rather than retrying over a newer edit.
+
+Contact JSON has additive `revision`, per-field `provenance` (source, recorded/provided times, source reference,
+actor, reason), and `rejected_values`. Immutable `lead.contact_updated` audit events contain field before/after
+and provenance before/after. Unproven old metadata is explicitly legacy; imports never invent message references.
+Conversation references must resolve to an inbound message of this lead. Replaced/cleared operator values cannot
+be restored by subsequent extraction/import; an explicit operator correction may restore one after review.
+Unchanged resubmissions do not invent provenance or events. Transactional contact/audit/forward CRM changes
+roll back together. Clears preserve stage, terminals and DNC. Ambiguous corrections/multiple phone candidates
+stay as inbound evidence and require human contact review; deterministic NLU recognition is unchanged.

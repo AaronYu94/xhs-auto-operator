@@ -1262,6 +1262,29 @@ export const CONSOLE_JS = `(() => {
   for (const box of document.querySelectorAll('[data-scroll-bottom]')) box.scrollTop = box.scrollHeight;
 
 })();
+` + String.raw`
+(() => {
+  document.addEventListener('submit', async event => {
+    const form = event.target.closest('[data-contact-form]');
+    if (!form) return;
+    event.preventDefault();
+    const status = form.querySelector('[data-contact-result]');
+    const body = {reason:form.elements.reason.value,expected_updated_at:form.dataset.updated,expected_contact_version:form.dataset.version};
+    for (const field of ['phone','wechat']) {
+      const action = form.elements[field+'_action'].value;
+      if (action === 'set') body[field] = form.elements[field].value;
+      if (action === 'clear') body[field] = null;
+    }
+    const button = form.querySelector('button'); button.disabled = true;
+    try {
+      const response = await fetch(form.dataset.url,{method:'PATCH',credentials:'same-origin',headers:{'content-type':'application/json','x-console-request':'1'},body:JSON.stringify(body)});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error?.display_message || data.error?.message || '未能保存，请核对后重试');
+      location.reload();
+    } catch (error) { status.textContent = error.message; }
+    finally { button.disabled = false; }
+  });
+})();
 ` + WORKSPACE_JS + CONVERSATION_JS + CONTENT_MEDIA_JS + ACCOUNT_ONBOARDING_JS + WORKERS_JS;
 
 /** Content hash appended to asset URLs: a changed stylesheet or script is never served from a stale browser cache. */
