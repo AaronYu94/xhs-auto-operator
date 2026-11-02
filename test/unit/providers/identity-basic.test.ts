@@ -2,20 +2,83 @@ import {it} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-const source=readFileSync('tools/rednote-compat/identity.go','utf8');
-const basic=/const identityBasicScript = `([\s\S]*?)`/.exec(source)![1];
-it('extracts basic identity without a notes store and rejects a different profile/origin',()=>{
- const expected='https://www.rednote.com/user/profile/5a5ad21f4eacab4fe4b19852';
- const read=(href:string)=>runInNewContext(`(${basic})(expected)`,{URL,expected,location:{href},window:{__INITIAL_STATE__:{user:{userPageData:{value:{basicInfo:{nickname:'Zero notes',redId:'123'}}}}}}});
- assert.equal(JSON.parse(read(expected+'?tab=note')).userBasicInfo.nickname,'Zero notes');
- assert.equal(read(expected.replace('www.rednote.com','evil.test')),'');assert.equal(read(expected+'/different'),'');
+
+const source = readFileSync('tools/rednote-compat/identity.go', 'utf8');
+const basic = /const identityBasicScript = `([\s\S]*?)`/.exec(source)![1];
+const linkScript = /const identityLinkScript = `([\s\S]*?)`/.exec(source)![1];
+const uid = '5a5ad21f4eacab4fe4b19852';
+const otherUID = '6a5ad21f4eacab4fe4b19852';
+const expected = `https://www.rednote.com/user/profile/${uid}`;
+const own = {href: expected, textContent: '我'};
+const info = {userId: uid, nickname: 'Own account', guest: false, redId: '123'};
+const profile = {basicInfo: {nickname: 'Zero notes', redId: '123'}};
+
+function read(user: unknown, options: {href?: string; target?: string; current?: boolean; links?: typeof own[]; feedLinks?: typeof own[]} = {}) {
+  const href = options.href ?? (options.current ? 'https://www.rednote.com/' : expected);
+  const context = {
+    URL, expected: options.target ?? expected, current: options.current ?? false,
+    location: {href, origin: new URL(href).origin},
+    document: {querySelectorAll: (selector: string) => selector === '.main-container .user a[href]' ? (options.links ?? [own]) : (options.feedLinks ?? [])},
+    window: {__INITIAL_STATE__: {user}},
+  };
+  return {basic: runInNewContext(`(${basic})(expected,current)`, context), link: runInNewContext(`(${linkScript})()`, context)};
+}
+
+it('reads matching authenticated current-user state on both actual sites without notes or profile state', () => {
+  for (const host of ['www.rednote.com', 'www.xiaohongshu.com']) {
+    const target = `https://${host}/user/profile/${uid}`;
+    for (const value of [info, {value: info}, {_value: info}]) {
+      const result = JSON.parse(read({userInfo: value}, {current: true, target, href: `https://${host}/explore`, links: [{...own, href: target}]}).basic);
+      assert.equal(result.userId, uid);
+      assert.equal(result.userBasicInfo.nickname, 'Own account');
+      assert.deepEqual(result.feeds, []);
+    }
+  }
+  const {userId: _, ...snake} = info;
+  assert.equal(JSON.parse(read({userInfo: {...snake, user_id: uid}}, {current: true}).basic).userId, uid);
 });
 
-it('handles hydrated plain userPageData as well as ref-wrapped data',()=>{
- const expected='https://www.rednote.com/user/profile/5a5ad21f4eacab4fe4b19852?xsec_source=pc_user';
- const profile={basicInfo:{nickname:'Hydrated',redId:'123'}};
- for(const value of [profile,{value:profile},{_value:profile}]){
-  const data=runInNewContext(`(${basic})(expected)`,{URL,expected,location:{href:expected},window:{__INITIAL_STATE__:{user:{userPageData:value}}}});
-  assert.equal(JSON.parse(data).userBasicInfo.nickname,'Hydrated');
- }
+it('rejects guest and conflicting current-user IDs even when an own profile fallback exists', () => {
+  for (const invalid of [{...info, guest: true}, {...info, userId: otherUID}, {...info, user_id: otherUID}, {...info, userId: 123}]) {
+    for (const current of [true, false]) {
+      assert.ok(JSON.parse(read({userInfo: invalid, userPageData: profile}, {current}).basic).identityError);
+    }
+  }
+});
+
+it('does not infer current identity from missing state, nickname, UID, public profile or feed authors', () => {
+  for (const user of [undefined, {}, {userInfo: {...info, userId: undefined}}, {userInfo: {...info, nickname: ''}}, {userPageData: profile, notes: [{user: info}]}]) {
+    assert.equal(read(user, {current: true}).basic, '');
+  }
+  const feedOnly = read({userInfo: info}, {current: true, links: [], feedLinks: [own]});
+  assert.equal(feedOnly.basic, '');
+  assert.equal(feedOnly.link, '');
+});
+
+it('requires a unique own navigation link on the same allowlisted actual origin', () => {
+  for (const options of [
+    {href: 'https://evil.test/'},
+    {href: 'https://www.xiaohongshu.com/explore'},
+    {links: [{...own, href: expected.replace('www.rednote.com', 'evil.test')}]},
+    {links: [{...own, href: expected.replace(uid, otherUID)}]},
+    {links: [{...own, textContent: 'Public author'}]},
+    {links: [own, {...own, href: expected.replace(uid, otherUID)}]},
+    {href: 'https://evil.test/', target: expected.replace('www.rednote.com', 'evil.test'), links: [{...own, href: expected.replace('www.rednote.com', 'evil.test')}]},
+    {href: expected},
+  ]) {
+    assert.equal(read({userInfo: info}, {current: true, ...options}).basic, '');
+  }
+});
+
+it('fallback supports plain and Vue ref profile data without notes, on only the exact own URL', () => {
+  for (const value of [profile, {value: profile}, {_value: profile}]) {
+    const result = JSON.parse(read({userPageData: value}, {href: expected + '/?tab=note'}).basic);
+    assert.equal(result.userBasicInfo.nickname, 'Zero notes');
+    assert.equal(result.userId, uid);
+    assert.deepEqual(result.feeds, []);
+  }
+  for (const href of [expected.replace(uid, otherUID), expected + '/different', expected.replace('www.rednote.com', 'evil.test')]) {
+    assert.equal(read({userPageData: profile}, {href}).basic, '');
+  }
+  assert.ok(JSON.parse(read({userPageData: {basicInfo: {...profile.basicInfo, userId: otherUID}}}).basic).identityError);
 });

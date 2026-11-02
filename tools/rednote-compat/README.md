@@ -61,9 +61,19 @@ isolated instance before production rollout.
 
 ## Identity-first binding
 
-`get_my_identity` reads the authenticated own-profile navigation ID and basic
-profile without waiting for note feeds. It supports both hydrated plain state
-and Vue ref state. The console uses it before ownership confirmation and for
+`get_my_identity` first reads fresh authenticated `user.userInfo` on the explore
+page, requiring a non-guest UID matching the signed-in sidebar's own-profile
+link on the same allowlisted actual origin. Public feed authors and cached or
+cookie IDs cannot supply identity. Guest or conflicting IDs fail closed.
+Missing current-user state gets a bounded hydration wait, then the existing
+own-profile fallback, with exact URL and fresh sidebar verification; neither
+path waits for note feeds. Both support hydrated plain and Vue ref state.
+The console uses it before ownership confirmation and for
 the fresh confirmation check; concurrent identical reads share in-flight work.
 `get_my_profile` includes the authenticated root `userId`, including zero-note
 accounts. Notes are fetched by a durable, bounded-retry job after binding.
+
+Identity regressions: run `node --test test/unit/providers/identity-basic.test.ts`
+in this repository and `go test . -run 'TestIdentity|TestDual' -count=1` in an
+isolated source copy patched with `--dual`. Tests cover hydration, strict own UID
+and origin checks, guest/conflict rejection, bounded fallback, and cancellation.

@@ -7,24 +7,70 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/xpzouying/xiaohongshu-mcp/xiaohongshu"
 	"net/url"
-	"strings"
+	"regexp"
 	"time"
 )
 
 // The signed-in navigation identifies the account, including accounts with zero notes.
 const identityLinkScript = `() => {
  if (!['https://www.rednote.com','https://www.xiaohongshu.com'].includes(location.origin)) return '';
- const a=[...document.querySelectorAll('a[href]')].find(a=>a.textContent.trim()==='我' && /^\/user\/profile\/[a-f0-9]{24}\/?$/.test(new URL(a.href).pathname));
+ const a=[...document.querySelectorAll('.main-container .user a[href]')].find(a=>a.textContent.trim()==='我' && /^\/user\/profile\/[a-f0-9]{24}\/?$/.test(new URL(a.href).pathname));
  if(!a)return '';const u=new URL(a.href);return u.origin===location.origin?u.href:'';
 }`
-const identityBasicScript = `(expected) => {
+const identityBasicScript = `(expected, currentUserOnly = false) => {
  const current=new URL(location.href),target=new URL(expected);
- if(current.origin!==target.origin||current.pathname.replace(/\/$/,'')!==target.pathname.replace(/\/$/,''))return '';
- const u=window.__INITIAL_STATE__?.user?.userPageData;
- const d=u?.value??u?._value??u;
- if(!d?.basicInfo?.nickname)return '';
- return JSON.stringify({userBasicInfo:d.basicInfo,interactions:d.interactions??[],feeds:[]});
+ const match=target.pathname.match(/^\/user\/profile\/([a-f0-9]{24})\/?$/);
+ if(!['https://www.rednote.com','https://www.xiaohongshu.com'].includes(target.origin)||current.origin!==target.origin||!match)return '';
+ const own=[...document.querySelectorAll('.main-container .user a[href]')].filter(a=>a.textContent.trim()==='我').map(a=>new URL(a.href));
+ if(own.length!==1||own[0].origin!==target.origin||own[0].pathname.replace(/\/$/,'')!==target.pathname.replace(/\/$/,''))return '';
+ const unwrap=o=>o?.value!==undefined?o.value:o?._value!==undefined?o._value:o;
+ const user=window.__INITIAL_STATE__?.user, info=unwrap(user?.userInfo);
+ const invalid=()=>JSON.stringify({identityError:'authenticated current-user identity mismatch'});
+ if(info?.guest)return invalid();
+ const ids=[info?.userId,info?.user_id].filter(id=>id!==undefined&&id!==null&&id!=='');
+ if(ids.some(id=>id!==match[1]))return invalid();
+ if(currentUserOnly){
+  if(!['/','/explore','/explore/'].includes(current.pathname)||!ids.length||typeof info?.nickname!=='string'||!info.nickname.trim())return '';
+  const basic={nickname:info.nickname};
+  for(const key of ['imageb','images','redId','desc','gender','ipLocation'])if(info[key]!==undefined)basic[key]=info[key];
+  return JSON.stringify({userId:match[1],userBasicInfo:basic,interactions:[],feeds:[]});
+ }
+ if(current.pathname.replace(/\/$/,'')!==target.pathname.replace(/\/$/,''))return '';
+ const d=unwrap(user?.userPageData);
+ if(typeof d?.basicInfo?.nickname!=='string'||!d.basicInfo.nickname.trim())return '';
+ if([d.basicInfo.userId,d.basicInfo.user_id].some(id=>id!==undefined&&id!==null&&id!==''&&id!==match[1]))return invalid();
+ return JSON.stringify({userId:match[1],userBasicInfo:d.basicInfo,interactions:d.interactions??[],feeds:[]});
 }`
+
+var identityPath = regexp.MustCompile(`^/user/profile/([a-f0-9]{24})/?$`)
+
+func identityUID(link, origin string) (string, error) {
+	parsed, err := url.Parse(link)
+	if err != nil {
+		return "", fmt.Errorf("invalid own-profile identity")
+	}
+	expected, err := url.Parse(origin)
+	if err != nil || parsed.User != nil || parsed.Scheme != "https" || parsed.Host != expected.Host ||
+		(expected.Host != "www.xiaohongshu.com" && expected.Host != "www.rednote.com") || expected.Scheme != "https" {
+		return "", fmt.Errorf("identity origin mismatch")
+	}
+	match := identityPath.FindStringSubmatch(parsed.Path)
+	if match == nil {
+		return "", fmt.Errorf("invalid own-profile identity path")
+	}
+	return match[1], nil
+}
+
+func decodeIdentity(raw, uid string) (map[string]any, error) {
+	var data map[string]any
+	if err := json.Unmarshal([]byte(raw), &data); err != nil {
+		return nil, err
+	}
+	if data["identityError"] != nil || data["userId"] != uid {
+		return nil, fmt.Errorf("authenticated current-user identity mismatch")
+	}
+	return data, nil
+}
 
 func (s *XiaohongshuService) GetMyIdentity(ctx context.Context) (map[string]any, error) {
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
@@ -34,52 +80,65 @@ func (s *XiaohongshuService) GetMyIdentity(ctx context.Context) (map[string]any,
 	page := b.NewPage().Context(ctx)
 	defer page.Close()
 	origin := xiaohongshu.SiteURL("https://www.xiaohongshu.com/explore")
-	if err := page.Navigate(origin); err != nil {
+	return readMyIdentity(ctx, origin, page.Navigate, func(script string, args ...any) (string, error) {
+		r, err := page.Eval(script, args...)
+		if err != nil {
+			return "", err
+		}
+		return r.Value.String(), nil
+	}, func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+			return nil
+		}
+	})
+}
+
+// All reads come from the fresh browser page; no cookie IDs or cached profiles.
+func readMyIdentity(ctx context.Context, origin string, navigate func(string) error, eval func(string, ...any) (string, error), wait func(context.Context) error) (map[string]any, error) {
+	if err := navigate(origin); err != nil {
 		return nil, err
 	}
 	var link string
 	for i := 0; i < 40; i++ {
-		r, err := page.Eval(identityLinkScript)
+		r, err := eval(identityLinkScript)
+		link = ""
 		if err == nil {
-			link = r.Value.String()
+			link = r
 		}
 		if link != "" {
-			break
+			uid, err := identityUID(link, origin)
+			if err != nil {
+				return nil, err
+			}
+			raw, err := eval(identityBasicScript, link, true)
+			if err == nil && raw != "" {
+				return decodeIdentity(raw, uid)
+			}
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(200 * time.Millisecond):
+		if err := wait(ctx); err != nil {
+			return nil, err
 		}
 	}
 	if link == "" {
 		return nil, fmt.Errorf("signed-in own-profile identity unavailable")
 	}
-	parsed, err := url.Parse(link)
+	uid, err := identityUID(link, origin)
 	if err != nil {
 		return nil, err
 	}
-	expected, _ := url.Parse(origin)
-	if parsed.Scheme != "https" || parsed.Host != expected.Host {
-		return nil, fmt.Errorf("identity origin mismatch")
-	}
-	if err := page.Navigate(link); err != nil {
+	if err := navigate(link); err != nil {
 		return nil, err
 	}
 	for i := 0; i < 60; i++ {
-		r, err := page.Eval(identityBasicScript, link)
-		if err == nil && r.Value.String() != "" {
-			var data map[string]any
-			if err := json.Unmarshal([]byte(r.Value.String()), &data); err != nil {
-				return nil, err
-			}
-			data["userId"] = strings.TrimSuffix(parsed.Path[len("/user/profile/"):], "/")
-			return data, nil
+		r, err := eval(identityBasicScript, link, false)
+		if err == nil && r != "" {
+			return decodeIdentity(r, uid)
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(200 * time.Millisecond):
+		if err := wait(ctx); err != nil {
+			return nil, err
 		}
 	}
 	return nil, fmt.Errorf("account basic identity unavailable")
