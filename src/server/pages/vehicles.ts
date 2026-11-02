@@ -169,7 +169,7 @@ export function vehiclesPage(env: PageEnv, rc: RequestContext): Reply {
   const choices = listVehicleCards(ctx, dealer.id, { include_archived: true }).filter(scoped);
   const archivedCount = choices.filter(c => c.archived).length;
   const lineup = vehicleLineup(ctx, dealer);
-  const prefill = lineup.assets.find(a => brandKey(a.brand)===brandKey(queryString(rc.query, 'add_brand') ?? '') && a.model===queryString(rc.query, 'add_model') && String(a.model_year)===queryString(rc.query, 'add_year'));
+  const prefill = lineup.assets.find(a => vehicleIdentity(a.brand, a.model, a.model_year) === vehicleIdentity(queryString(rc.query, 'add_brand') ?? '', queryString(rc.query, 'add_model') ?? '', Number(queryString(rc.query, 'add_year'))));
 
   const tab = (label: string, on: boolean, params: Record<string, string | undefined>) =>
     `<a class="im-tab${on ? ' is-on' : ''}" href="${esc(href('/vehicles', { dealer: dealer.id, q: query || undefined, brand: brand || undefined, model: model || undefined, year: year || undefined, ...params }))}">${esc(label)}</a>`;

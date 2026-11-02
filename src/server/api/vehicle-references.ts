@@ -7,7 +7,7 @@ import type { ReferenceAsset } from '../../skills/content/post-generation/visual
 import type { ServerRuntime } from '../runtime.ts';
 import type { Router, RequestContext } from '../http.ts';
 import { dealerFromQuery, requireRow } from './common.ts';
-import { REFERENCE_ANGLES, referenceVersion } from '../vehicle-reference-library.ts';
+import { REFERENCE_ANGLES, referenceVersion, dealerCarries } from '../vehicle-reference-library.ts';
 import { VEHICLE_REFERENCE_JS } from '../vehicle-reference-js.ts';
 import { rasterType } from '../post-media.ts';
 
@@ -26,7 +26,7 @@ export function registerVehicleReferenceRoutes(router: Router, runtime: ServerRu
   const scoped=(rc:RequestContext) => {
     const dealer=ctx.db.table('dealers').require(dealerFromQuery(rc,ctx));
     const asset=requireRow(ctx.db.get<ReferenceAsset>('SELECT * FROM vehicle_reference_assets WHERE id=? AND group_id=?',rc.params.id,dealer.group_id),'车型素材',rc.params.id);
-    if(!dealer.brands.includes(asset.brand))throw new ValidationError('brand','该素材不属于当前门店品牌');
+    if(!dealerCarries(dealer, asset.brand))throw new ValidationError('brand','该素材不属于当前门店品牌');
     return asset;
   };
   const store=async(bytes:Buffer) => {
@@ -43,7 +43,7 @@ export function registerVehicleReferenceRoutes(router: Router, runtime: ServerRu
   router.post('/api/vehicle-references',async rc=>{
     const dealer=ctx.db.table('dealers').require(dealerFromQuery(rc,ctx));
     const brand=rc.query.get('brand')??'', input=(rc.query.get('model')??'').trim(), rawYear=rc.query.get('year')??'', angle=rc.query.get('angle')??'';
-    if(!dealer.brands.includes(brand))throw new ValidationError('brand','请选择当前门店的品牌');
+    if(!dealerCarries(dealer, brand))throw new ValidationError('brand','请选择当前门店的品牌');
     if(!input || input.length>60 || /[\x00-\x1f]/.test(input))throw new ValidationError('model','请填写正确的车型名称');
     if(!/^\d{4}$/.test(rawYear)||+rawYear<1990||+rawYear>2100)throw new ValidationError('year','请填写 1990–2100 之间的年款');
     if(!Object.hasOwn(REFERENCE_ANGLES,angle))throw new ValidationError('angle','请选择图片角度');

@@ -93,3 +93,27 @@ it('coverage keeps brand/model/year identity, operating-brand scope and stock ev
     assert.equal(multi.imageYears,4);
   } finally {ctx.db.close();}
 });
+
+it('normalized material groups prefill the actual year identity across raw spelling differences', () => {
+  const ctx = createTestContext();
+  try {
+    const id = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+    const dealer = ctx.db.table('dealers').require(id);
+    for (const [key,brand,model,year] of [['upper','BMW','X5',2026],['lower','宝马','x5',2025]] as const) {
+      ctx.db.run("INSERT INTO vehicle_reference_assets(id,group_id,brand,model,model_year,angle,kind,source_url,source_page,local_path,created_at) VALUES (?,?,?,?,?,'front','photo',?,'p','/tmp/a.jpg',?)",key,dealer.group_id,brand,model,year,key,ctx.clock.iso());
+    }
+    const env = {runtime:{ctx,config:{warnings:[]}},options:{auth_enabled:true}} as unknown as PageEnv;
+    const count=ctx.db.table('vehicles').count();
+    for (const [year,actual] of [['2026','X5'],['2025','x5']]) {
+      const rc={query:new URLSearchParams({dealer:id,add_brand:'宝马',add_model:'x5',add_year:year}),params:{},req:{headers:{}},operator:'op',path:'/vehicles'} as unknown as RequestContext;
+      const html=String(vehiclesPage(env,rc).html);
+      const form=html.match(/<details class="vehicle-adder"[\s\S]*?<\/details>/)?.[0] ?? '';
+      assert.match(form,/ open/);
+      assert.ok(form.includes(`name="model" required maxlength="40" value="${actual}"`));
+      assert.ok(form.includes(`name="model_year" value="${year}"`));
+      assert.doesNotMatch(form,/name="(?:msrp|current_price|trim)"[^>]*value="[^\"]+"/);
+      assert.doesNotMatch(form,/name="(?:stock|quantity)"/);
+    }
+    assert.equal(ctx.db.table('vehicles').count(),count);
+  } finally {ctx.db.close();}
+});

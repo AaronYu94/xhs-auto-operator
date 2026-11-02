@@ -16,3 +16,11 @@ Verification:
 - Added fixture-only coverage for multi-brand canonical aliases, same-name cross-brand/year/configuration records, archived-only material, absent/zero/reserved inventory evidence, valid MSRP with null current price, legacy zero price, identity-only scoped prefill and read-only rendering.
 
 No production/provider actions, actual inventory changes, frontend bundle changes or deployment. Root owns browser acceptance/review. Root's untracked acceptance document was left untouched.
+
+## Review follow-up
+
+Addressed both P2 findings in `task-11-review.md`:
+- Material image/read, replacement and upload authorize canonical dealer operating-brand aliases through the same `dealerCarries` rule used by material rendering. Group ownership remains required. Endpoint tests now read and replace a BMW asset after changing the operating-brand spelling to 宝马, and reject both operations for a genuinely foreign brand and cross-group access.
+- Asset prefill validates the complete canonical brand/model/year identity, then prefills the actual matched year's stored brand/model/year. Added X5/2026 + x5/2025 with mixed BMW/宝马 regression coverage; both leave trim, prices and stock blank and preserve catalog count.
+
+Fresh verification: `npm run typecheck` passes; the same five-file focused command above now passes 34 tests, 0 failures. No frontend change. Parent browser investigation confirmed the competitor link navigates normally; the observed prefill-page click was covered by the open add-form overlay, so no navigation interception change was made.

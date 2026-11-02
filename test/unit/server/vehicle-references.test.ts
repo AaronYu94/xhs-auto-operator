@@ -28,12 +28,17 @@ it('uploads scoped references, replaces optimistically, preserves historical ima
   const result=await call('POST','/api/vehicle-references',fields);const id=(result.json as {id:string}).id;
   const original=s.ctx.db.get<ReferenceAsset>('SELECT * FROM vehicle_reference_assets WHERE id=?',id)!;
   assert.deepEqual(await readFile(original.local_path),png);
+  s.ctx.db.table('dealers').update(s.dealerId,{brands:['宝马']});
   const preview=await call('GET','/api/vehicle-references/'+id+'/image',{dealer:s.dealerId});assert.deepEqual(preview.body,png);
   const post=insertPost(s.ctx,{dealer_id:s.dealerId,account_id:s.acc('xhs-hz-official'),pillar:'model_review',model:'i3',title:'2026 i3 座舱'});
   s.ctx.db.table('posts').update(post.id,{images:['/preserved/draft.png']});
   const before=s.ctx.db.table('posts').require(post.id);
   await call('POST','/api/vehicle-references/'+id+'/replace',{dealer:s.dealerId,version:referenceVersion(original)});
   const replaced=s.ctx.db.get<ReferenceAsset>('SELECT * FROM vehicle_reference_assets WHERE id=?',id)!;
+  s.ctx.db.table('dealers').update(s.dealerId,{brands:['Audi']});
+  await assert.rejects(call('GET','/api/vehicle-references/'+id+'/image',{dealer:s.dealerId}),/当前门店品牌/);
+  await assert.rejects(call('POST','/api/vehicle-references/'+id+'/replace',{dealer:s.dealerId,version:referenceVersion(replaced)}),/当前门店品牌/);
+  s.ctx.db.table('dealers').update(s.dealerId,{brands:['BMW']});
   assert.notEqual(replaced.local_path,original.local_path);assert.equal(replaced.angle,'cockpit');assert.equal(replaced.model_year,2026);
   assert.equal(visualPlan(s.ctx,post).assets[0]?.local_path,replaced.local_path);
   assert.deepEqual(s.ctx.db.table('posts').require(post.id),before);
