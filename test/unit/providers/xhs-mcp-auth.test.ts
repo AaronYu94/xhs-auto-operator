@@ -1,6 +1,8 @@
+import { createServer } from 'node:net';
+import { startDmAgent } from '../../../src/providers/xhs/dm-agent.ts';
 import type { DmReadRunner } from '../../../src/providers/xhs/dm-read.ts';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -1170,6 +1172,94 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
     const silent = parseSenderOutput('panic: browser closed\n', 2);
     assert.equal(silent.state, 'unknown', 'a crash after typing is never reported as a failure');
     assert.match(silent.detail, /code 2/);
+  });
+
+  it('DM agent socket env is optional and resolves a configured path', () => {
+    const base = { XHS_PROVIDER: 'mcp' };
+    const disabled = xhsProviderConfigFromEnv(base);
+    assert.ok(disabled.kind === 'mcp');
+    assert.equal(disabled.mcp.dm_agent_socket, undefined);
+    const enabled = xhsProviderConfigFromEnv({ ...base, XHS_DM_AGENT_SOCKET: ' ./data/dm.sock ' });
+    assert.ok(enabled.kind === 'mcp');
+    assert.equal(enabled.mcp.dm_agent_socket, join(process.cwd(), 'data/dm.sock'));
+  });
+
+  it('missing or ordinary-file agent paths refuse both helpers before any session probe', async () => {
+    const f = fixture();
+    for (const socketPath of [join(f.dir, 'missing.sock'), f.helper]) {
+      let reads = 0;
+      const { provider, net } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, {
+        cfg: { dm_sender: f.cfg, dm_reader: f.cfg, dm_agent_socket: socketPath },
+        runDmSend: f.runner, runDmRead: async () => { reads++; throw new Error('must not run'); },
+      });
+      for (const result of [await provider.sendMessage('xhs-hz-i3', '5a5ad21f4eacab4fe4b19852', 'hello'), await provider.listInboundMessages('xhs-hz-i3', null)]) {
+        assert.ok(!result.ok && result.status === 'UNAVAILABLE');
+      }
+      assert.equal(net.count('get_my_profile'), 0);
+      assert.equal(f.requests.length, 0);
+      assert.equal(reads, 0);
+    }
+  });
+
+  it('socket-backed eligibility requires no local cookie file but still requires fresh sender identity', async () => {
+    const f = fixture();
+    const socketPath = join(f.dir, 'agent.sock');
+    const server = createServer();
+    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
+    rmSync(join(f.dataDir, 'xhs-hz-i3', 'cookies.json'));
+    let reads = 0;
+    let profile = text(JSON.stringify(MY_PROFILE));
+    const { provider, net } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => profile } } }, {
+      cfg: { dm_sender: f.cfg, dm_reader: f.cfg, dm_agent_socket: socketPath }, runDmSend: f.runner,
+      runDmRead: async (req) => { reads++; return { ok: true, senderPlatformUserId: req.senderPlatformUserId, messages: [] }; },
+    });
+    try {
+      assert.ok((await provider.sendMessage('xhs-hz-i3', '5a5ad21f4eacab4fe4b19852', 'hello')).ok);
+      assert.ok((await provider.listInboundMessages('xhs-hz-i3', null)).ok);
+      assert.equal(f.requests.length, 1); assert.equal(reads, 1);
+      profile = text('{}');
+      assert.equal((await provider.sendMessage('xhs-hz-i3', '5a5ad21f4eacab4fe4b19852', 'hello')).ok, false);
+      assert.equal((await provider.listInboundMessages('xhs-hz-i3', null)).ok, false);
+      assert.equal(f.requests.length, 1); assert.equal(reads, 1);
+      assert.equal(net.count('get_my_profile'), 4, 'each operation probes identity again');
+    } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
+  });
+
+  it('default provider runner crosses the Unix agent socket and validates inbound account and peer scope', async () => {
+    const f = fixture();
+    const dataDir = realpathSync(f.dataDir);
+    const socketPath = join(f.dir, 'agent.sock');
+    let received = 0;
+    let valid = true;
+    const server = await startDmAgent({
+      socketPath, dataDir, allowedInstances: ['xhs-hz-i3'], sendHelperPath: f.helper, readHelperPath: f.helper,
+      readRunner: async (req) => {
+        received++;
+        assert.equal(req.accountId, 'xhs-hz-i3');
+        assert.equal(req.cookiesPath, join(dataDir, 'xhs-hz-i3', 'cookies.json'));
+        assert.equal(req.senderPlatformUserId, '687f3220000000001d00a4e4');
+        assert.deepEqual(req.peerPlatformUserIds, ['5a5ad21f4eacab4fe4b19852']);
+        return { ok: true, senderPlatformUserId: req.senderPlatformUserId, messages: [{
+          account_id: req.accountId, provider_message_id: 'agent-reply-1',
+          from_user_id: valid ? req.peerPlatformUserIds[0] : 'aaaaaaaaaaaaaaaaaaaaaaaa',
+          from_nickname: null, content: 'local test only', sent_at: '2026-11-02T12:00:00.000Z', timestamp_source: 'observed',
+        }] };
+      },
+    });
+    const { provider } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, {
+      cfg: { dm_reader: { ...f.cfg, data_dir: dataDir }, dm_agent_socket: socketPath },
+      resolveAccount: (id) => id === 'acc_internal' ? 'xhs-hz-i3' : null,
+      resolveInboxPeers: (id) => { assert.equal(id, 'acc_internal'); return ['5a5ad21f4eacab4fe4b19852']; },
+    });
+    try {
+      const result = await provider.listInboundMessages('acc_internal', null);
+      assert.ok(result.ok);
+      assert.equal(result.data[0].account_id, 'acc_internal');
+      assert.equal(result.data[0].timestamp_source, 'observed');
+      valid = false;
+      assert.equal((await provider.listInboundMessages('acc_internal', null)).ok, false);
+      assert.equal(received, 2);
+    } finally { await new Promise<void>((resolve) => server.close(() => resolve())); }
   });
 
   it('env: XHS_DM_SENDER needs the state dir and is absent by default', () => {
