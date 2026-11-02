@@ -72,3 +72,7 @@ Full npm test at this revision: 1837 tests, 1836 pass, 1 failure in legacy vehic
 
 ![Knowledge source/version view](assets/layered-brain-knowledge.png)
 ![Persistent conversation context and handoff](assets/layered-brain-memory.png)
+
+## Integration
+
+Merged by fast-forward into the original `codex/workers-v1` checkout on2026-11-02 under the user's earlier merge authorization. The original checkout's full `npm test` also passed **1863/1863**, with no skips (`/tmp/xhs-layered-merged-test.log`). Subsequent changes only record acceptance and remove this task's temporary review workspace. Existing user files and both working directories were preserved. No production rollout performed.
