@@ -10,6 +10,7 @@ import (
 	"github.com/xpzouying/xiaohongshu-mcp/xiaohongshu"
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -54,17 +55,40 @@ const identityFailureScript = `() => {
  const own=[...document.querySelectorAll('.main-container .user a[href]')].filter(a=>a.textContent.trim()==='我');
  const ids=new Set();let foreign=0,invalid=0;
  for(const a of own.slice(0,100)){try{const u=new URL(a.href),m=u.pathname.match(/^\/user\/profile\/([a-f0-9]{24})\/?$/);if(u.origin!==location.origin)foreign++;else if(m)ids.add(m[1]);else invalid++;}catch{invalid++;}}
- return JSON.stringify({readyState:document.readyState,origin:allowed?location.origin:'other',pathKind:['/','/explore','/explore/'].includes(location.pathname)?'explore':/^\/user\/profile\/[a-f0-9]{24}\/?$/.test(location.pathname)?'profile':'other',ownLinks:Math.min(own.length,100),uniqueOwnUIDs:ids.size,foreignLinks:foreign,invalidLinks:invalid});
+ const routeWords=['explore','user','profile','login','website-login','captcha','verify','verification','security','challenge','error','errors','not-found','404','403','500','blocked','access','auth','account','passport'];
+ const routeShape='/'+location.pathname.split('/').filter(Boolean).slice(0,8).map(s=>routeWords.includes(s)?s:'[redacted]').join('/');
+ // These selectors are shared with the visible login helper and upstream page-access checks.
+ const visible=selector=>[...document.querySelectorAll(selector)].some(el=>el.getClientRects().length>0);
+ return JSON.stringify({readyState:document.readyState,origin:allowed?location.origin:'other',pathKind:['/','/explore','/explore/'].includes(location.pathname)?'explore':/^\/user\/profile\/[a-f0-9]{24}\/?$/.test(location.pathname)?'profile':'other',routeShape,loginVisible:visible('.login-container'),challengeVisible:visible('.captcha-modal-content'),errorVisible:visible('.access-wrapper, .error-wrapper, .not-found-wrapper, .blocked-wrapper'),ownLinks:Math.min(own.length,100),uniqueOwnUIDs:ids.size,foreignLinks:foreign,invalidLinks:invalid});
 }`
 
 type identityFailureSnapshot struct {
-	ReadyState    string `json:"readyState"`
-	Origin        string `json:"origin"`
-	PathKind      string `json:"pathKind"`
-	OwnLinks      int    `json:"ownLinks"`
-	UniqueOwnUIDs int    `json:"uniqueOwnUIDs"`
-	ForeignLinks  int    `json:"foreignLinks"`
-	InvalidLinks  int    `json:"invalidLinks"`
+	ReadyState       string `json:"readyState"`
+	Origin           string `json:"origin"`
+	PathKind         string `json:"pathKind"`
+	OwnLinks         int    `json:"ownLinks"`
+	UniqueOwnUIDs    int    `json:"uniqueOwnUIDs"`
+	ForeignLinks     int    `json:"foreignLinks"`
+	InvalidLinks     int    `json:"invalidLinks"`
+	RouteShape       string `json:"routeShape"`
+	LoginVisible     bool   `json:"loginVisible"`
+	ChallengeVisible bool   `json:"challengeVisible"`
+	ErrorVisible     bool   `json:"errorVisible"`
+}
+
+func identityRouteShape(path string) string {
+	parts := strings.FieldsFunc(path, func(r rune) bool { return r == '/' })
+	if len(parts) > 8 {
+		parts = parts[:8]
+	}
+	for i, part := range parts {
+		switch part {
+		case "explore", "user", "profile", "login", "website-login", "captcha", "verify", "verification", "security", "challenge", "error", "errors", "not-found", "404", "403", "500", "blocked", "access", "auth", "account", "passport":
+		default:
+			parts[i] = "[redacted]"
+		}
+	}
+	return "/" + strings.Join(parts, "/")
 }
 
 func identityErrorCategory(err error) string {
@@ -105,6 +129,7 @@ func identityUnavailable(reason string, counts map[string]int, eval func(string,
 			if snapshot.PathKind != "explore" && snapshot.PathKind != "profile" {
 				snapshot.PathKind = "other"
 			}
+			snapshot.RouteShape = identityRouteShape(snapshot.RouteShape)
 			for _, n := range []*int{&snapshot.OwnLinks, &snapshot.UniqueOwnUIDs, &snapshot.ForeignLinks, &snapshot.InvalidLinks} {
 				if *n < 0 {
 					*n = 0

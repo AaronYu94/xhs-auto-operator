@@ -146,7 +146,7 @@ func TestIdentityDoesNotReuseDisappearedNavigation(t *testing.T) {
 func TestIdentityFailureDiagnosticsDoNotExposeRawErrorsOrPageValues(t *testing.T) {
 	_, err := readMyIdentity(context.Background(), testIdentityOrigin, func(string) error { return nil }, func(script string, args ...any) (string, error) {
 		if script == identityFailureScript {
-			return `{"readyState":"complete","origin":"https://secret.example/token","pathKind":"SECRET","ownLinks":2,"uniqueOwnUIDs":1,"secret":"SECRET"}`, nil
+			return `{"readyState":"complete","origin":"https://secret.example/token","pathKind":"SECRET","routeShape":"/website-login/error/SECRET","ownLinks":2,"uniqueOwnUIDs":1,"secret":"SECRET"}`, nil
 		}
 		return "", fmt.Errorf("SECRET cookies or CDP URL")
 	}, func(context.Context) error { return nil })
@@ -164,5 +164,13 @@ func TestIdentityFailureDiagnosticProjectionErrorIsCategorized(t *testing.T) {
 	err := identityUnavailable("unavailable", map[string]int{"link_empty": 40}, func(string, ...any) (string, error) { return "", context.DeadlineExceeded })
 	if !strings.Contains(err.Error(), `"snapshotError":"deadline"`) {
 		t.Fatal(err)
+	}
+}
+
+func TestIdentityRouteShapeRedactsUnknownAndIdentitySegments(t *testing.T) {
+	for input, want := range map[string]string{"/website-login/error/secret-token": "/website-login/error/[redacted]", "/user/profile/" + testIdentityUID: "/user/profile/[redacted]", "/login?token=SECRET": "/[redacted]"} {
+		if got := identityRouteShape(input); got != want {
+			t.Fatalf("got %s want %s", got, want)
+		}
 	}
 }

@@ -107,10 +107,31 @@ it('failure-only projection reports counts without identity values, URL queries,
   const links = [own, {...own, href: expected + '?token=' + secret}];
   const output = runInNewContext(`(${failure})()`, {
     URL, location: {origin: 'https://www.rednote.com', pathname: '/explore'},
-    document: {readyState: 'complete', querySelectorAll: () => links},
+    document: {readyState: 'complete', querySelectorAll: (selector: string) => selector === '.main-container .user a[href]' ? links : []},
     window: {__INITIAL_STATE__: {user: {userInfo: {...info, token: secret}}}},
   });
   assert.equal(output.includes(secret), false);
   assert.equal(output.includes(uid), false);
-  assert.deepEqual(JSON.parse(output), {readyState: 'complete', origin: 'https://www.rednote.com', pathKind: 'explore', ownLinks: 2, uniqueOwnUIDs: 1, foreignLinks: 0, invalidLinks: 0});
+  assert.deepEqual(JSON.parse(output), {readyState: 'complete', origin: 'https://www.rednote.com', pathKind: 'explore', routeShape: '/explore', loginVisible: false, challengeVisible: false, errorVisible: false, ownLinks: 2, uniqueOwnUIDs: 1, foreignLinks: 0, invalidLinks: 0});
+});
+
+
+it('failure diagnostics identify visible login/challenge/error surfaces and redact route IDs', () => {
+  const failure = /const identityFailureScript = `([\s\S]*?)`/.exec(source)![1];
+  for (const [selector, field] of [['.login-container', 'loginVisible'], ['.captcha-modal-content', 'challengeVisible'], ['.access-wrapper, .error-wrapper, .not-found-wrapper, .blocked-wrapper', 'errorVisible']]) {
+    const result = JSON.parse(runInNewContext(`(${failure})()`, {
+      URL, location: {origin: 'https://www.xiaohongshu.com', pathname: '/website-login/error/SECRET_TOKEN/' + uid},
+      document: {readyState: 'complete', querySelectorAll: (s: string) => s === selector ? [{getClientRects: () => [{}]}] : []},
+    }));
+    assert.equal(result.routeShape, '/website-login/error/[redacted]/[redacted]');
+    assert.equal(result[field], true);
+    assert.equal(result.pathKind, 'other');
+    assert.equal(JSON.stringify(result).includes(uid), false);
+    assert.equal(JSON.stringify(result).includes('SECRET_TOKEN'), false);
+  }
+  const hidden = JSON.parse(runInNewContext(`(${failure})()`, {
+    URL, location: {origin: 'https://www.xiaohongshu.com', pathname: '/login'},
+    document: {readyState: 'complete', querySelectorAll: (s: string) => s === '.login-container' ? [{getClientRects: () => []}] : []},
+  }));
+  assert.equal(hidden.loginVisible, false);
 });
