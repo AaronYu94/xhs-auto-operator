@@ -1163,3 +1163,18 @@ content-plan `strategy.goal_id`; unrelated published posts do not count. Unknown
 “产出归属待确认” and cannot complete or fail a goal automatically. The actual run is still available for inspection.
 Programmatic suggestion changes dispatch the same input event as typing, invalidating an obsolete preview immediately.
 Regressions: `goal-progress-attribution.test.ts`, `goal-preview-script.test.ts`, and the 在售 parser regression.
+
+### Business run history (console, T10)
+
+`src/server/business-history.ts` exports `businessHistory(ctx, dealerId, query)` and
+`presentBusinessRun(ctx, dealerId, run)`. `GET /api/business-history` and `/system` share
+validated `business_type` (`prospecting|content|research|operations`), T1 `outcome`,
+`needs_attention` (`0|1`), inclusive dealer-local `from`/`to` **start dates**, and
+`limit` (1–100, default 20) / `offset`. The response is `{items,total,limit,offset}`;
+items contain curated business summaries, T3 distinct new/repeat/unknown counts and
+scoped result links, never raw run input/output/errors. Dealer/date SQL scoping precedes
+T1 evidence evaluation; all matching outcomes are counted before pagination, with no
+recent-run cap. Classification uses persisted goal intent, explicit workflows/worker
+actions, then goal step evidence (mixed daily work with discovery is primarily prospecting).
+Unknown workflows and operational checks remain in “其他运营”. Compact current-work
+summaries deliberately retain their recent scope; history uses the separate paged endpoint.

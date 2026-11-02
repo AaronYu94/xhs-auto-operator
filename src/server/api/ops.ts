@@ -1,3 +1,4 @@
+import { businessHistory } from '../business-history.ts';
 /**
  * Operations API: analytics, search intelligence, research briefs, workflows & schedules, audit trail, operator
  * reports, optimization, appointments and real public-content import.
@@ -101,6 +102,8 @@ export function registerOpsRoutes(router: Router, runtime: ServerRuntime): void 
 
   // ── workflows & schedules ───────────────────────────────────────────────────
   router.get('/api/workflows', () => json({ workflows: engine.list().map((d) => ({ name: d.name, description: d.description })) }));
+
+  router.get('/api/business-history', rc => json(businessHistory(ctx, dealerFromQuery(rc, ctx), rc.query)));
 
   router.get('/api/workflow-runs', (rc) => {
     const dealerId = queryString(rc.query, 'dealer_id');

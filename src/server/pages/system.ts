@@ -1,3 +1,5 @@
+import { NotFoundError } from '../../core/errors.ts';
+import { businessHistory, presentBusinessRun, BUSINESS_TYPES, BUSINESS_OUTCOMES } from '../business-history.ts';
 import { isRecentCheck } from './connection-state.ts';
 /**
  * 系统: the one page a technical colleague may need — 小红书连接, 自动任务, 运行时间, 门店资料, 评分, 勿扰名单, 记录.
@@ -176,25 +178,25 @@ export function systemPage(env: PageEnv, rc: RequestContext): Reply {
 
   // workflows
   const defs = engine.list();
-  const runs = engine.listRuns(ctx, { dealer_id: dealer.id, limit: 30 });
-  const runRows = runs.map((r) => {
-    const workerTask = r.workflow === 'worker_manual_task' ? ctx.db.table('worker_tasks').findOne({ workflow_run_id: r.id }) : null;
-    const duration = r.finished_at ? Math.max(0, Math.round((Date.parse(r.finished_at) - Date.parse(r.started_at)) / 1000)) : null;
-    const resumable = r.workflow !== 'worker_manual_task' && RESUMABLE_STATUSES.includes(r.status) && r.status !== 'RUNNING';
-    return [
-      `<div class="primary">${esc(WORKFLOW_LABEL[r.workflow] ?? r.workflow)}</div><div class="secondary">${esc(TRIGGER_LABEL[r.trigger] ?? r.trigger)}</div>`,
-      pill(buildRunView(r, ctx.db.table('workflow_steps').findMany({ run_id: r.id }), [], false).outcome_label, 'neutral'),
-      `<span class="small">${esc(fmtTime(r.started_at, tz))}${duration !== null ? ` · 用时 ${duration === 0 ? '不足 1 秒' : esc(duration) + ' 秒'}` : ''}</span>${r.error ? `<div class="tiny muted">${esc(humanProblem(r.error) ?? '')}</div>` : ''}`,
-      `<a class="btn btn-ghost btn-sm" href="${esc(href(`/system/runs/${r.id}`, { dealer: dealer.id }))}">查看进度</a>${workerTask ? ` <a class="btn btn-ghost btn-sm" href="${esc(href(`/workers/${workerTask.worker_id}`, { dealer: dealer.id }))}">管理分工任务</a>` : ''}${resumable ? ` <button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/workflow-runs/${esc(r.id)}/resume" data-success="已恢复运行">恢复</button>` : ''}${r.workflow !== 'worker_manual_task' && r.status === 'RUNNING' ? ` <button class="btn btn-danger btn-sm" data-action="call" data-url="/api/workflow-runs/${esc(r.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-confirm="确认取消？" data-success="已请求取消">取消</button>` : ''}`,
-    ];
-  });
+  const history = businessHistory(ctx, dealer.id, rc.query);
+  const runRows = history.items.map(r => [
+    `<div class="primary">${esc(r.title)}</div><div class="secondary">${esc(BUSINESS_TYPES[r.business_type])}</div>`,
+    pill(r.outcome_label, 'neutral'),
+    esc(r.summary ?? '结果未记录'),
+    `<span class="small">开始 ${esc(fmtTime(r.started_at, tz))}${r.finished_at ? `<br>结束 ${esc(fmtTime(r.finished_at,tz))}` : ''}</span>`,
+    `<a class="btn btn-ghost btn-sm" href="${esc(r.problem ? r.href : r.business_link?.href ?? r.href)}">${r.problem ? '查看处理办法' : r.business_link?.label ?? '查看执行记录'}</a>`,
+  ]);
+  const select = (key: string, labels: Record<string,string>) => `<select name="${key}"><option value="">全部</option>${Object.entries(labels).map(([value,label]) => `<option value="${value}"${rc.query.get(key) === value ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select>`;
+  const historyFilters = `<form method="get" class="inline-form"><input type="hidden" name="dealer" value="${esc(dealer.id)}"><label>业务类型 ${select('business_type',BUSINESS_TYPES)}</label><label>业务结果 ${select('outcome',BUSINESS_OUTCOMES)}</label><label>需要处理 ${select('needs_attention',{'1':'需要处理','0':'无需处理'})}</label><label>开始日期 <input type="date" name="from" value="${esc(rc.query.get('from') ?? '')}"></label><label>至 <input type="date" name="to" value="${esc(rc.query.get('to') ?? '')}"></label><button class="btn" type="submit">筛选</button></form>`;
+  const pageLink = (offset: number, label: string) => { const q = new URLSearchParams(rc.query); q.set('offset',String(offset)); q.set('dealer',dealer.id); return `<a class="btn btn-ghost" href="/system?${esc(q.toString())}">${label}</a>`; };
+  const historyPaging = `<p>共 ${history.total} 次执行 · ${history.items.length ? history.offset+1 : 0}–${history.items.length ? history.offset+history.items.length : 0}</p>${history.offset ? pageLink(Math.max(0,history.offset-history.limit),'上一页') : ''}${history.offset+history.limit < history.total ? pageLink(history.offset+history.limit,'下一页') : ''}`;
   const runButtons = defs
     .filter((d) => d.name !== 'goal_execution')
-    .map((d) => `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/workflows/${esc(d.name)}/run" data-body="${dataBody({ dealer_id: dealer.id })}" data-success="任务已启动">${esc(WORKFLOW_LABEL[d.name] ?? d.name)}</button>`)
+    .map((d) => `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/workflows/${esc(d.name)}/run" data-body="${dataBody({ dealer_id: dealer.id })}" data-success="任务已启动">${esc(WORKFLOW_LABEL[d.name] ?? '其他任务')}</button>`)
     .join('');
   const schedules = scheduler.listSchedules(ctx, { dealer_id: dealer.id });
   const scheduleRows = schedules.map((s) => [
-    esc(WORKFLOW_LABEL[s.workflow] ?? s.workflow),
+    esc(WORKFLOW_LABEL[s.workflow] ?? '其他任务'),
     `<span class="small">${esc(runTimeLabel(s.cron))}</span>`,
     s.enabled ? pill('排班已启用', 'neutral') : pill('停用', 'neutral'),
     `<span class="small muted">${esc(s.last_run_at ? ago(s.last_run_at, nowMs) : '从未运行')}</span>`,
@@ -315,7 +317,7 @@ ${table(['账号', '连接状态', '检测摘要', ''], connectionRows, { compac
     ],
     // Nine run-now buttons across two wrapped lines read as a tag cloud. They are a rare action, so they fold away.
     right: `<details class="filters-more"><summary>手动跑一次</summary><div class="filters-more-row">${runButtons}</div></details>`,
-  })}${table(['任务', '状态', '时间', '操作'], runRows, { compact: true, empty: '还没有任务运行' })}</div>
+  })}${historyFilters}${historyPaging}${table(['目标', '状态', '新增与重复 / 产出', '时间', '下一步'], runRows, { compact: true, empty: '还没有任务运行' })}</div>
 <div class="block" id="schedule">${sectionHead('运行时间', {
     note: '排班配置 · 按门店所在城市的时间；配置启用不等于调度服务正在运行',
     help: ['这里只决定上面的自动任务什么时候跑。停用之后这项任务不会自己运行，只能手动点。', '执行的具体时间暂时改不了，需要调整先找技术同事。'],
@@ -396,7 +398,8 @@ function minutesLabel(ms: number): string {
 export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
   const { ctx, engine } = env.runtime;
   const { run, steps } = engine.getRun(ctx, rc.params.id);
-  const { dealers } = resolveDealer(ctx, rc);
+  const { dealers, dealer: selectedDealer } = resolveDealer(ctx, rc);
+  if ((rc.query.has('dealer') || rc.query.has('dealer_id')) && selectedDealer?.id !== run.dealer_id) throw new NotFoundError('workflow_run', rc.params.id);
   const dealer = dealers.find((d) => d.id === run.dealer_id) ?? null;
   const tz = dealerTz(dealer);
   const nowMs = ctx.clock.now().getTime();
@@ -412,8 +415,10 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
   const goal = run.goal_id ? ctx.db.table('operator_goals').get(run.goal_id) : null;
   const startedMs = Date.parse(run.started_at);
   const timing = run.finished_at ? `用时 ${minutesLabel(Date.parse(run.finished_at) - startedMs)}` : `已运行 ${minutesLabel(nowMs - startedMs)}`;
-  const dealerParam = dealer ? { dealer: dealer.id } : {};
+  const returnTo = rc.query.get('return_to');
+  const backHref = returnTo?.startsWith('/system?') && !returnTo.includes('\\') ? returnTo : href('/system', {dealer:run.dealer_id ?? undefined});
 
+  const business = run.dealer_id ? presentBusinessRun(ctx,run.dealer_id,run) : null;
   const actions = [
     workerTask ? `<a class="btn btn-ghost" href="${esc(href(`/workers/${workerTask.worker_id}`, { dealer: run.dealer_id ?? undefined }))}">前往分工管理任务</a>` : '',
     resumable ? `<button class="btn btn-primary" data-action="call" data-url="/api/workflow-runs/${esc(run.id)}/resume" data-success="已从中断处继续">从中断处继续</button>` : '',
@@ -427,13 +432,15 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
       <p class="run-meta">${esc(view.trigger)}，${esc(fmtTime(run.started_at, tz))} 开始，${esc(timing)}</p>
       <p class="run-outcome">${esc(view.outcome_label)}</p>
       <h2 class="run-headline">${esc(view.headline)}</h2>
-      ${goal ? `<p class="run-goal">经营目标：${esc(goal.text)}</p>` : ''}
+      ${goal ? `<p class="run-goal">经营目标：${esc(scrubInternals(goal.text))}</p>` : ''}
+      ${business?.summary ? `<p>${esc(business.summary)}</p>` : ''}
+      ${business?.business_link && !resumable && !workerTask ? `<a class="btn" href="${esc(business.business_link.href)}">下一步：${esc(business.business_link.label)}</a>` : ''}
     </div>
     ${actions ? `<div class="run-actions">${actions}</div>` : ''}
   </div>
   <div class="run-progress" role="progressbar" aria-label="任务进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${esc(view.percent)}">${segments}</div>
   <p class="run-progress-text"><b class="num">${esc(view.done)}</b> / ${esc(view.total)} 步完成${view.skipped ? `，跳过 ${esc(view.skipped)} 步` : ''}${view.running ? `<span class="num">进度 ${esc(view.percent)}%</span><span class="run-live">页面每 5 秒自动更新</span>` : ''}</p>
-  ${view.advice ? `<div class="banner banner-${view.tone === 'bad' ? 'red' : 'amber'}">${esc(view.advice)}</div>` : ''}
+  ${view.advice ? `<details><summary>原因与处理建议</summary><div class="banner banner-${view.tone === 'bad' ? 'red' : 'amber'}">${esc(view.advice)}</div></details>` : ''}
 </section>`;
 
   const timeline = `<ol class="run-steps">${view.steps
@@ -447,7 +454,7 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
 
   // The full step log stays one click away; the raw record itself belongs to the server log, not to this page.
   const techRows = steps.map((s) => [
-    `<span class="small">${esc(STEP_TITLE[s.step_key] ?? scrubInternals(s.step_key.replace(/_/g, ' ')) ?? '一个步骤')}</span>`,
+    `<span class="small">${esc(STEP_TITLE[s.step_key] ?? '一个步骤')}</span>`,
     `<span class="small">${esc(humanAgent(s.agent))}</span>`,
     stepStatusPill(s.status),
     `<span class="small">${esc(s.started_at ? fmtTime(s.started_at, tz) : '未开始')}${s.attempts > 1 ? ` · 试了 ${esc(s.attempts)} 次` : ''}</span>`,
@@ -460,7 +467,7 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
 </details>`;
 
   const body = `${summary}
-<section class="st-section run-section"><div class="section-head"><h2 class="section-title">步骤</h2><a class="st-link" href="${esc(href('/system', dealerParam))}">返回任务列表</a></div>${timeline}</section>
+<section class="st-section run-section"><div class="section-head"><h2 class="section-title">步骤</h2><a class="st-link" href="${esc(backHref)}">返回任务列表</a></div><details><summary>查看步骤</summary>${timeline}</details></section>
 ${tech}`;
   return renderPage(env, rc, {
     title: '任务进度',
