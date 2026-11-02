@@ -86,14 +86,21 @@ function goalRows(ctx: AppContext, dealer: Dealer): string[][] {
   return goals.map((g) => {
     const run: WorkflowRun | undefined = ctx.db.table('workflow_runs').findOne({ goal_id: g.id }, { orderBy: 'started_at DESC' });
     const progress = computeGoalProgress(ctx, g);
-    const progressText = progress.target_leads !== null ? `${progress.qualified_leads} / ${progress.target_leads} 位合格线索` : progress.target_posts !== null ? `${progress.posts_published} / ${progress.target_posts} 篇已发布` : `${progress.qualified_leads} 位合格线索 · ${progress.posts_published} 篇已发布`;
+    const leadProgress = progress.lead_progress_known
+      ? `${progress.qualified_leads}${progress.target_leads !== null ? ` / ${progress.target_leads}` : ''} 位合格线索`
+      : '线索产出归属待确认';
+    const contentProgress = progress.content_progress_known
+      ? `${progress.posts_published}${progress.target_posts !== null ? ` / ${progress.target_posts}` : ''} 篇已发布`
+      : '内容产出归属待确认';
+    const progressText = g.spec.type === 'lead_generation' ? leadProgress : g.spec.type === 'content_campaign' ? contentProgress
+      : g.spec.type === 'reporting' ? '报告进度见任务详情' : `${leadProgress} · ${contentProgress}`;
     const models = goalScopeSummary(g.spec, dealer);
     return [
       `<div class="primary">${esc(g.text)}</div><div class="secondary">${esc(models)}${g.spec.timeframe ? ` · ${esc(g.spec.timeframe.label)}` : ''}</div>`,
       pill(g.status === 'active' ? '已启用' : g.status === 'completed' ? '已完成' : g.status === 'paused' ? '已暂停' : '失败', g.status === 'active' ? 'violet' : g.status === 'completed' ? 'green' : g.status === 'failed' ? 'red' : 'neutral'),
       run ? `<span class="goal-field-label">最近执行：</span><time class="small muted">${esc(fmtTime(run.started_at, dealerTz(dealer)))}</time> ${pill(buildRunView(run, ctx.db.table('workflow_steps').findMany({ run_id: run.id }), [], false).outcome_label, 'neutral')} <a class="link small" href="${esc(href(`/system/runs/${run.id}`, { dealer: dealer.id }))}">任务详情</a>` : '<span class="goal-field-label">最近执行：</span><span class="muted small">未启动</span>',
       `<span class="goal-field-label">创建：</span><span class="small muted">${esc(ago(g.created_at, nowMs))}</span>`,
-      `<span class="small">${esc(progressText)}</span>${hint('从目标创建起，按该目标车型和截止时间统计；已发布篇数只计入该目标创建的内容计划。目标未指定数量时不编造分母。')}${unfinishedButton('goal_pause', '暂停 / 恢复')}`,
+      `<span class="small">${esc(progressText)}</span>${hint('线索只统计本目标运行实际命中的客户，同一客户不重复计数；内容只统计明确属于本目标的计划。缺少归属记录时暂不判断达成。')}${unfinishedButton('goal_pause', '暂停 / 恢复')}`,
     ];
   });
 }

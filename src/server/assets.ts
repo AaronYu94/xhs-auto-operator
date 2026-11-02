@@ -1061,7 +1061,7 @@ export const CONSOLE_JS = `(() => {
     if (action === 'suggest') {
       e.preventDefault();
       const input = document.querySelector(el.dataset.target);
-      if (input) { input.value = el.textContent.trim(); input.focus(); }
+      if (input) { input.value = el.textContent.trim(); input.dispatchEvent(new Event('input', { bubbles: true })); input.focus(); }
       return;
     }
     if (action === 'qr-login') { e.preventDefault(); qrLogin(el); return; }

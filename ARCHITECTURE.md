@@ -1152,3 +1152,14 @@ Workbench “新建寻客任务” and Rovi's goal box lead to the single operat
 invalidates the visible plan; confirmation disables repeat submission. Success links to the returned run and its
 `workflow_run_id`-filtered leads. Preview is available before account setup is complete; starting retains readiness gates.
 Regression: `test/integration/goal-preview.test.ts`.
+
+
+T9 review integration: `computeGoalProgress` only credits DISTINCT customers with durable
+`workflow_signal_hits → workflow_runs.goal_id` provenance for this goal/dealer. Dealer-wide transitions and overlapping
+model/time windows are never attribution; stage transitions are counted only after membership is established. Successful
+zero-hit discovery is confirmed zero; absent/blocked/legacy discovery without attributable evidence is unknown.
+`GoalProgress.lead_progress_known` and `content_progress_known` distinguish these cases. Content counts require an actual
+content-plan `strategy.goal_id`; unrelated published posts do not count. Unknown lead/content progress is displayed as
+“产出归属待确认” and cannot complete or fail a goal automatically. The actual run is still available for inspection.
+Programmatic suggestion changes dispatch the same input event as typing, invalidating an obsolete preview immediately.
+Regressions: `goal-progress-attribution.test.ts`, `goal-preview-script.test.ts`, and the 在售 parser regression.

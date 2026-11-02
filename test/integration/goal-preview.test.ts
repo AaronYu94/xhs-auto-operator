@@ -127,3 +127,13 @@ it('existing submitGoal callers without confirmation still create and run server
     assert.ok(['SUCCEEDED', 'PARTIAL'].includes(run.status));
   } finally { ctx.db.close(); }
 });
+
+it('ordinary store-stock wording is not mistaken for geography', () => {
+  const { ctx, dealerId } = setup();
+  try {
+    const plan = prepareGoal(ctx, dealerId, '找本店在售车型客户');
+    assert.ok(plan.can_confirm);
+    assert.ok(plan.queries.length);
+    assert.throws(() => prepareGoal(ctx, dealerId, '在火星找宝马客户'), /地区未识别/);
+  } finally { ctx.db.close(); }
+});

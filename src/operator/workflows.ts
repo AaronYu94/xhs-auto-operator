@@ -745,6 +745,8 @@ export interface GoalProgress {
   goal_id: string;
   type: GoalType;
   qualified_leads: number;
+  lead_progress_known: boolean;
+  content_progress_known: boolean;
   appointments: number;
   target_leads: number | null;
   posts_planned: number;
@@ -759,20 +761,23 @@ export interface GoalProgress {
 export function computeGoalProgress(ctx: AppContext, goal: OperatorGoal): Omit<GoalProgress, 'status_after' | 'reason'> {
   const spec = goal.spec;
   const end = spec.timeframe?.end ?? null;
-  const models = (spec.models ?? []).filter(Boolean);
+  // A lead belongs to this goal only through a signal observed by one of its runs.
+  // Time/model overlap never establishes task attribution.
+  const observed = ctx.db.get<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM workflow_signal_hits h JOIN workflow_runs w ON w.id=h.workflow_run_id
+     WHERE w.goal_id=? AND w.dealer_id=? AND h.dealer_id=?`, goal.id, goal.dealer_id, goal.dealer_id);
+  const runs = ctx.db.table('workflow_runs').findMany({ goal_id: goal.id, dealer_id: goal.dealer_id });
+  const discoverySteps = runs.flatMap((r) => ctx.db.table('workflow_steps').findMany({ run_id: r.id, step_key: 'discover' }));
+  const leadProgressKnown = Number(observed?.n ?? 0) > 0 || discoverySteps.some((s) => s.status === 'SUCCEEDED' && Array.isArray(s.output.runs)
+    && (s.output.runs as { status?: string }[]).some((r) => r.status === 'SUCCEEDED'));
   const reachedCount = (from: LeadStage): number => {
     const stages = stagesFrom(from);
-    const params: (string | number)[] = [goal.dealer_id, ...stages, goal.created_at];
-    let sql = `SELECT COUNT(DISTINCT t.lead_id) AS n FROM lead_stage_transitions t JOIN leads l ON l.id = t.lead_id
-               WHERE l.dealer_id = ? AND t.to_stage IN (${placeholders(stages.length)}) AND t.at >= ?`;
-    if (end) {
-      sql += ' AND t.at < ?';
-      params.push(end);
-    }
-    if (models.length > 0) {
-      sql += ` AND json_extract(l.intent, '$.model') IN (${placeholders(models.length)})`;
-      params.push(...models);
-    }
+    const params: (string | number)[] = [goal.dealer_id, ...stages, goal.created_at, goal.id, goal.dealer_id, goal.dealer_id];
+    let sql = `SELECT COUNT(DISTINCT t.lead_id) AS n FROM lead_stage_transitions t JOIN leads l ON l.id=t.lead_id
+      WHERE l.dealer_id=? AND t.to_stage IN (${placeholders(stages.length)}) AND t.at>=?
+      AND EXISTS (SELECT 1 FROM workflow_signal_hits h JOIN lead_signals s ON s.id=h.signal_id
+        JOIN workflow_runs w ON w.id=h.workflow_run_id WHERE s.lead_id=l.id AND w.goal_id=? AND w.dealer_id=? AND h.dealer_id=?)`;
+    if (end) { sql += ' AND t.at < ?'; params.push(end); }
     return Number(ctx.db.get<{ n: number }>(sql, ...params)?.n ?? 0);
   };
   const posts = ctx.db.get<{ planned: number; published: number }>(
@@ -782,12 +787,17 @@ export function computeGoalProgress(ctx: AppContext, goal: OperatorGoal): Omit<G
     goal.dealer_id,
     goal.id,
   );
+  const plannedPosts = Number(posts?.planned ?? 0);
+  const contentSteps = runs.flatMap((r) => ctx.db.table('workflow_steps').findMany({ run_id: r.id, step_key: 'plan_content' }));
+  const contentProgressKnown = plannedPosts > 0 || contentSteps.some((s) => s.status === 'SUCCEEDED' && s.output.posts === 0);
   const perAccount = goalTargets(spec).posts_per_account;
   const accounts = ctx.db.table('xhs_accounts').count({ dealer_id: goal.dealer_id, status: 'active' });
   return {
     goal_id: goal.id,
     type: spec.type,
     qualified_leads: reachedCount('QUALIFIED'),
+    lead_progress_known: leadProgressKnown,
+    content_progress_known: contentProgressKnown,
     appointments: reachedCount('APPOINTMENT'),
     target_leads: spec.target_leads ?? null,
     posts_planned: Number(posts?.planned ?? 0),
@@ -802,6 +812,7 @@ function decideGoalStatus(ctx: AppContext, goal: OperatorGoal, p: Omit<GoalProgr
   if (goal.status !== 'active') return { status: goal.status, reason: `目标状态为 ${goal.status}，不自动变更` };
   switch (p.type) {
     case 'lead_generation':
+      if (!p.lead_progress_known) return { status: 'active', reason: '本目标的线索归属尚未确认，暂不判断是否达成' };
       if (p.target_leads !== null && p.qualified_leads >= p.target_leads) return { status: 'completed', reason: `合格线索 ${p.qualified_leads} 条，已达成目标 ${p.target_leads} 条` };
       if (p.timeframe_ended) {
         return p.target_leads !== null
@@ -810,6 +821,7 @@ function decideGoalStatus(ctx: AppContext, goal: OperatorGoal, p: Omit<GoalProgr
       }
       return { status: 'active', reason: `进行中：合格线索 ${p.qualified_leads}${p.target_leads !== null ? ` / ${p.target_leads}` : ''} 条，预约 ${p.appointments} 个` };
     case 'content_campaign':
+      if (!p.content_progress_known) return { status: 'active', reason: '本目标的内容归属尚未确认，暂不判断是否达成' };
       if (p.target_posts !== null && p.posts_published >= p.target_posts) return { status: 'completed', reason: `已发布 ${p.posts_published} 篇，达成目标 ${p.target_posts} 篇` };
       if (p.timeframe_ended) {
         return p.target_posts !== null && p.posts_published < p.target_posts

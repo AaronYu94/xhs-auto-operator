@@ -248,7 +248,7 @@ export function parseGoal(text: string, dealer: Dealer, now: Date, catalog?: Goa
     notes.push(`关注竞品：${names.join('、')}（找在看这些车的人，向他们推荐本店车型）`);
   }
   // Refuse explicit but unresolved geography before applying the dealer-city fallback.
-  const place = /(?:在|地区[：:]|城市[：:])\s*([\p{Script=Han}A-Za-z ]{2,30}?)(?=寻找|搜索|获取|获客|找|搜|拓客|买家|客户|线索|，|,|。|$)/u.exec(raw)?.[1]?.trim();
+  const place = /(?:在(?!售|线|库|途)|地区[：:]|城市[：:])\s*([\p{Script=Han}A-Za-z ]{2,30}?)(?=寻找|搜索|获取|获客|找|搜|拓客|买家|客户|线索|，|,|。|$)/u.exec(raw)?.[1]?.trim();
   const namedPlaces = [...raw.matchAll(/([\p{Script=Han}]{2,8}(?:省|市|自治区|地区))/gu)].map((m) => m[1]!);
   if ((place && !resolveLocation(place) && !/^(?:全国|本地|同城|附近|不限地区)$/u.test(place)) || namedPlaces.some((p) => !resolveLocation(p))) {
     throw new ValidationError('text', '地区未识别，请补充明确的省或城市后重新预览');
