@@ -74,8 +74,8 @@ func main() {
 
 	// The message body comes through the environment, never argv: a DM belongs in this process, not in `ps` output.
 	text := os.Getenv("DM_TEXT")
-	if *profile == "" || (text == "" && !*dryRun) {
-		fmt.Println("SEND_FAILED: -profile and DM_TEXT are required")
+	if userIDOf(*profile) == "" || (strings.TrimSpace(text) == "" && !*dryRun) {
+		fmt.Println("SEND_FAILED: a verified HTTPS Xiaohongshu profile with a 24-character platform UID and DM_TEXT are required")
 		os.Exit(2)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
@@ -170,8 +170,8 @@ func run(ctx context.Context, b interface{ NewPage() *rod.Page }, profileURL, te
 	}
 	humanize.Delay(ctx, humanize.AfterClick)
 	if err := humanize.Type(ctx, box, text); err != nil {
-		fmt.Println("SEND_FAILED: could not type the message:", err)
-		return 1
+		fmt.Println("SEND_UNKNOWN: typing may have partially changed the composer; inspect before retrying:", err)
+		return 3
 	}
 	humanize.Delay(ctx, humanize.AfterType)
 	shot("3-typed")
@@ -230,26 +230,6 @@ func fail(dryRun bool) string {
 /** the conversation with one person: what the profile's 发消息 button opens */
 func chatURL(userID string) string {
 	return "https://www.xiaohongshu.com/chat?openUid=" + userID
-}
-
-// userIDOf reads the Xiaohongshu user id out of a profile url (…/user/profile/<id>[?…]).
-func userIDOf(profileURL string) string {
-	path := profileURL
-	if i := strings.IndexAny(path, "?#"); i >= 0 {
-		path = path[:i]
-	}
-	path = strings.TrimRight(path, "/")
-	i := strings.LastIndex(path, "/")
-	if i < 0 {
-		return ""
-	}
-	id := path[i+1:]
-	for _, r := range id {
-		if !(r >= '0' && r <= '9') && !(r >= 'a' && r <= 'f') && !(r >= 'A' && r <= 'F') {
-			return ""
-		}
-	}
-	return id
 }
 
 // openTabs records the browser's current tabs, so a conversation opened in a new one can be found afterwards.

@@ -53,7 +53,7 @@ export const DM_SEND_UNKNOWN_MARK = '发送结果未知';
 /** Durable reservation; do not unlock automatically, including after a server crash. */
 export const DM_SEND_IN_PROGRESS_MARK = `${DM_SEND_UNKNOWN_MARK}：正在提交，请等待结果`;
 const MARKER_RE = /^(SEND_OK|SEND_FAILED|SEND_UNKNOWN|DRYRUN_OK|DRYRUN_FAILED)(?=$|:|\s)\s*:?\s*(.*)$/;
-const MAX_OUTPUT_CHARS = 64 * 1024;
+const MAX_OUTPUT_BYTES = 64 * 1024;
 
 /** Read the helper's verdict. Anything unrecognised is 'unknown': after typing, silence is not failure. */
 export function parseSenderOutput(output: string, exitCode: number | null): DmSendOutcome {
@@ -83,31 +83,52 @@ export function parseSenderOutput(output: string, exitCode: number | null): DmSe
   };
 }
 
-/** Run the helper as a child process; never throws. */
+/** Run the helper as a child process; silence and process failure never prove delivery. */
 export const runDmSendHelper: DmSendRunner = (req) =>
   new Promise((resolve) => {
+    if (!Number.isSafeInteger(req.timeoutMs) || req.timeoutMs < 1 || req.timeoutMs > 2_147_483_647) {
+      resolve({ state: 'failed', message_id: null, peer_avatar_url: null, detail: '发送助手超时配置无效，尚未启动' });
+      return;
+    }
     const env: NodeJS.ProcessEnv = { ...process.env, COOKIES_PATH: req.cookiesPath, DM_TEXT: req.text };
-    // Same rule as the rest of the fleet: no proxies, no pinned fingerprint seeds.
     delete env.XHS_PROXY;
     delete env.XHS_FP_SEED;
     const args = ['-profile', req.profileUrl, '-timeout', `${Math.ceil(req.timeoutMs / 1000)}s`];
     if (req.dryRun) args.push('-dry-run');
     let output = '';
-    const collect = (chunk: Buffer) => {
-      if (output.length < MAX_OUTPUT_CHARS) output += chunk.toString('utf8');
-    };
+    let bytes = 0;
     let settled = false;
+    const processGroup = process.platform !== 'win32';
+    const child = spawn(req.helperPath, args, { env, detached: processGroup, stdio: ['ignore', 'pipe', 'pipe'] });
     const done = (outcome: DmSendOutcome) => {
       if (settled) return;
       settled = true;
       clearTimeout(killTimer);
+      child.stdout.destroy();
+      child.stderr.destroy();
       resolve(outcome);
     };
-    const child = spawn(req.helperPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
-    // The helper enforces its own deadline; this is only a backstop for a hung browser.
-    const killTimer = setTimeout(() => child.kill('SIGTERM'), req.timeoutMs + 30_000);
-    child.stdout.on('data', collect);
-    child.stderr.on('data', collect);
-    child.on('error', (err) => done({ state: 'failed', message_id: null, peer_avatar_url: null, detail: `无法启动发送助手 ${req.helperPath}：${err.message}` }));
+    const stop = (detail: string) => {
+      // A browser may keep inherited pipes open after its parent exits. Bound the
+      // entire process group before allowing another operation on this account.
+      try {
+        if (processGroup && child.pid) process.kill(-child.pid, 'SIGKILL');
+        else child.kill('SIGKILL');
+      } catch { /* Already exited. */ }
+      done({ state: 'unknown', message_id: null, peer_avatar_url: null, detail });
+    };
+    const killTimer = setTimeout(() => stop('发送助手超时，结果未知，请勿重试'), req.timeoutMs);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > MAX_OUTPUT_BYTES) stop('发送助手输出超限，结果未知，请勿重试');
+      else output += chunk;
+    });
+    // Diagnostics are bounded but cannot supply delivery receipts.
+    child.stderr.on('data', (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > MAX_OUTPUT_BYTES) stop('发送助手输出超限，结果未知，请勿重试');
+    });
+    child.on('error', () => done({ state: 'failed', message_id: null, peer_avatar_url: null, detail: '无法启动发送助手，消息未发出' }));
     child.on('close', (code) => done(parseSenderOutput(output, code)));
   });
