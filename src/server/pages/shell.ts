@@ -94,7 +94,7 @@ export function honestBanners(env: PageEnv, dealer: Dealer | null, active: TabKe
   } else if (ctx.xhs.mode === 'none' || ctx.xhs.mode === 'manual') {
     out.push({
       tone: 'red',
-      html: `<b>未连接小红书</b>：暂时无法搜索公开内容。<a class="link" href="${esc(href('/accounts', dealerParam))}">连接账号 →</a>${hint('先在「账号」页添加你们自己的小红书号并扫码登录，系统才能在公开笔记和评论里找买车的人。')}`,
+      html: `<b>未连接小红书</b><span>连接账号后可搜索公开内容。</span><a class="link" href="${esc(href('/accounts', dealerParam))}">连接账号 →</a>${hint('先在「账号」页添加你们自己的小红书号并扫码登录，系统才能在公开笔记和评论里找买车的人。')}`,
     });
   } else {
     const search = latestCapabilityForDealer(ctx, 'search_public_content', dealer?.id ?? null);
@@ -103,10 +103,10 @@ export function honestBanners(env: PageEnv, dealer: Dealer | null, active: TabKe
     } else if (search.status === 'REQUIRES_AUTH') {
       out.push({
         tone: 'amber',
-        html: `<b>账号登录已失效</b>：现在搜不了公开内容——不是没搜到，是要重新扫码。<a class="link" href="${esc(href('/accounts', dealerParam))}">去扫码登录 →</a>`,
+        html: `<b>账号登录已失效</b><span>公开内容搜索已暂停，请重新扫码登录。</span><a class="link" href="${esc(href('/accounts', dealerParam))}">去扫码登录</a>`,
       });
     } else if (search.status !== 'AVAILABLE') {
-      out.push({ tone: 'red', html: `<b>暂时搜不了公开内容</b>：${esc(humanProblem(search.reason) ?? '')}` });
+      out.push({ tone: 'red', html: `<b>暂时搜不了公开内容</b><span>${esc(humanProblem(search.reason) ?? '')}</span>` });
     }
   }
   if (dealer && ctx.xhs.mode === 'live' && out.length === 0) {
