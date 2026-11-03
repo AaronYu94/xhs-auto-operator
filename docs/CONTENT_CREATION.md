@@ -12,4 +12,4 @@
 
 图片默认竖版 2:3，使用现有参考图生图接口。参考图不能保证车型细节完全准确，审核时需对照实车/官方素材。自由创意需求不作为价格、性能、优惠或库存依据；文案进入既有事实与合规核查，创作草稿强制人工审核。
 
-配置：文案优先沿用现有 LLM；仅配置 AI Gateway 时，使用相同凭据和 `STUDIO_TEXT_MODEL`（默认 `openai/gpt-4.1-mini`）。图片沿用 `IMAGE_PROVIDER` / `IMAGE_MODEL`。密钥仅留在服务端。
+配置：文案沿用主 LLM 的供应商设置。使用 Vercel AI Gateway 时，`STUDIO_TEXT_MODEL` 可单独覆盖文案模型；未设置时沿用 `LLM_MODEL`（默认 `openai/gpt-4.1-mini`）。`LLM_PROVIDER=none` 会关闭文案生成。图片沿用 `IMAGE_PROVIDER` / `IMAGE_MODEL`。密钥仅留在服务端。

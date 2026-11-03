@@ -11,12 +11,16 @@ interface Call {
   url: string;
   headers: Record<string, string>;
   body: any;
+  redirect: RequestInit['redirect'];
 }
 
 function fakeFetch(replies: (() => Response)[]) {
   const calls: Call[] = [];
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-    calls.push({ url: String(input), headers: init?.headers as Record<string, string>, body: JSON.parse(String(init?.body)) });
+    calls.push({
+      url: String(input), headers: init?.headers as Record<string, string>, body: JSON.parse(String(init?.body)),
+      redirect: init?.redirect,
+    });
     const next = replies.shift();
     if (!next) throw new Error('unexpected call');
     return next();
@@ -164,6 +168,32 @@ describe('llm: structured-output schema adaptation', () => {
 });
 
 describe('llm: createLlmProvider selection', () => {
+  it('auto-selects Gateway only after existing providers and respects explicit choices', () => {
+    const gateway = { AI_GATEWAY_API_KEY: KEY };
+    const all = { ...gateway, OPENROUTER_API_KEY: KEY, ANTHROPIC_API_KEY: KEY };
+    const auto = createLlmProvider(gateway).status();
+    assert.equal(auto.provider, 'vercel');
+    assert.equal(auto.status, 'AVAILABLE');
+    assert.equal(auto.model, 'openai/gpt-4.1-mini');
+    assert.match(auto.reason, /Vercel AI Gateway/);
+    assert.equal(createLlmProvider(all).name, 'openrouter');
+    assert.equal(createLlmProvider({ ...gateway, ANTHROPIC_API_KEY: KEY }).name, 'anthropic');
+    assert.equal(createLlmProvider({ ...all, LLM_PROVIDER: ' VERCEL ' }).name, 'vercel');
+    assert.equal(createLlmProvider({ ...all, LLM_PROVIDER: 'anthropic' }).name, 'anthropic');
+    assert.equal(createLlmProvider({ ...all, LLM_PROVIDER: 'openrouter' }).name, 'openrouter');
+    assert.match(createLlmProvider({ ...all, LLM_PROVIDER: 'none' }).status().reason, /LLM_PROVIDER=none/);
+    for (const [kind, missingKey, available] of [
+      ['vercel', 'AI_GATEWAY_API_KEY', { ...all, AI_GATEWAY_API_KEY: '   ' }],
+      ['anthropic', 'ANTHROPIC_API_KEY', gateway],
+      ['openrouter', 'OPENROUTER_API_KEY', gateway],
+    ] as const) {
+      const status = createLlmProvider({ ...available, LLM_PROVIDER: kind }).status();
+      assert.equal(status.status, 'UNAVAILABLE');
+      assert.match(status.reason, new RegExp(`${missingKey} is not set`));
+    }
+    assert.equal(createLlmProvider({ AI_GATEWAY_API_KEY: ' ' }).status().status, 'UNAVAILABLE');
+  });
+
   it('OPENROUTER_API_KEY selects OpenRouter; LLM_PROVIDER picks explicitly; none / missing keys disable honestly', () => {
     const or = createLlmProvider({ OPENROUTER_API_KEY: KEY, LLM_MODEL: 'claude-opus-5' });
     assert.ok(or instanceof OpenRouterLlmProvider);
@@ -175,5 +205,62 @@ describe('llm: createLlmProvider selection', () => {
     const missing = createLlmProvider({ LLM_PROVIDER: 'openrouter' });
     assert.ok(missing instanceof DisabledLlmProvider && /OPENROUTER_API_KEY is not set/.test(missing.status().reason));
     assert.doesNotMatch(JSON.stringify(or.status()), /sk-or-v1/, 'status never exposes the key');
+  });
+});
+
+describe('llm/vercel', () => {
+  it('sends compatible text and strict JSON requests only to the official Gateway endpoint', async (t) => {
+    const net = fakeFetch([completion('  Ready  '), completion('{"city":"Test","stage":null}')]);
+    t.mock.method(globalThis, 'fetch', net.fetchImpl);
+    const p = createLlmProvider({
+      LLM_PROVIDER: 'vercel', AI_GATEWAY_API_KEY: ` ${KEY} `, LLM_MODEL: ' openai/test-model ',
+      AI_GATEWAY_BASE_URL: 'https://example.invalid/gateway', OPENROUTER_BASE_URL: 'https://example.invalid/openrouter',
+    });
+    const req = { purpose: 'test', system: 's', prompt: 'p', max_tokens: 300 };
+    const text = await p.completeText(req);
+    assert.ok(text.ok && text.data === 'Ready');
+    const json = await p.completeJson({ ...req, schema: SCHEMA });
+    assert.ok(json.ok);
+    assert.deepEqual(json.data, { city: 'Test', stage: null });
+    assert.equal(net.calls.length, 2);
+    for (const call of net.calls) {
+      assert.equal(call.url, 'https://ai-gateway.vercel.sh/v1/chat/completions');
+      assert.equal(call.redirect, 'error');
+      assert.equal(call.headers.authorization, `Bearer ${KEY}`);
+      assert.equal(call.body.model, 'openai/test-model');
+      assert.equal(call.body.max_tokens, 300);
+      assert.equal(call.body.provider, undefined);
+    }
+    assert.equal(net.calls[0]!.body.response_format, undefined);
+    assert.equal(net.calls[1]!.body.response_format.type, 'json_schema');
+    assert.equal(net.calls[1]!.body.response_format.json_schema.strict, true);
+  });
+
+  it('fails on HTTP errors, embedded API errors, truncation and invalid JSON, without leaking request details', async (t) => {
+    const prompt = 'synthetic confidential request';
+    const choices = [{ finish_reason: 'stop', message: { content: '{"city":"Test","stage":null}' } }];
+    const net = fakeFetch([
+      failure(401, { error: { code: 'unauthorized', message: `invalid key ${KEY}` }, choices }),
+      failure(200, { error: { code: 'invalid_request', message: `request failed ${KEY}: ${prompt}` }, choices }),
+      completion('part of a reply', { finish_reason: 'length' }),
+      completion('not JSON'),
+      completion('{"city":1,"stage":null}'),
+    ]);
+    t.mock.method(globalThis, 'fetch', net.fetchImpl);
+    const p = createLlmProvider({ AI_GATEWAY_API_KEY: KEY });
+    const req = { purpose: 'test', system: '', prompt };
+    for (const [response, reason] of [
+      [await p.completeText(req), /HTTP 401/],
+      [await p.completeJson({ ...req, schema: SCHEMA }), /HTTP 200/],
+      [await p.completeText(req), /truncated/],
+      [await p.completeJson({ ...req, schema: SCHEMA }), /invalid JSON/],
+      [await p.completeJson({ ...req, schema: SCHEMA }), /failed schema validation/],
+    ] as const) {
+      assert.ok(!response.ok);
+      assert.match(response.reason, reason);
+      assert.ok(!response.reason.includes(KEY));
+      assert.ok(!response.reason.includes(prompt));
+    }
+    assert.equal(net.calls.length, 5);
   });
 });

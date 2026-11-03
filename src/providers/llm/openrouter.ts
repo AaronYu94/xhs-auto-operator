@@ -2,10 +2,10 @@ import { structuredOutputSchemaIssue, toStructuredOutputSchema, validateJsonSche
 import type { LlmJsonRequest, LlmProvider, LlmResult, LlmStatus, LlmTextRequest } from './types.ts';
 
 /**
- * OpenRouter provider over its OpenAI-compatible Chat Completions API (`POST /api/v1/chat/completions`), plain fetch.
+ * OpenAI-compatible Chat Completions transport for OpenRouter and Vercel AI Gateway.
  *
  * - JSON: `response_format: {type: 'json_schema', json_schema: {strict: true, schema}}` with the schema adapted to the
- *   structured-output subset, and `provider.require_parameters` so OpenRouter only routes to endpoints that honour it.
+ *   structured-output subset. Only OpenRouter gets its `provider.require_parameters` routing option.
  *   The ORIGINAL schema is re-validated client-side (same contract as the Anthropic provider).
  * - Retries 408 / 429 / 5xx and network failures with exponential backoff + jitter, honouring `retry-after`; never
  *   retries 400 / 401 / 402 (no credits) / 403 / 404. Per-attempt timeout; timeouts are not retried (callers fall back
@@ -20,11 +20,15 @@ export const OPENROUTER_DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
 export const OPENROUTER_DEFAULT_MAX_TOKENS = 4000;
 export const OPENROUTER_DEFAULT_TIMEOUT_MS = 90_000;
 export const OPENROUTER_DEFAULT_MAX_RETRIES = 2;
+const VERCEL_DEFAULT_MODEL = 'openai/gpt-4.1-mini';
+const VERCEL_CHAT_BASE_URL = 'https://ai-gateway.vercel.sh/v1';
 const MAX_RETRY_AFTER_MS = 30_000;
 const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504, 529]);
 
 export interface OpenRouterLlmProviderOptions {
   apiKey: string;
+  /** Vercel mode uses the fixed official endpoint and passes the model id through as configured. */
+  api?: 'openrouter' | 'vercel';
   model?: string;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
@@ -72,7 +76,7 @@ function upstreamMessage(raw: string): string {
 }
 
 export class OpenRouterLlmProvider implements LlmProvider {
-  readonly name = 'openrouter';
+  readonly name: 'openrouter' | 'vercel';
   readonly #apiKey: string;
   private readonly model: string;
   private readonly baseUrl: string;
@@ -86,8 +90,9 @@ export class OpenRouterLlmProvider implements LlmProvider {
   constructor(opts: OpenRouterLlmProviderOptions) {
     if (!opts.apiKey?.trim()) throw new Error('OpenRouterLlmProvider: apiKey is required');
     this.#apiKey = opts.apiKey.trim();
-    this.model = openRouterModelId(opts.model);
-    this.baseUrl = (opts.baseUrl?.trim() || OPENROUTER_DEFAULT_BASE_URL).replace(/\/+$/, '');
+    this.name = opts.api ?? 'openrouter';
+    this.model = this.name === 'vercel' ? opts.model?.trim() || VERCEL_DEFAULT_MODEL : openRouterModelId(opts.model);
+    this.baseUrl = this.name === 'vercel' ? VERCEL_CHAT_BASE_URL : (opts.baseUrl?.trim() || OPENROUTER_DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.fetchImpl = opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.timeoutMs = opts.timeoutMs ?? OPENROUTER_DEFAULT_TIMEOUT_MS;
     this.maxRetries = opts.maxRetries ?? OPENROUTER_DEFAULT_MAX_RETRIES;
@@ -101,7 +106,7 @@ export class OpenRouterLlmProvider implements LlmProvider {
       provider: this.name,
       status: 'AVAILABLE',
       model: this.model,
-      reason: `OpenRouter · ${this.model}（输出一律校验；失败时自动回退到规则引擎）`,
+      reason: `${this.name === 'vercel' ? 'Vercel AI Gateway' : 'OpenRouter'} · ${this.model}（输出一律校验；失败时自动回退到规则引擎）`,
     };
   }
 
@@ -125,7 +130,10 @@ export class OpenRouterLlmProvider implements LlmProvider {
       return { ok: false, reason: `${req.purpose}: model returned invalid JSON` };
     }
     const issues = validateJsonSchema(data, req.schema);
-    if (issues.length) return { ok: false, reason: `${req.purpose}: response failed schema validation: ${issues.slice(0, 5).join('; ')}` };
+    if (issues.length) {
+      const detail = this.name === 'vercel' ? '' : `: ${issues.slice(0, 5).join('; ')}`;
+      return { ok: false, reason: `${req.purpose}: response failed schema validation${detail}` };
+    }
     return { ok: true, data: data as T, model: res.model };
   }
 
@@ -140,7 +148,7 @@ export class OpenRouterLlmProvider implements LlmProvider {
     };
     if (schema) {
       body.response_format = { type: 'json_schema', json_schema: { name: req.purpose.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64) || 'result', strict: true, schema } };
-      body.provider = { require_parameters: true };
+      if (this.name === 'openrouter') body.provider = { require_parameters: true };
     }
     let lastReason = 'no attempt made';
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
@@ -161,7 +169,12 @@ export class OpenRouterLlmProvider implements LlmProvider {
     try {
       res = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${this.#apiKey}`, 'content-type': 'application/json', 'x-title': 'xhs-auto-operator' },
+        headers: {
+          authorization: `Bearer ${this.#apiKey}`,
+          'content-type': 'application/json',
+          ...(this.name === 'openrouter' ? { 'x-title': 'xhs-auto-operator' } : {}),
+        },
+        ...(this.name === 'vercel' ? { redirect: 'error' } : {}),
         body: JSON.stringify(body),
         signal: controller.signal,
       });
@@ -186,25 +199,28 @@ export class OpenRouterLlmProvider implements LlmProvider {
     }
     const apiError = isObject(json) && isObject(json.error) ? json.error : null;
     if (!res.ok || apiError) {
-      const code = typeof apiError?.code === 'number' ? apiError.code : res.status;
+      const code = this.name === 'openrouter' && typeof apiError?.code === 'number' ? apiError.code : res.status;
+      const retryAfter = Number(res.headers.get('retry-after'));
+      const retry = {
+        retryable: RETRYABLE_STATUSES.has(code),
+        ...(Number.isFinite(retryAfter) && retryAfter > 0 ? { retryAfterMs: retryAfter * 1000 } : {}),
+      };
+      // Gateway errors can echo prompt content. Report the status without forwarding the remote body.
+      if (this.name === 'vercel') return { kind: 'error', ...retry, reason: `HTTP ${code}: AI Gateway request failed` };
       // "Provider returned error" alone is useless: surface the upstream provider's own message when present.
       const meta = apiError && isObject(apiError.metadata) ? apiError.metadata : null;
       const upstream = typeof meta?.raw === 'string' ? upstreamMessage(meta.raw) : null;
       const base = typeof apiError?.message === 'string' ? apiError.message : raw.slice(0, 300);
       const message = upstream ? `${base} (${typeof meta?.provider_name === 'string' ? `${meta.provider_name}: ` : ''}${upstream})` : base;
-      const retryAfter = Number(res.headers.get('retry-after'));
-      return {
-        kind: 'error',
-        retryable: RETRYABLE_STATUSES.has(code),
-        reason: this.redact(`HTTP ${code}: ${message}`),
-        ...(Number.isFinite(retryAfter) && retryAfter > 0 ? { retryAfterMs: retryAfter * 1000 } : {}),
-      };
+      return { kind: 'error', ...retry, reason: this.redact(`HTTP ${code}: ${message}`) };
     }
     const choice = isObject(json) && Array.isArray(json.choices) && isObject(json.choices[0]) ? json.choices[0] : null;
     const message = choice && isObject(choice.message) ? choice.message : null;
     const finish = typeof choice?.finish_reason === 'string' ? choice.finish_reason : null;
     const model = isObject(json) && typeof json.model === 'string' ? json.model : this.model;
-    if (typeof message?.refusal === 'string' && message.refusal) return { kind: 'error', retryable: false, reason: `model refused: ${message.refusal.slice(0, 200)}` };
+    if (typeof message?.refusal === 'string' && message.refusal) {
+      return { kind: 'error', retryable: false, reason: this.name === 'vercel' ? 'model refused' : `model refused: ${message.refusal.slice(0, 200)}` };
+    }
     if (finish === 'length') return { kind: 'error', retryable: false, reason: 'response truncated (max_tokens reached)' };
     if (finish === 'content_filter') return { kind: 'error', retryable: false, reason: 'response blocked by a content filter' };
     if (finish === 'error') return { kind: 'error', retryable: true, reason: 'upstream provider error' };

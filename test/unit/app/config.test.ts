@@ -103,6 +103,18 @@ describe('loadConfig', () => {
   it('NODE_ENV=production implies production when APP_ENV is unset', () => {
     assert.throws(() => loadConfig({ NODE_ENV: 'production' }), ConfigError);
   });
+
+  it('passes Gateway credentials and text models to the LLM factory configuration', () => {
+    const cfg = loadConfig({
+      LLM_PROVIDER: ' VERCEL ', AI_GATEWAY_API_KEY: 'gateway-test-key',
+      LLM_MODEL: 'openai/primary', STUDIO_TEXT_MODEL: 'openai/studio', AI_GATEWAY_BASE_URL: 'https://example.invalid',
+    });
+    assert.equal(cfg.llm_env.AI_GATEWAY_API_KEY, 'gateway-test-key');
+    assert.equal(cfg.llm_env.LLM_MODEL, 'openai/primary');
+    assert.equal(cfg.llm_env.STUDIO_TEXT_MODEL, 'openai/studio');
+    assert.equal(cfg.llm_env.AI_GATEWAY_BASE_URL, undefined, 'a decision endpoint override cannot redirect chat requests');
+    assert.throws(() => loadConfig({ LLM_PROVIDER: 'unknown' }), /LLM_PROVIDER/);
+  });
 });
 
 describe('redactConfig', () => {
@@ -111,13 +123,14 @@ describe('redactConfig', () => {
       CONSOLE_PASSWORD: 'super-secret-password',
       SESSION_SECRET: SECRET,
       ANTHROPIC_API_KEY: 'sk-ant-should-not-leak',
+      AI_GATEWAY_API_KEY: 'gateway-test-key',
       XHS_PROVIDER: 'mcp',
       XHS_MCP_ACCOUNTS: JSON.stringify({ 'xhs-hz-official': { url: 'http://10.0.0.5:18061/mcp', token: 'account-token-leak' } }),
       XHS_MCP_RESEARCH_URL: 'http://user:pw@10.0.0.5:18060/mcp',
       JUGUANG_WEBHOOK_TOKEN: 'juguang-token-0123456789',
     });
     const text = JSON.stringify(redactConfig(cfg));
-    for (const secret of ['super-secret-password', SECRET, 'sk-ant-should-not-leak', 'account-token-leak', 'juguang-token-0123456789', 'user:pw@']) {
+    for (const secret of ['super-secret-password', SECRET, 'sk-ant-should-not-leak', 'gateway-test-key', 'account-token-leak', 'juguang-token-0123456789', 'user:pw@']) {
       assert.ok(!text.includes(secret), `leaked ${secret}`);
     }
     assert.match(text, /10\.0\.0\.5:18061/);

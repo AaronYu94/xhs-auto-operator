@@ -25,6 +25,44 @@ function tempDbPath(): string {
 }
 
 describe('createRuntime', () => {
+  it('uses Gateway as the primary LLM, with a Studio model override and no adapter retries for Studio', async (t) => {
+    const config = loadConfig({
+      APP_ENV: 'test', DATABASE_PATH: ':memory:', AI_GATEWAY_API_KEY: 'gateway-test-key',
+      LLM_MODEL: 'openai/primary', STUDIO_TEXT_MODEL: 'openai/studio',
+    });
+    const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('{}', { status: 503 }));
+    const runtime = await createRuntime(config, { logger: silentLogger });
+    try {
+      assert.equal(runtime.ctx.llm.status().provider, 'vercel');
+      assert.equal(runtime.ctx.llm.status().model, 'openai/primary');
+      assert.equal(runtime.ctx.creationLlm?.status().provider, 'vercel');
+      assert.equal(runtime.ctx.creationLlm?.status().model, 'openai/studio');
+      const failed = await runtime.ctx.creationLlm?.completeText({ purpose: 'test', system: '', prompt: '' });
+      assert.ok(failed && !failed.ok);
+      assert.match(failed.reason, /HTTP 503/);
+      assert.equal(fetch.mock.callCount(), 1);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it('honors explicit provider choices for both general and Studio text', async () => {
+    for (const provider of ['none', 'openrouter', 'anthropic']) {
+      const config = loadConfig({
+        APP_ENV: 'test', DATABASE_PATH: ':memory:', LLM_PROVIDER: provider,
+        AI_GATEWAY_API_KEY: 'gateway-test-key', STUDIO_TEXT_MODEL: 'openai/studio',
+        ...(provider === 'anthropic' ? { ANTHROPIC_API_KEY: 'anthropic-test-key' } : {}),
+      });
+      const runtime = await createRuntime(config, { logger: silentLogger });
+      try {
+        assert.equal(runtime.ctx.creationLlm, runtime.ctx.llm);
+        assert.equal(runtime.ctx.llm.status().status, provider === 'anthropic' ? 'AVAILABLE' : 'UNAVAILABLE');
+      } finally {
+        await runtime.close();
+      }
+    }
+  });
+
   it('persists across restart and recovers workflow runs interrupted by the restart', async () => {
     const dbPath = tempDbPath();
     const config = loadConfig({ APP_ENV: 'test', DATABASE_PATH: dbPath, XHS_PROVIDER: 'none' });

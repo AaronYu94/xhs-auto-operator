@@ -11,6 +11,7 @@
 import { dirname, resolve } from 'node:path';
 import { ValidationError } from '../core/errors.ts';
 import type { LogLevel } from '../core/logger.ts';
+import { LLM_PROVIDERS } from '../providers/llm/index.ts';
 import { xhsProviderConfigFromEnv, type XhsProviderConfig } from '../providers/xhs/index.ts';
 
 export const APP_ENVS = ['development', 'test', 'production'] as const;
@@ -38,7 +39,7 @@ export interface AppConfig {
   xhs: XhsProviderConfig;
   /** XHS_MCP_TOKEN: bearer token for account endpoints configured in the database (xhs_accounts.mcp_endpoint_url) */
   xhs_default_token: string | null;
-  /** LLM environment passed to createLlmProvider (LLM_PROVIDER, OPENROUTER_API_KEY / ANTHROPIC_API_KEY, LLM_MODEL, …) */
+  /** LLM environment passed to the primary and Studio text provider factories. */
   llm_env: Record<string, string | undefined>;
   /** decision-model environment passed to createDecisionProvider (DECISION_PROVIDER, AI_GATEWAY_API_KEY, DECISION_MODEL, AI_GATEWAY_BASE_URL) */
   decision_env: Record<string, string | undefined>;
@@ -132,8 +133,8 @@ export function loadConfig(env: Env): AppConfig {
 
   // ── LLM ─────────────────────────────────────────────────────────────────────
   const llmProvider = blankToNull(env.LLM_PROVIDER)?.toLowerCase() ?? null;
-  if (llmProvider && !(['anthropic', 'openrouter', 'none'] as const).includes(llmProvider as 'none')) {
-    problems.push(`LLM_PROVIDER: 只能是 anthropic、openrouter 或 none（当前 ${llmProvider}）`);
+  if (llmProvider && !LLM_PROVIDERS.some((provider) => provider === llmProvider)) {
+    problems.push(`LLM_PROVIDER: 需要 ${LLM_PROVIDERS.join('|')}（当前 ${llmProvider}）`);
   }
   const llm_env: Record<string, string | undefined> = {
     LLM_PROVIDER: env.LLM_PROVIDER,
@@ -143,6 +144,8 @@ export function loadConfig(env: Env): AppConfig {
     LLM_MODEL: env.LLM_MODEL,
     ANTHROPIC_BASE_URL: env.ANTHROPIC_BASE_URL,
     ANTHROPIC_REFUSAL_FALLBACKS: env.ANTHROPIC_REFUSAL_FALLBACKS,
+    AI_GATEWAY_API_KEY: env.AI_GATEWAY_API_KEY,
+    STUDIO_TEXT_MODEL: env.STUDIO_TEXT_MODEL,
   };
 
   // ── decision model (lead screening) ────────────────────────────────────────
@@ -222,7 +225,7 @@ export function loadConfig(env: Env): AppConfig {
     xhs_default_token: blankToNull(env.XHS_MCP_TOKEN),
     llm_env,
     decision_env,
-    image_env: { IMAGE_PROVIDER: env.IMAGE_PROVIDER, IMAGE_MODEL: env.IMAGE_MODEL, STUDIO_TEXT_MODEL: env.STUDIO_TEXT_MODEL, AI_GATEWAY_API_KEY: env.AI_GATEWAY_API_KEY },
+    image_env: { IMAGE_PROVIDER: env.IMAGE_PROVIDER, IMAGE_MODEL: env.IMAGE_MODEL, AI_GATEWAY_API_KEY: env.AI_GATEWAY_API_KEY },
     auth: { console_password, session_secret, cookie_secure },
     scheduler,
     dm_poll_interval_ms,

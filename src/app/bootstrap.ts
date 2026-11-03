@@ -1,7 +1,6 @@
 import { initializeAutomaticMessaging } from '../skills/sales/automatic-messages.ts';
 import { pollInbox } from '../skills/sales/conversation/index.ts';
 import { recoverCreations, closeCreations } from '../operator/content-creation.ts';
-import { OpenRouterLlmProvider } from '../providers/llm/openrouter.ts';
 import { createSceneImages } from '../providers/scene-images/index.ts';
 import { createContentImages } from '../providers/content-images/index.ts';
 import { recoverWorkerTasks, closeWorkerTasks } from '../operator/workers.ts';
@@ -28,7 +27,7 @@ import { Scheduler } from '../operator/scheduler.ts';
 import { WorkflowEngine, describeError } from '../operator/workflow-engine.ts';
 import { buildWorkflows, missingScheduledWorkflows } from '../operator/workflows.ts';
 import { createDecisionProvider, type DecisionProvider } from '../providers/decision/index.ts';
-import { createLlmProvider, type LlmProvider } from '../providers/llm/index.ts';
+import { createLlmProvider, createStudioLlmProvider, type LlmProvider } from '../providers/llm/index.ts';
 import { createXhsProvider, type McpEndpointConfig, type XhsProvider, type XhsProviderConfig } from '../providers/xhs/index.ts';
 import { registerAllSkills } from '../skills/index.ts';
 import { SkillRegistry } from '../skills/registry.ts';
@@ -123,8 +122,7 @@ export async function createRuntime(config: AppConfig, opts: CreateRuntimeOption
     if (config.app_env !== 'test') ctx.contentImages = createContentImages(config.data_dir);
     ctx.sceneImages = createSceneImages(config.data_dir, config.image_env ?? {});
 
-    const imageEnv = config.image_env ?? {};
-    ctx.creationLlm = llm.status().status === 'AVAILABLE' ? llm : imageEnv.AI_GATEWAY_API_KEY ? new OpenRouterLlmProvider({apiKey:imageEnv.AI_GATEWAY_API_KEY, baseUrl:'https://ai-gateway.vercel.sh/v1', model:imageEnv.STUDIO_TEXT_MODEL || 'openai/gpt-4.1-mini', maxRetries:0}) : llm;
+    ctx.creationLlm = opts.llm ?? createStudioLlmProvider(llm, config.llm_env);
     recoverCreations(ctx);
 
     const workflows = buildWorkflows();
