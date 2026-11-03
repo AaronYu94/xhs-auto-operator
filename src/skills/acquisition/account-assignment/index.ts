@@ -911,7 +911,9 @@ export function assignInboundReceiver(ctx: AppContext, messageId: string): LeadA
     const message = ctx.db.table('conversation_messages').require(messageId);
     if (message.direction !== 'inbound' || message.created_at <= cutoff || message.intents.includes('not_interested')) return null;
     const providerEvidence = ctx.db.get(`SELECT id FROM audit_events WHERE action='conversation.message_received'
-      AND entity_id=? AND json_extract(details,'$.source')='provider'`, message.id);
+      AND entity_id=? AND json_extract(details,'$.source')='provider'
+      AND COALESCE(json_extract(details,'$.history_baseline'),0)<>1
+      AND (json_extract(details,'$.history_after') IS NULL OR json_extract(details,'$.history_after')>?)`, message.id, cutoff);
     if (!providerEvidence) return null;
     const conversation = ctx.db.table('conversations').require(message.conversation_id);
     if (conversation.status === 'closed' || conversation.memory?.latest_message_id !== message.id) return null;

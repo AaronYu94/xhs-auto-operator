@@ -1,4 +1,4 @@
-/** Opt-in protocol adapter. The bundled Go inbox probe does not implement this protocol. */
+/** Bounded, identity-verified inbox helper protocol. */
 import { connectorTimeoutArg } from './connector-timeout.ts';
 import { spawn } from 'node:child_process';
 import type { XhsInboundMessage, XhsInboxCoverage } from './types.ts';
@@ -10,7 +10,7 @@ export interface DmReadRequest {
   accountId: string;
   /** Fresh own-session platform UID; helper must recheck it and return sender_user_id. */
   senderPlatformUserId: string;
-  /** Explicit known customer UIDs; never enumerate an unverified global inbox. */
+  /** Known customer seeds; authenticated browser discovery may add independently verified peers. */
   peerPlatformUserIds: string[];
   since: string | null;
   timeoutMs: number;
@@ -36,12 +36,21 @@ export function parseReaderOutput(output: string, exitCode: number | null, accou
   if (r.version !== 1 || !id(accountId) || r.account_id !== accountId || !/^[a-f0-9]{24}$/.test(senderPlatformUserId) || r.sender_user_id !== senderPlatformUserId) return failed('Inbox reader protocol or account identity mismatch');
   const coverage = r.coverage as XhsInboxCoverage | undefined;
   if (coverage && (!Array.isArray(coverage.requested_peer_ids) || !Array.isArray(coverage.checked_peer_ids) || !Array.isArray(coverage.failed_peer_ids)
-    || (coverage.discovery !== undefined && coverage.discovery !== 'known_peers_only')
+    || (coverage.discovery !== undefined && coverage.discovery !== 'known_peers_only' && coverage.discovery !== 'partial_conversation_list')
     || !timestamp(coverage.checked_at) || [...coverage.requested_peer_ids, ...coverage.checked_peer_ids, ...coverage.failed_peer_ids].some(p => !/^[a-f0-9]{24}$/.test(p))
     || new Set(coverage.requested_peer_ids).size !== coverage.requested_peer_ids.length
     || new Set([...coverage.checked_peer_ids, ...coverage.failed_peer_ids]).size !== coverage.checked_peer_ids.length + coverage.failed_peer_ids.length
     || [...coverage.checked_peer_ids, ...coverage.failed_peer_ids].some(p => !coverage.requested_peer_ids.includes(p))
     || (r.status !== 'ok' && coverage.checked_peer_ids.length > 0))) return failed('Inbox reader returned invalid coverage');
+  if (coverage?.discovery === 'partial_conversation_list') {
+    const evidence = coverage.discovery_evidence;
+    if (!evidence || evidence.sender_user_id !== senderPlatformUserId || evidence.source !== 'browser_conversation_list'
+      || evidence.stranger_folder !== 'unverified' || !timestamp(evidence.checked_at) || Date.parse(evidence.checked_at) > Date.parse(coverage.checked_at)
+      || !Array.isArray(evidence.peer_ids) || evidence.peer_ids.length > 5000 || new Set(evidence.peer_ids).size !== evidence.peer_ids.length
+      || evidence.peer_ids.some(peer => !/^[a-f0-9]{24}$/.test(peer) || peer === senderPlatformUserId || !coverage.requested_peer_ids.includes(peer))) {
+      return failed('Inbox reader returned invalid discovery evidence');
+    }
+  } else if (coverage?.discovery_evidence !== undefined) return failed('Inbox reader returned unexpected discovery evidence');
   if (coverage?.peer_checked_at !== undefined) {
     const times = coverage.peer_checked_at;
     if (!times || typeof times !== 'object' || Array.isArray(times)
@@ -65,6 +74,11 @@ export function parseReaderOutput(output: string, exitCode: number | null, accou
       || (m.timestamp_source !== undefined && m.timestamp_source !== 'platform' && m.timestamp_source !== 'observed')
       || (m.provider_sequence !== undefined && (typeof m.provider_sequence !== 'string' || !/^[1-9][0-9]{0,18}$/.test(m.provider_sequence) || BigInt(m.provider_sequence) > 9223372036854775807n))
       || (m.observed_at !== undefined && !timestamp(m.observed_at))
+      || (m.history_baseline !== undefined && typeof m.history_baseline !== 'boolean')
+      || (m.history_after !== undefined && (!timestamp(m.history_after) || !timestamp(m.observed_at) || Date.parse(m.history_after) > Date.parse(m.observed_at)))
+      || (coverage?.discovery === 'partial_conversation_list' && m.timestamp_source === 'observed' && m.history_baseline === false && !timestamp(m.history_after))
+      || (m.timestamp_source === 'platform' && m.observed_at !== undefined && Date.parse(m.sent_at as string) > Date.parse(m.observed_at as string))
+      || (coverage?.discovery === 'partial_conversation_list' && (typeof m.history_baseline !== 'boolean' || !['observed', 'platform'].includes(m.timestamp_source as string) || !m.provider_sequence || !m.observed_at))
       || (coverage && m.timestamp_source === 'observed' && (!m.provider_sequence || !m.observed_at))
       || (m.provider_sequence !== undefined && sequences.has(`${m.from_user_id}:${m.provider_sequence}`))
       || seen.has(m.provider_message_id)) return failed('Inbox reader returned invalid or duplicate message evidence');
@@ -76,7 +90,7 @@ export function parseReaderOutput(output: string, exitCode: number | null, accou
 
 /** Bounded wall-clock deadline, including children holding inherited stdout open. Never throws. */
 export const runDmReadHelper: DmReadRunner = (req) => new Promise((resolve) => {
-  if (!Array.isArray(req.peerPlatformUserIds) || !req.peerPlatformUserIds.length || req.peerPlatformUserIds.some((uid) => !/^[a-f0-9]{24}$/.test(uid)) || !/^[a-f0-9]{24}$/.test(req.senderPlatformUserId) || !Number.isSafeInteger(req.timeoutMs) || req.timeoutMs < 1 || req.timeoutMs > 2_147_483_647 || !id(req.accountId) || (req.since !== null && !timestamp(req.since))) {
+  if (!Array.isArray(req.peerPlatformUserIds) || req.peerPlatformUserIds.some((uid) => !/^[a-f0-9]{24}$/.test(uid)) || !/^[a-f0-9]{24}$/.test(req.senderPlatformUserId) || !Number.isSafeInteger(req.timeoutMs) || req.timeoutMs < 1 || req.timeoutMs > 2_147_483_647 || !id(req.accountId) || (req.since !== null && !timestamp(req.since))) {
     resolve(failed('Invalid inbox reader request')); return;
   }
   const env: NodeJS.ProcessEnv = { ...process.env, COOKIES_PATH: req.cookiesPath, XHS_ACCOUNT_ID: req.accountId };
@@ -118,7 +132,18 @@ export const runDmReadHelper: DmReadRunner = (req) => new Promise((resolve) => {
   child.on('error', () => done(failed('Unable to start inbox reader')));
   child.on('close', (code) => {
     const outcome = parseReaderOutput(output, code, req.accountId, req.senderPlatformUserId);
-    done((outcome.coverage?.requested_peer_ids.some(p => !req.peerPlatformUserIds.includes(p)) || outcome.ok && outcome.messages.some((message) => !req.peerPlatformUserIds.includes(message.from_user_id)))
-      ? failed('Inbox reader returned a peer outside the requested customer scope') : outcome);
+    done(validateReaderScope(outcome, req.peerPlatformUserIds, req.senderPlatformUserId));
   });
 });
+
+/** Both local-process and privileged-agent callers bind extra peers to discovery evidence. */
+export function validateReaderScope(outcome: DmReadOutcome, knownPeers: string[], sender: string): DmReadOutcome {
+  const evidence = outcome.coverage?.discovery === 'partial_conversation_list' ? outcome.coverage.discovery_evidence : undefined;
+  if (outcome.coverage?.discovery === 'partial_conversation_list' && (!evidence || evidence.sender_user_id !== sender)) return failed('Inbox discovery account mismatch');
+  const allowed = new Set([...knownPeers, ...(evidence?.peer_ids ?? [])]);
+  if (outcome.coverage && (outcome.coverage.requested_peer_ids.length !== allowed.size || outcome.coverage.requested_peer_ids.some(peer => !allowed.has(peer)))
+    || outcome.ok && outcome.messages.some(message => !allowed.has(message.from_user_id) || message.from_user_id === sender)) {
+    return failed('Inbox reader returned a peer outside the requested customer scope');
+  }
+  return outcome;
+}

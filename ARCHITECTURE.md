@@ -196,7 +196,7 @@ only with a provider-confirmed `provider_message_id`. A human can record a manua
 | read_engagement | AVAILABLE | `get_my_profile` feeds interactInfo (no views) | UNAVAILABLE |
 | read_notifications | **UNAVAILABLE** (a notification centre exists only for a real account) | `list_notifications` + `get_unread_count` (§7.2) | UNAVAILABLE |
 | reply_comments | configurable | `reply_comment_in_feed` | UNAVAILABLE |
-| receive_messages | configurable (scripted inbox) | **UNAVAILABLE** by default; opt-in `dm_reader` adapter requires executable/session + authenticated local account. The bundled reader covers verified, known-customer threads. | UNAVAILABLE |
+| receive_messages | configurable (scripted inbox) | **UNAVAILABLE** by default; opt-in `dm_reader` adapter requires executable/session + authenticated local account. The bundled reader discovers candidates from authenticated browser conversation lists and verifies individual thread history; list/folder coverage remains partial. | UNAVAILABLE |
 | send_messages | configurable (default UNAVAILABLE) | **UNAVAILABLE** by default – no authorized API for DMs to users; **AVAILABLE** only where `dm_sender` is configured (see below) | UNAVAILABLE |
 
 Additionally `juguang-webhook.ts` parses the official 聚光 "私信API对接" lead push (lead records incl.
@@ -264,7 +264,7 @@ object, with expected platform `account_id` and either `status:ok,messages:XhsIn
 `status:requires_auth|unavailable,reason`. IDs, account identity, timestamps, duplicate IDs and output size
 are validated; malformed or incomplete output is never treated as an empty inbox. The provider validates
 platform account identity, then maps message account IDs to its internal caller ID before ingestion.
-The Go reader implements this contract for explicitly scoped customers. It reads verified incoming DOM messages
+The Go reader implements this contract for known customer seeds plus authenticated browser-discovered peers. It reads verified incoming DOM messages
 and observes normal browser history responses to establish range completion. It never issues private API requests
 or uses message framework stores. Quiet DOM alone is not completion. Known peers include sent/manual outreach,
 current same-account conversations, and pending outreach with a current same-account assignment. It cannot prove
@@ -1460,10 +1460,10 @@ Migration25 adds `lead_contact_deliveries` keyed by lead, with salesperson displ
 This contract supersedes account-wide completion for the scoped live inbox reader. The existing
 `listInboundMessages(accountId,since)` call remains; its `XhsInboxResult` success/failure may carry
 `coverage: XhsInboxCoverage { discovery?, requested_peer_ids, checked_peer_ids, failed_peer_ids, checked_at, peer_checked_at? }`.
-The live MCP provider requires success coverage and validates the exact requested UID set. The
+The live MCP provider requires success coverage and validates the requested UID set against the union of known seeds and account-bound discovery evidence. The
 helper attempts up to three peers per call, advancing the cursor even on a failure. Cached replay of other
 peers is evidence ingestion only and never marks those peers checked. Both transports retain coverage and the
-live MCP provider labels it `discovery: known_peers_only`, including an empty configured scope. The checked
+live MCP provider preserves `discovery: partial_conversation_list` with validated discovery evidence; legacy scoped helpers remain `known_peers_only`. Empty known seeds still invoke discovery after fresh authentication. The checked
 peers have separate completion timestamps. Browser panics, unknown identity, session errors and cache write
 failures omit coverage and invalidate the account. A missing history failure can be local after a fresh DOM read
 binds the account and attempted thread. The trusted exact thread-opening route localizes a failure when no thread
@@ -1561,3 +1561,50 @@ account synchronization in the background; the account login status API exposes 
 the inbox's login/challenge delay and wakes the normal bounded inbox scheduler; prior checkpoints and
 per-peer send guards are preserved. Read disclosures use stored per-peer success times and the
 earliest account retry time, with scope explicitly limited to known customers.
+
+
+### Unknown inbound discovery and safe first-read chronology (2026-11-03)
+
+The live reader discovers candidates independently of CRM leads on the trusted `/chat` page. It observes
+only normal fresh browser responses from the captured `/api/im/web/v3/chats` and
+`/api/sns/v1/im/web/get_recent_chats` paths and the captured c2c conversation rows. Chats rows must bind
+`user_id` to the fresh sender; recent-chat rows must explicitly exclude groups. Own-page identity and
+absence of login/challenge/error blockers are rechecked before candidates persist. Candidate IDs alone
+never prove incoming messages: the unchanged selected-peer/header/direction and complete StoreID history
+checks must succeed before ingestion or peer freshness release. No private API requests or guessed
+stranger-folder controls are introduced.
+
+Discovery is bounded to twelve seconds/four scroll steps per call. The reader finds the actual scrollable
+ancestor of observed conversation rows and saves its scroll offset, discovered candidate set (up to 5,000),
+and fair read cursor in the private account/sender-bound cache. A stalled scroll resets the traversal;
+it never establishes terminal coverage. Each read still attempts at most three peers with independent
+15-second deadlines, advancing even on peer failures. Captured `next_ts`, `page`, `total` and `display_more`
+are not used as unproven terminal/pagination semantics. Virtualized or changing lists and the candidate cap
+remain partial discovery; this cannot promise every conversation or a separate stranger folder is covered.
+
+`XhsInboxCoverage.discovery='partial_conversation_list'` carries `discovery_evidence` with the sender,
+candidate peer IDs, `source:'browser_conversation_list'`, the fresh account check timestamp and
+`stranger_folder:'unverified'`. Candidates can include durable earlier list observations from this account;
+only `checked_peer_ids`/`peer_checked_at` mean freshly completed individual history. Both local helper and
+privileged-agent transports preserve and validate this evidence. Unknown result peers absent from the union
+of configured seeds and discovery evidence fail closed. A discovery with no candidates is unavailable,
+not a successful empty/full inbox. The console and poll summary disclose partial list/folder coverage.
+
+The captured history response's numeric `created_at` is used only for integer epoch seconds or milliseconds
+in disjoint plausible ranges from 2013 through the current verified observation. Fractional, quoted,
+missing, microsecond and future values supply no platform time. Valid values set `timestamp_source:platform`
+and `sent_at` to the actual platform time; `observed_at` and StoreID remain independent. This permits the
+first genuinely recent unknown inbound to enter the existing ownership/automatic cutover checks while old
+messages remain excluded. Replay filtering and the ingestion checkpoint use `observed_at` when present,
+so newly discovered old facts cannot be lost behind a newer platform timestamp from another thread.
+
+When platform time cannot be validated, the first complete thread scan fixes a durable StoreID baseline.
+Those messages carry `history_baseline:true`: ingestion still creates the dealer-bound lead/conversation,
+retains original text, slots, contact provenance, refusal/DNC and deferred historical questions, but creates
+no appointment, ownership or reply draft from that baseline. Subsequent StoreIDs retain their prior complete
+read timestamp as `history_after`. Timestamp-less arrivals whose lower bound is not strictly after the
+activation epoch remain excluded, including across restart/downtime. Actual platform time does not use this
+fallback interval. Audit evidence persists baseline/lower-bound and source signal IDs; automatic reply,
+automatic outreach and receiver-assignment guards recheck it. Replays do not repeat business effects.
+Existing operator corrections and cross-thread contact evidence cannot be overwritten by undated baseline
+history. None of these changes relax opt-out, ownership, per-peer freshness, receipt or unknown-send guards.

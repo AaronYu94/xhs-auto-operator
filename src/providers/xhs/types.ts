@@ -136,7 +136,15 @@ export interface XhsEngagement {
 
 export interface XhsInboxCoverage {
   /** The live connector cannot prove full inbox or stranger-folder discovery. */
-  discovery?: 'known_peers_only';
+  discovery?: 'known_peers_only' | 'partial_conversation_list';
+  /** Persisted candidates observed through the authenticated browser, never full-inbox coverage. */
+  discovery_evidence?: {
+    sender_user_id: string;
+    peer_ids: string[];
+    source: 'browser_conversation_list';
+    checked_at: string;
+    stranger_folder: 'unverified';
+  };
   requested_peer_ids: string[];
   checked_peer_ids: string[];
   failed_peer_ids: string[];
@@ -147,6 +155,10 @@ export interface XhsInboxCoverage {
 export type XhsInboxResult = ProviderResult<XhsInboundMessage[]> & { coverage?: XhsInboxCoverage };
 
 export interface XhsInboundMessage {
+  /** First complete thread scan's StoreIDs; factual history, never automatic activation. */
+  history_baseline?: boolean;
+  /** Prior complete thread observation: lower bound for timestamp-less new arrivals. */
+  history_after?: string;
   /** Decimal platform thread sequence, independent of observation timestamps. */
   provider_sequence?: string;
   observed_at?: string;

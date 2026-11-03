@@ -105,6 +105,8 @@ export interface InboundMessageInput {
   received_at?: string;
   provider_sequence?: string;
   observed_at?: string;
+  history_baseline?: boolean;
+  history_after?: string;
   provider_message_id?: string | null;
   source: 'provider' | 'manual';
   /** additive: who entered a manual message (default operator:console for manual, agent:conversation-agent for provider) */
@@ -130,6 +132,8 @@ const inboundValidator = v.object({
   received_at: v.optional(v.string({ min: 1 })),
   provider_sequence: v.optional(v.string({ min: 1, max: 19 })),
   observed_at: v.optional(v.string({ min: 1 })),
+  history_baseline: v.optional(v.boolean()),
+  history_after: v.optional(v.string({ min: 1 })),
   provider_message_id: v.optional(v.nullable(v.string({ min: 1, max: 300 }))),
   source: v.literal(['provider', 'manual'] as const),
   actor: v.optional(v.string({ min: 1, max: 200 })),
@@ -572,6 +576,8 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
   // a provider clock slightly ahead of ours must not drop the message: future timestamps are clamped to now
   const statedAt = toIso(input.received_at, 'input.received_at');
   const receivedAt = statedAt && Date.parse(statedAt) <= ctx.clock.now().getTime() ? statedAt : ctx.clock.iso();
+  const historyAfter = toIso(input.history_after, 'input.history_after');
+  if (historyAfter && Date.parse(historyAfter) > Date.parse(receivedAt)) throw new ValidationError('input.history_after', 'history lower bound is after the message observation');
   const providerMessageId = input.provider_message_id ?? null;
   const messages = ctx.db.table('conversation_messages');
   const conversations = ctx.db.table('conversations');
@@ -698,6 +704,9 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
           account_id: account.id,
           source: input.source,
           provider_message_id: providerMessageId,
+          history_baseline: input.history_baseline === true,
+          history_after: historyAfter ?? null,
+          signal_id: upsert.signal?.id ?? null,
           intents,
         },
       });
@@ -789,7 +798,8 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
     const olderThanField = input.provider_sequence && sourceOrder?.conversation_id === message.conversation_id
       ? BigInt(input.provider_sequence) <= BigInt(sourceOrder.provider_sequence)
       : Boolean(currentAt && Date.parse(currentAt) > Date.parse(receivedAt));
-    if (contact[field] && (olderThanField || (remembered.stale && provenance?.source === 'operator'))) {
+    if (contact[field] && (olderThanField || (remembered.stale && provenance?.source === 'operator')
+      || (input.history_baseline && (provenance?.source !== 'conversation' || sourceOrder?.conversation_id !== message.conversation_id)))) {
       delete contact[field];
       actions.push(`contact_stale_ignored:${field}`);
     }
@@ -814,6 +824,19 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
   if (remembered.stale) {
     actions.push('older_message_recorded');
     recordDecision({ reply: null, reason: 'older_message_context_unchanged' }, 1);
+    refreshNextAction(ctx, lead.id);
+    return finish(ctx, conversation.id, message, lead.id, intents, null, actions, false);
+  }
+
+  const uncertainCutover = historyAfter && ctx.automaticMessaging?.enabled && ctx.automaticMessaging.cutover_at
+    && Date.parse(historyAfter) <= Date.parse(ctx.automaticMessaging.cutover_at);
+  if (input.history_baseline || uncertainCutover) {
+    // Preserve historical questions as explicit deferred work; they must not turn
+    // the next genuinely new question into a fresh historical response request.
+    for (const question of remembered.memory.questions) if (question.message_id === message.id) question.status = 'deferred';
+    saveMemory(ctx, conversation.id, remembered.memory);
+    actions.push('historical_baseline_recorded');
+    recordDecision({ reply: null, reason: 'first_thread_history_baseline' }, 1);
     refreshNextAction(ctx, lead.id);
     return finish(ctx, conversation.id, message, lead.id, intents, null, actions, false);
   }
@@ -1105,11 +1128,14 @@ async function pollInboxBatch(ctx: AppContext, account: XhsAccount): Promise<Inb
         received_at: m.sent_at,
         provider_sequence: m.provider_sequence,
         observed_at: m.observed_at,
+        history_baseline: m.history_baseline,
+        history_after: m.timestamp_source === 'observed' ? m.history_after : undefined,
         provider_message_id: m.provider_message_id,
         source: 'provider',
       }));
       if (!out.duplicate) processed++;
-      const at = Date.parse(sentAt) > ctx.clock.now().getTime() ? ctx.clock.iso() : sentAt;
+      const observationAt = toIso(m.observed_at, 'inbox.observed_at') ?? sentAt;
+      const at = Date.parse(observationAt) > ctx.clock.now().getTime() ? ctx.clock.iso() : observationAt;
       completedAt = completedAt ? later(completedAt, at) : at;
     } catch {
       failures++;
@@ -1142,7 +1168,8 @@ async function pollInboxBatch(ctx: AppContext, account: XhsAccount): Promise<Inb
     });
   });
   if (failures > 0 && !res.coverage) return { status: 'UNAVAILABLE', processed, reason: inboxPollReason('ingest_failed') };
-  const scope = res.coverage?.discovery === 'known_peers_only' ? '（仅已知客户，未核查完整收件箱）' : '';
+  const scope = res.coverage?.discovery === 'partial_conversation_list' ? '（包含会话列表中新发现的客户；列表分页及陌生人文件夹未核查完整）'
+    : res.coverage?.discovery === 'known_peers_only' ? '（仅已知客户，未核查完整收件箱）' : '';
   return { status: 'AVAILABLE', processed, reason: `处理${processed}条新私信${scope}`, ...(res.coverage ? { coverage: res.coverage } : {}) };
 }
 
@@ -1310,6 +1337,8 @@ const skillInput = v.object({
   received_at: v.optional(v.string({ min: 1 })),
   provider_sequence: v.optional(v.string({ min: 1, max: 19 })),
   observed_at: v.optional(v.string({ min: 1 })),
+  history_baseline: v.optional(v.boolean()),
+  history_after: v.optional(v.string({ min: 1 })),
   provider_message_id: v.optional(v.nullable(v.string({ min: 1 }))),
   source: v.optional(v.literal(['provider', 'manual'] as const)),
   message_id: v.optional(v.string({ min: 1 })),
@@ -1335,6 +1364,8 @@ export const skill = defineSkill<ConversationSkillInput, unknown>({
           received_at: input.received_at,
           provider_sequence: input.provider_sequence,
           observed_at: input.observed_at,
+          history_baseline: input.history_baseline,
+          history_after: input.history_after,
           provider_message_id: input.provider_message_id ?? null,
           source: input.source ?? 'manual',
           actor: input.actor,

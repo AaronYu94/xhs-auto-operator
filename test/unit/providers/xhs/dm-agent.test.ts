@@ -96,3 +96,18 @@ test('disconnect and mismatched request IDs never establish delivery', async t =
   assert.equal((await runDmSendViaAgent(path, req)).state, 'unknown');
   mode = 'mismatch'; assert.equal((await runDmSendViaAgent(path, req)).state, 'unknown');
 });
+
+test('agent accepts empty seeds and retains validated partial discovery and history baseline', async t => {
+  const at = '2026-11-02T00:00:00.000Z';
+  const { socketPath, req } = await setup(t, { readRunner: async r => {
+    assert.deepEqual(r.peerPlatformUserIds, []);
+    return { ok: true, senderPlatformUserId: sender, messages: [{ provider_message_id: 'stranger', account_id: r.accountId, from_user_id: peer, from_nickname: null, content: 'fixture', sent_at: at,
+      timestamp_source: 'observed', observed_at: at, provider_sequence: '5', history_baseline: true }], coverage: {
+      discovery: 'partial_conversation_list', requested_peer_ids: [peer], checked_peer_ids: [peer], failed_peer_ids: [], checked_at: at,
+      discovery_evidence: { sender_user_id: sender, peer_ids: [peer], source: 'browser_conversation_list', checked_at: at, stranger_folder: 'unverified' },
+    } };
+  } });
+  const result = await runDmReadViaAgent(socketPath, { ...req, accountId: 'one', peerPlatformUserIds: [], since: null });
+  assert.ok(result.ok && result.messages[0].history_baseline === true);
+  assert.equal(result.coverage?.discovery, 'partial_conversation_list');
+});

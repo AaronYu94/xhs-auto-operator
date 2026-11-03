@@ -233,3 +233,17 @@ migration 28 contract for the transport, lock and first-touch limitations.
 The account and conversation pages disclose historical per-customer successful reads and the earliest retry
 allowed by the account backoff. The account scope is known customers only. A previous successful timestamp is
 not current freshness or evidence that the full inbox, including unknown customers, was read.
+
+
+## Discovered peers and first-read history (2026-11-03)
+
+The live reader can return unknown customers from authenticated partial conversation-list discovery;
+`pollInbox` routes these through the existing atomic inbound lead creation and receiver ownership rules.
+Scope remains partial, with separate stranger-folder coverage explicitly unverified. No seed lead is needed.
+Validated platform `created_at` supplies `sent_at` while `observed_at` supplies replay/checkpoint ordering;
+first recent inbound may follow automatically under the unchanged activation cutover and delivery guards.
+For unknown/malformed/future platform times, `history_baseline` stores first complete-thread history without
+assignment, appointment or drafting. Contact/refusal still apply; historical questions remain deferred.
+Timestamp-less later StoreIDs carry `history_after`, the prior complete read. Automatic handling requires
+this lower bound strictly after activation, including across restart. Audit evidence links message and
+source signal exclusions so later automatic reply/outreach preparation cannot revive baseline history.

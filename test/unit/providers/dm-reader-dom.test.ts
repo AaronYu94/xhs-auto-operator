@@ -58,3 +58,20 @@ test('DM reader separates visible login from complete trusted chat evidence', ()
   assert.equal(loading.Login, true);
   assert.equal(loading.ChatReady, false);
 });
+
+const discovery = /const discoveryJS = `([\s\S]*?)`/.exec(readFileSync(new URL('../../../tools/xhs-dm-read/discovery.go', import.meta.url), 'utf8'))![1];
+test('discovery scans observed c2c rows and actual scroll ancestor with bounded restart progress', () => {
+  const scroll = { scrollTop: 0, scrollHeight: 2000, clientHeight: 500, parentElement: null, dispatchEvent: () => {} };
+  const row = { parentElement: scroll, getAttribute: () => peer, querySelector: () => ({ textContent: 'new stranger' }) };
+  const context = { document: { querySelectorAll: (s: string) => s === '.xhs-im-conv-item[data-conv-kind="c2c"]' ? [row] : [] }, getComputedStyle: () => ({ overflowY: 'auto' }), Event: class {} };
+  const first = JSON.parse(runInNewContext(`(${discovery})(0)`, context));
+  assert.deepEqual(first.Peers, [peer]);
+  assert.equal(first.Next, 400);
+  const resumed = JSON.parse(runInNewContext(`(${discovery})(1200)`, context));
+  assert.equal(scroll.scrollTop, 1200);
+  assert.equal(resumed.Next, 1600);
+  scroll.scrollTop = 1500;
+  const stalled = JSON.parse(runInNewContext(`(${discovery})(1600)`, context));
+  assert.equal(stalled.Next, 0, 'reset traversal without claiming terminal coverage');
+  assert.equal(stalled.Complete, undefined);
+});

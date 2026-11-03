@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseReaderOutput, runDmReadHelper } from '../../../src/providers/xhs/dm-read.ts';
+import { parseReaderOutput, runDmReadHelper, validateReaderScope } from '../../../src/providers/xhs/dm-read.ts';
 import { xhsProviderConfigFromEnv } from '../../../src/providers/xhs/index.ts';
 const sender = '687f3220000000001d00a4e4';
 const peer = '5a5ad21f4eacab4fe4b19852';
@@ -65,8 +65,8 @@ test('reader validates timestamp provenance without inventing platform timestamp
   }
 });
 
-test('reader refuses empty or invalid scope before starting its helper', async () => {
-  for (const peerPlatformUserIds of [[], ['synthetic'], [peer, 'invalid']]) {
+test('reader refuses invalid scope before starting its helper', async () => {
+  for (const peerPlatformUserIds of [['synthetic'], [peer, 'invalid']]) {
     const result = await runDmReadHelper({ helperPath: '/missing', cookiesPath: '/cookies', accountId: account, senderPlatformUserId: sender, peerPlatformUserIds, since: null, timeoutMs: 50 });
     assert.ok(!result.ok && /Invalid/.test(result.reason));
   }
@@ -101,4 +101,23 @@ test('known peer batch preserves separate completion times and never claims comp
     { peer_checked_at: { [peer]: '2026-11-02T12:00:16.000Z' } }]) {
     assert.equal(parseReaderOutput(JSON.stringify({ ...envelope, coverage: { ...coverage, ...change } }), 0, account, sender).ok, false);
   }
+});
+
+test('partial discovery binds unknown peers and baseline evidence without granting folder completion', () => {
+  const discovered = 'c'.repeat(24);
+  const evidence = { sender_user_id: sender, peer_ids: [discovered], source: 'browser_conversation_list', checked_at: message.sent_at, stranger_folder: 'unverified' };
+  const coverage = { discovery: 'partial_conversation_list', discovery_evidence: evidence, requested_peer_ids: [peer, discovered], checked_peer_ids: [discovered], failed_peer_ids: [], checked_at: message.sent_at };
+  const data = { ...JSON.parse(payload([{ ...message, from_user_id: discovered, timestamp_source: 'observed', provider_sequence: '1', observed_at: message.sent_at, history_baseline: true }])), coverage };
+  const parsed = parseReaderOutput(JSON.stringify(data), 0, account, sender);
+  assert.ok(parsed.ok);
+  assert.deepEqual(validateReaderScope(parsed, [peer], sender), parsed);
+  assert.equal(validateReaderScope(parsed, [], sender).ok, false, 'undeclared extra requested peers rejected');
+  for (const bad of [undefined, { ...evidence, sender_user_id: discovered }, { ...evidence, peer_ids: [sender] }, { ...evidence, peer_ids: [discovered, discovered] }, { ...evidence, source: 'guessed' }, { ...evidence, stranger_folder: 'complete' }]) {
+    assert.equal(parseReaderOutput(JSON.stringify({ ...data, coverage: { ...coverage, discovery_evidence: bad } }), 0, account, sender).ok, false);
+  }
+  for (const history_baseline of [undefined, 'false', null]) {
+    assert.equal(parseReaderOutput(JSON.stringify({ ...data, messages: [{ ...data.messages[0], history_baseline }] }), 0, account, sender).ok, false);
+  }
+  const forged = { ...parsed, messages: [{ ...message, from_user_id: 'd'.repeat(24) }] };
+  assert.equal(validateReaderScope(forged, [peer], sender).ok, false);
 });

@@ -1,6 +1,6 @@
 import type { XhsInboxResult } from './types.ts';
 import { runDmReadViaAgent, runDmSendViaAgent } from './dm-agent.ts';
-import { DEFAULT_DM_READ_TIMEOUT_MS, runDmReadHelper, type DmReadRunner } from './dm-read.ts';
+import { DEFAULT_DM_READ_TIMEOUT_MS, parseReaderOutput, validateReaderScope, runDmReadHelper, type DmReadRunner } from './dm-read.ts';
 import { constants as fsConstants, accessSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Clock } from '../../core/clock.ts';
@@ -1291,12 +1291,15 @@ export class McpXhsProvider implements XhsProvider {
         const peers = this.resolveInboxPeers(accountId);
         if (!Array.isArray(peers) || peers.some((uid) => !/^[a-f0-9]{24}$/.test(uid))) return fail('UNAVAILABLE', 'Invalid known-customer inbox scope');
         const peerPlatformUserIds = [...new Set(peers)];
-        if (!peerPlatformUserIds.length) return { ok: true, data: [], coverage: { discovery: 'known_peers_only', requested_peer_ids: [], checked_peer_ids: [], failed_peer_ids: [], checked_at: this.clock.iso() } };
-        const outcome = await this.runDmRead({ peerPlatformUserIds, senderPlatformUserId: sender.data, helperPath: cfg.helper_path, cookiesPath: join(cfg.data_dir, ready, 'cookies.json'), accountId: platformAccount, since, timeoutMs: cfg.timeout_ms ?? DEFAULT_DM_READ_TIMEOUT_MS });
-        if (outcome.coverage && (outcome.coverage.requested_peer_ids.length !== peerPlatformUserIds.length || outcome.coverage.requested_peer_ids.some(p => !peerPlatformUserIds.includes(p)))) return fail('UNAVAILABLE', 'Inbox reader coverage scope mismatch');
-        const coverage = outcome.coverage ? { ...outcome.coverage, discovery: 'known_peers_only' as const } : undefined;
+        const rawOutcome = await this.runDmRead({ peerPlatformUserIds, senderPlatformUserId: sender.data, helperPath: cfg.helper_path, cookiesPath: join(cfg.data_dir, ready, 'cookies.json'), accountId: platformAccount, since, timeoutMs: cfg.timeout_ms ?? DEFAULT_DM_READ_TIMEOUT_MS });
+        const outcome = validateReaderScope(parseReaderOutput(JSON.stringify({ version: 1, account_id: platformAccount,
+          sender_user_id: rawOutcome.ok ? rawOutcome.senderPlatformUserId : sender.data,
+          status: rawOutcome.ok ? 'ok' : rawOutcome.status === 'REQUIRES_AUTH' ? 'requires_auth' : 'unavailable',
+          ...(rawOutcome.ok ? { messages: rawOutcome.messages } : { reason: rawOutcome.reason }), coverage: rawOutcome.coverage,
+        }), 0, platformAccount, sender.data), peerPlatformUserIds, sender.data);
+        const coverage = outcome.coverage ? { ...outcome.coverage, discovery: outcome.coverage.discovery ?? 'known_peers_only' as const } : undefined;
         if (!outcome.ok) return { ...fail(outcome.status, outcome.reason), coverage };
-        if (outcome.senderPlatformUserId !== sender.data || outcome.messages.some((message) => message.account_id !== platformAccount || !peerPlatformUserIds.includes(message.from_user_id))) return fail('UNAVAILABLE', 'Inbox reader account identity or customer scope mismatch');
+        if (outcome.senderPlatformUserId !== sender.data || outcome.messages.some((message) => message.account_id !== platformAccount)) return fail('UNAVAILABLE', 'Inbox reader account identity or customer scope mismatch');
         if (!coverage?.checked_peer_ids.length) return fail('UNAVAILABLE', 'Inbox reader lacks verified peer coverage');
         // The helper validates platform identity; the provider API uses the caller’s internal account id.
         return { ok: true, data: outcome.messages.map((message) => ({ ...message, account_id: accountId })), coverage };

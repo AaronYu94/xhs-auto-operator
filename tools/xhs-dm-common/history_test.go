@@ -126,3 +126,23 @@ func TestExplicitEmptyRangeRequiresExactConversationAndNoRecords(t *testing.T) {
 		t.Fatal("explicit empty history rejected")
 	}
 }
+
+func TestCapturedHistoryCreatedAtRetainsOnlyIntegerNumberEvidence(t *testing.T) {
+	for _, value := range []any{int64(1793700000), int64(1793700000123), "1793700000", 1.5, nil} {
+		m := newHistoryMonitor(historyTestOwn, []string{historyTestPeer})
+		historyTestRange(m, historyTestOwn, historyTestPeer, 0, 1)
+		id := fmt.Sprintf("%s.%s.1", historyTestPeer, historyTestOwn)
+		content, _ := json.Marshal(map[string]any{"content_type": 1, "content": "fixture"})
+		m.observe("/api/im/web/messages/history", historyTestEnvelope(map[string]any{"result": map[string]any{"success": true, "code": 0}, "out_message_list": []any{map[string]any{
+			"id": id, "sender_id": historyTestPeer, "receiver_id": historyTestOwn, "store_id": 1, "content": string(content), "group_chat": false, "created_at": value,
+		}}}))
+		h := m.Snapshot(historyTestPeer)
+		if !h.Complete {
+			t.Fatal("timestamp fallback lost factual history")
+		}
+		expected, _ := value.(int64)
+		if h.Messages[id].CreatedAt != expected {
+			t.Fatal("noninteger timestamp accepted")
+		}
+	}
+}

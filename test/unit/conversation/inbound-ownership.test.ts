@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import type { XhsProvider } from '../../../src/providers/xhs/types.ts';
-import { getActiveAssignment } from '../../../src/skills/acquisition/account-assignment/index.ts';
-import { dispatchAutomaticMessages } from '../../../src/skills/sales/automatic-messages.ts';
+import { assignInboundReceiver, getActiveAssignment } from '../../../src/skills/acquisition/account-assignment/index.ts';
+import { automaticMessageEligibility, dispatchAutomaticMessages } from '../../../src/skills/sales/automatic-messages.ts';
 import { pollInbox, processInboundMessage } from '../../../src/skills/sales/conversation/index.ts';
 import { createWorld, setDealerSetting } from '../outreach/helpers.ts';
-import { seedAssignment, seedLead, seedSuppression } from '../../helpers/fixtures.ts';
+import { seedAssignment, seedLead, seedOutreach, seedSuppression } from '../../helpers/fixtures.ts';
 
 const QUESTION = '我想了解宝马i3，35L现在什么价？';
 function setup() {
@@ -176,4 +176,88 @@ it('rolls ownership, audits and all inbound state back on late failure, then cla
   assert.equal(replay.reply_draft?.status, 'sent');
   assert.equal(w.ctx.db.table('lead_assignments').count(), 1);
   assert.equal(w.sim.sentMessages().length, 1);
+});
+
+it('retains unknown historical contact, excludes baseline activation durably, then follows a later StoreID once', async () => {
+  const w = setup();
+  let fresh = false;
+  const at = w.ctx.clock.iso();
+  wrap(w, { listInboundMessages: async () => ({ ok: true, data: [{
+    account_id: w.accountId, from_user_id: w.input.platform_user_id, from_nickname: '新客户',
+    provider_message_id: 'discovered-history', content: '我想了解宝马i3，35L现在什么价？我的手机号是13800138000',
+    sent_at: at, observed_at: at, timestamp_source: 'observed' as const, provider_sequence: '1', history_baseline: true,
+  }, ...(fresh ? [{
+    account_id: w.accountId, from_user_id: w.input.platform_user_id, from_nickname: '新客户',
+    provider_message_id: 'arrived-later', content: '35L白外红内有现车吗？', sent_at: at, observed_at: at,
+    timestamp_source: 'observed' as const, provider_sequence: '2', history_baseline: false, history_after: at,
+  }] : [])] }) });
+  assert.equal((await pollInbox(w.ctx, w.accountId)).processed, 1);
+  const lead = w.ctx.db.table('leads').findOne({ platform_user_id: w.input.platform_user_id })!;
+  assert.equal(lead.dealer_id, w.dealerId);
+  assert.equal(lead.contact.phone, '13800138000');
+  assert.equal(getActiveAssignment(w.ctx, lead.id), undefined);
+  assert.equal(w.ctx.db.table('conversation_messages').count({ direction: 'outbound' }), 0);
+  assert.equal(w.sim.sentMessages().length, 0);
+  const audit = w.ctx.db.table('audit_events').findOne({ action: 'conversation.message_received' })!;
+  assert.equal(audit.details.history_baseline, true);
+  assert.equal((await pollInbox(w.ctx, w.accountId)).processed, 0);
+  fresh = true;
+  assert.equal((await pollInbox(w.ctx, w.accountId)).processed, 1);
+  assert.equal(getActiveAssignment(w.ctx, lead.id)?.account_id, w.accountId);
+  assert.equal(w.sim.sentMessages().length, 1, JSON.stringify({ decisions:w.ctx.db.table('agent_decisions').findMany({ decision_type:'conversation_reply' }), dispatch:w.ctx.db.table('audit_events').findMany({ action:'automatic.dispatch_result' }), conversations:w.ctx.db.table('conversations').findMany() }));
+  assert.equal((await pollInbox(w.ctx, w.accountId)).processed, 0);
+  assert.equal(w.sim.sentMessages().length, 1);
+});
+
+it('first discovered inbound with verified platform time uses actual cutover while checkpoint uses observation time', async () => {
+  for (const historical of [false, true]) {
+    const w = setup();
+    const observedAt = w.ctx.clock.iso();
+    const platformAt = historical ? '2026-09-11T00:00:00.000Z' : observedAt;
+    wrap(w, { listInboundMessages: async () => ({ ok: true, data: [{
+      account_id: w.accountId, from_user_id: w.input.platform_user_id, from_nickname: null,
+      provider_message_id: 'first-platform-time', content: QUESTION,
+      sent_at: platformAt, observed_at: observedAt, timestamp_source: 'platform', provider_sequence: '4', history_baseline: false,
+    }] }) });
+    assert.equal((await pollInbox(w.ctx, w.accountId)).processed, 1);
+    assert.equal(w.sim.sentMessages().length, historical ? 0 : 1);
+    assert.equal(w.ctx.db.get<{ last_message_at: string }>('SELECT last_message_at FROM inbox_poll_checkpoints WHERE account_id=?', w.accountId)?.last_message_at, observedAt);
+    assert.equal((await pollInbox(w.ctx, w.accountId)).processed, 0);
+    assert.equal(w.sim.sentMessages().length, historical ? 0 : 1);
+  }
+});
+
+it('historical stranger refusal still suppresses and never acquires an automatic owner', async () => {
+  const w = setup();
+  const result = await processInboundMessage(w.ctx, { ...w.input, content: '不要再联系我，不感兴趣', history_baseline: true, provider_sequence: '1' });
+  assert.ok(result.actions.includes('contact_suppressed'));
+  assert.equal(getActiveAssignment(w.ctx, result.lead.id), undefined);
+  assert.equal(w.sim.sentMessages().length, 0);
+});
+
+it('timestamp-less arrivals after restart cannot cross an unobserved activation interval', async () => {
+  for (const history_after of ['2026-09-12T01:00:00.000Z', '2026-09-12T01:59:59.000Z', '2026-09-12T02:00:00.000Z']) {
+    const w = setup();
+    const result = await processInboundMessage(w.ctx, { ...w.input, provider_sequence: '2', history_baseline: false, history_after });
+    const fresh = history_after > w.ctx.automaticMessaging!.cutover_at!;
+    assert.equal(w.sim.sentMessages().length, fresh ? 1 : 0);
+    assert.equal(Boolean(getActiveAssignment(w.ctx, result.lead.id)), fresh);
+    const duplicate = await processInboundMessage(w.ctx, { ...w.input, provider_sequence: '2', history_baseline: false, history_after });
+    assert.equal(duplicate.duplicate, true);
+    assert.equal(w.sim.sentMessages().length, fresh ? 1 : 0);
+  }
+});
+
+
+it('durable baseline evidence blocks later receiver and automatic outreach authorization', async () => {
+  const w = setup();
+  const result = await processInboundMessage(w.ctx, { ...w.input, history_baseline: true, provider_sequence: '1' });
+  assert.equal(assignInboundReceiver(w.ctx, result.message.id), null);
+  const assignment = seedAssignment(w.ctx, { lead_id: result.lead.id, account_id: w.accountId });
+  const outreach = seedOutreach(w.ctx, { lead_id: result.lead.id, account_id: w.accountId, assignment_id: assignment.id, status: 'DRAFT' });
+  const eligibility = automaticMessageEligibility(w.ctx, { kind: 'outreach', id: outreach.id });
+  assert.equal(eligibility.status, 'excluded');
+  assert.match(eligibility.reason, /首次读取的历史来信/);
+  await dispatchAutomaticMessages(w.ctx, w.accountId);
+  assert.equal(w.sim.sentMessages().length, 0);
 });

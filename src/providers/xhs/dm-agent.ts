@@ -6,7 +6,7 @@ import { dirname, basename, join, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { runDmSendHelper } from './dm-send.ts';
 import type { DmSendRequest, DmSendOutcome, DmSendRunner } from './dm-send.ts';
-import { runDmReadHelper, parseReaderOutput } from './dm-read.ts';
+import { runDmReadHelper, parseReaderOutput, validateReaderScope } from './dm-read.ts';
 import type { DmReadRequest, DmReadOutcome, DmReadRunner } from './dm-read.ts';
 
 const MAX_BYTES = 1024 * 1024;
@@ -46,7 +46,7 @@ async function validate(value: unknown, options: DmAgentOptions): Promise<{ enve
   } else {
     const r = e.request as DmReadRequest;
     if (typeof r.accountId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_:.-]{0,255}$/.test(r.accountId)
-      || !Array.isArray(r.peerPlatformUserIds) || !r.peerPlatformUserIds.length || r.peerPlatformUserIds.length > 1000 || !r.peerPlatformUserIds.every(uid)
+      || !Array.isArray(r.peerPlatformUserIds) || r.peerPlatformUserIds.length > 1000 || !r.peerPlatformUserIds.every(uid)
       || (r.since !== null && (typeof r.since !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(r.since) || !Number.isFinite(Date.parse(r.since))))) throw new Error('Invalid read');
   }
   return { envelope: e, instance };
@@ -157,9 +157,11 @@ export async function runDmReadViaAgent(socketPath: string, request: DmReadReque
   try {
     const r = await exchange(socketPath, 'read', request) as DmReadOutcome;
     if (!r || typeof r.ok !== 'boolean') return unavailable();
-    if (!r.ok) return parseReaderOutput(JSON.stringify({ version: 1, status: r.status === 'REQUIRES_AUTH' ? 'requires_auth' : r.status === 'UNAVAILABLE' ? 'unavailable' : '', account_id: request.accountId, sender_user_id: request.senderPlatformUserId, reason: r.reason, coverage: r.coverage }), 0, request.accountId, request.senderPlatformUserId);
-    if (r.senderPlatformUserId !== request.senderPlatformUserId || !Array.isArray(r.messages)
-      || r.messages.some(m => !m || m.account_id !== request.accountId || !request.peerPlatformUserIds.includes(m.from_user_id))) return unavailable();
-    return parseReaderOutput(JSON.stringify({ version: 1, status: 'ok', account_id: request.accountId, sender_user_id: r.senderPlatformUserId, messages: r.messages, coverage: r.coverage }), 0, request.accountId, request.senderPlatformUserId);
+    const parsed = parseReaderOutput(JSON.stringify({ version: 1,
+      status: r.ok ? 'ok' : r.status === 'REQUIRES_AUTH' ? 'requires_auth' : r.status === 'UNAVAILABLE' ? 'unavailable' : '',
+      account_id: request.accountId, sender_user_id: r.ok ? r.senderPlatformUserId : request.senderPlatformUserId,
+      ...(r.ok ? { messages: r.messages } : { reason: r.reason }), coverage: r.coverage,
+    }), 0, request.accountId, request.senderPlatformUserId);
+    return validateReaderScope(parsed, request.peerPlatformUserIds, request.senderPlatformUserId);
   } catch { return unavailable(); }
 }

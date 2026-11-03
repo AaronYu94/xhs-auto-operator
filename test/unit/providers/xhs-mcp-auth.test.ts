@@ -1225,20 +1225,30 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
     assert.equal(result.data[0].provider_message_id, 'msg-platform-123');
   });
 
-  it('empty known-customer scope probes fresh auth but never starts the inbox helper', async () => {
+  it('empty known-customer scope discovers unknown inbound through fresh authenticated evidence', async () => {
     const f = fixture();
     let reads = 0;
+    const at = '2026-09-12T02:00:00.000Z';
     const server = { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } };
     const { provider, net } = setup({ [I3]: server }, {
       cfg: { dm_reader: f.cfg }, resolveInboxPeers: () => [],
-      runDmRead: async () => { reads++; throw new Error('must not start'); },
+      runDmRead: async req => {
+        reads++; assert.deepEqual(req.peerPlatformUserIds, []);
+        return { ok: true, senderPlatformUserId: ownUid, messages: [{ account_id: req.accountId,
+          provider_message_id: 'new-discovery', from_user_id: peerUid, from_nickname: 'fixture', content: 'hello',
+          sent_at: at, timestamp_source: 'observed', observed_at: at, provider_sequence: '1', history_baseline: true,
+        }], coverage: { discovery: 'partial_conversation_list', requested_peer_ids: [peerUid], checked_peer_ids: [peerUid], failed_peer_ids: [], checked_at: at,
+          discovery_evidence: { sender_user_id: ownUid, peer_ids: [peerUid], source: 'browser_conversation_list', checked_at: at, stranger_folder: 'unverified' } } };
+      },
     });
-    assert.deepEqual(await provider.listInboundMessages('xhs-hz-i3', null), { ok: true, data: [], coverage: { discovery: 'known_peers_only', requested_peer_ids: [], checked_peer_ids: [], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' } });
+    const result = await provider.listInboundMessages('xhs-hz-i3', null);
+    assert.ok(result.ok && result.data.length === 1 && result.data[0].history_baseline === true);
+    assert.equal(result.coverage?.discovery, 'partial_conversation_list');
     assert.equal(net.count('get_my_profile'), 1);
     server.loggedIn = false;
-    const result = await provider.listInboundMessages('xhs-hz-i3', null);
-    assert.ok(!result.ok && result.status === 'REQUIRES_AUTH');
-    assert.equal(reads, 0);
+    const failed = await provider.listInboundMessages('xhs-hz-i3', null);
+    assert.ok(!failed.ok && failed.status === 'REQUIRES_AUTH');
+    assert.equal(reads, 1);
   });
 
   it('refuses out-of-scope replies and malformed scope callbacks', async () => {

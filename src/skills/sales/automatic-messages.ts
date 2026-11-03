@@ -82,6 +82,7 @@ export function automaticMessageEligibility(ctx: AppContext, item: AutomaticMess
     if (!['DRAFT','READY_FOR_REVIEW','APPROVED'].includes(row.status)) return result('handed_off', '私信当前不能发送');
     const signal = lead.primary_signal_id ? ctx.db.table('lead_signals').get(lead.primary_signal_id) : null;
     if (!signal || signal.signal_at <= cutoff || signal.created_at <= cutoff) return result('excluded', '启用前的历史线索不自动触达', false);
+    if (ctx.db.get(`SELECT id FROM audit_events WHERE action='conversation.message_received' AND json_extract(details,'$.signal_id')=? AND (json_extract(details,'$.history_baseline')=1 OR json_extract(details,'$.history_after')<=?) LIMIT 1`, signal.id, cutoff)) return result('excluded', '首次读取的历史来信不自动触达', false);
     if (row.engine === 'human') return result('handed_off', '人工修改的私信保留人工处理');
     const failed = runSendGuards(ctx, { lead, account_id: accountId, message: row.message, fact_refs: row.fact_refs, kind: row.kind, capability: 'AVAILABLE', automatic_authorized: true, outreach_id: row.id }).find(g => !g.passed);
     if (failed) return result(failed.blocking ? 'handed_off' : 'waiting', failed.detail);
@@ -90,6 +91,7 @@ export function automaticMessageEligibility(ctx: AppContext, item: AutomaticMess
     if (row.status !== 'draft' || row.direction !== 'outbound' || row.engine === 'human' || conv.status === 'closed') return result('handed_off', '回复当前不能自动发送');
     const source = row.grounding?.source_message_id ? ctx.db.table('conversation_messages').get(row.grounding.source_message_id) : null;
     if (!source || source.created_at <= cutoff) return result('excluded', '启用前的历史来信不触发自动回复', false);
+    if (ctx.db.get(`SELECT id FROM audit_events WHERE action='conversation.message_received' AND entity_id=? AND (json_extract(details,'$.history_baseline')=1 OR json_extract(details,'$.history_after')<=?) LIMIT 1`, source.id, cutoff)) return result('excluded', '首次读取的历史来信不触发自动回复', false);
     const evidence = replyDeliveryEvidence(ctx, row.id);
     if (evidence?.action === 'reply.send_failed' && evidence.details.retryable !== true) return result('handed_off', '发送失败需要人工处理');
     const memory = getConversationMemory(ctx, conv.id);

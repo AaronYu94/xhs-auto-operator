@@ -190,3 +190,17 @@ it('shows historical known-customer coverage and the earliest retry in a quiet d
   assert.doesNotMatch(disclosure, /peer-id-private|UNAVAILABLE|收件箱已同步|role="alert"/);
   ctx.db.close();
 });
+
+it('discloses discovered customers as partial list coverage without claiming stranger-folder completion', () => {
+  const { ctx, dealerId } = ctxFor('pool');
+  const account = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId })[0]!;
+  ctx.db.table('xhs_accounts').update(account.id, { status: 'active', duties: ['sales'] });
+  recordInboxPollFailure(ctx, account.id, 'UNAVAILABLE', 'read_failed');
+  ctx.audit.event({ actor: 'agent:conversation-agent', action: 'inbox.polled', entity_type: 'xhs_account', entity_id: account.id,
+    details: { discovery: 'partial_conversation_list', requested_peers: 20, checked_peers: 3, failed_peers: 0 } });
+  const html = render(ctx, dealerId);
+  const disclosure = html.match(/<details class="acct-voice"><summary class="tiny muted">私信读取记录<\/summary>(.*?)<\/details>/)?.[1] ?? '';
+  assert.match(disclosure, /部分会话列表.*新发现的客户.*陌生人文件夹仍未核查/);
+  assert.doesNotMatch(disclosure, /只检查已知客户|收件箱已同步/);
+  ctx.db.close();
+});

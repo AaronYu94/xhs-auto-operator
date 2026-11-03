@@ -33,6 +33,8 @@ type message struct {
 	TimestampSource string `json:"timestamp_source"`
 	Sequence        string `json:"provider_sequence,omitempty"`
 	ObservedAt      string `json:"observed_at,omitempty"`
+	HistoryBaseline bool   `json:"history_baseline"`
+	HistoryAfter    string `json:"history_after,omitempty"`
 }
 type result struct {
 	Version   int       `json:"version"`
@@ -44,19 +46,24 @@ type result struct {
 	Coverage  *coverage `json:"coverage,omitempty"`
 }
 type coverage struct {
-	Requested     []string          `json:"requested_peer_ids"`
-	Checked       []string          `json:"checked_peer_ids"`
-	Failed        []string          `json:"failed_peer_ids"`
-	CheckedAt     string            `json:"checked_at"`
-	Discovery     string            `json:"discovery"`
-	PeerCheckedAt map[string]string `json:"peer_checked_at,omitempty"`
+	Requested         []string           `json:"requested_peer_ids"`
+	Checked           []string           `json:"checked_peer_ids"`
+	Failed            []string           `json:"failed_peer_ids"`
+	CheckedAt         string             `json:"checked_at"`
+	Discovery         string             `json:"discovery"`
+	PeerCheckedAt     map[string]string  `json:"peer_checked_at,omitempty"`
+	DiscoveryEvidence *discoveryEvidence `json:"discovery_evidence,omitempty"`
 }
 type cache struct {
-	NextPeer  string    `json:"next_peer,omitempty"`
-	Version   int       `json:"version"`
-	AccountID string    `json:"account_id"`
-	SenderUID string    `json:"sender_user_id"`
-	Messages  []message `json:"messages"`
+	DiscoveredPeers []string          `json:"discovered_peers,omitempty"`
+	DiscoveryOffset float64           `json:"discovery_offset,omitempty"`
+	Baselines       map[string]int64  `json:"history_baselines,omitempty"`
+	LastReads       map[string]string `json:"last_complete_reads,omitempty"`
+	NextPeer        string            `json:"next_peer,omitempty"`
+	Version         int               `json:"version"`
+	AccountID       string            `json:"account_id"`
+	SenderUID       string            `json:"sender_user_id"`
+	Messages        []message         `json:"messages"`
 }
 type domMessage struct{ ID, Content, Direction string }
 type snapshot struct {
@@ -148,24 +155,12 @@ func main() {
 		return
 	}
 	page.MustSetViewport(1440, 900, 1, false)
-	if len(targets) == 0 {
-		page.MustNavigate("https://www.xiaohongshu.com/chat").MustWaitLoad()
-		if !pause(ctx, 3*time.Second) {
-			out.Reason = "inbox timeout"
-			return
-		}
-		s, e := readSnapshot(page)
-		if e == nil {
-			if status, reason := s.sessionFailure(); status != "" {
-				out.Status, out.Reason = status, reason
-				return
-			}
-		}
-		// No verified terminal marker exists for conversation-list pagination or the
-		// stranger folder. Never report a partial list as a successful empty inbox.
-		out.Reason = "incomplete inbox: conversation-list and stranger-folder pagination termination not verified; use explicit test peer scope"
+	discoveryStatus, discoveryReason, discovered := discoverPeers(ctx, page, &state, cpath)
+	if discoveryStatus != "ok" {
+		out.Status, out.Reason = discoveryStatus, discoveryReason
 		return
 	}
+	targets = append(targets, state.DiscoveredPeers...)
 	targets = normalizedPeers(targets)
 	for _, peer := range targets {
 		if peer == *sender {
@@ -181,6 +176,10 @@ func main() {
 			}
 			return scanPeer(ctx, page, &state, peer)
 		}, time.Now)
+	if out.Coverage != nil {
+		out.Coverage.Discovery = "partial_conversation_list"
+		out.Coverage.DiscoveryEvidence = discovered
+	}
 }
 
 type failureScope string
@@ -209,7 +208,7 @@ func coverageForPoll(status string, scope failureScope, targets, batch []string,
 func pollBatch(state *cache, targets []string, since time.Time, cpath string, limit int, scan func(string) (string, string, failureScope), now func() time.Time) (string, string, []message, *coverage) {
 	batch := selectBatch(targets, state.NextPeer, limit)
 	if len(batch) == 0 {
-		return "unavailable", "known-contact peer scope required", nil, nil
+		return "unavailable", "no verified conversation candidates; inbox discovery remains partial", nil, nil
 	}
 	out := &coverage{Requested: targets, Checked: []string{}, Failed: []string{}, Discovery: "known_peers_only", PeerCheckedAt: map[string]string{}}
 	reason := "incomplete peer history"
@@ -372,12 +371,33 @@ func promoteHistory(state *cache, s snapshot, seen map[string]domMessage, h hist
 	if _, err := ingest(state, s, peer, now); err != nil {
 		return false, err
 	}
+	if state.Baselines == nil {
+		state.Baselines = map[string]int64{}
+	}
+	if _, ok := state.Baselines[peer]; !ok {
+		state.Baselines[peer] = h.MaxStoreID
+	}
 	for i := range state.Messages {
 		if msg, ok := h.Messages[state.Messages[i].ID]; ok {
+			if state.Messages[i].Sequence == "" {
+				state.Messages[i].HistoryBaseline = msg.StoreID <= state.Baselines[peer]
+				state.Messages[i].HistoryAfter = state.LastReads[peer]
+				if state.Messages[i].HistoryAfter == "" {
+					state.Messages[i].HistoryBaseline = true
+				}
+				if at, ok := verifiedPlatformTime(msg.CreatedAt, now); ok {
+					state.Messages[i].SentAt = at
+					state.Messages[i].TimestampSource = "platform"
+					state.Messages[i].HistoryBaseline = false
+				}
+			}
 			state.Messages[i].Sequence = strconv.FormatInt(msg.StoreID, 10)
-			state.Messages[i].ObservedAt = state.Messages[i].SentAt
 		}
 	}
+	if state.LastReads == nil {
+		state.LastReads = map[string]string{}
+	}
+	state.LastReads[peer] = now.UTC().Format("2006-01-02T15:04:05.000Z")
 	return true, nil
 }
 func historyDOMComplete(h historySnapshot, seen map[string]domMessage, peer, own string) bool {
@@ -571,7 +591,7 @@ func ingest(c *cache, s snapshot, peer string, now time.Time) (bool, error) {
 			}
 			continue
 		}
-		next := message{c.AccountID, m.ID, peer, s.Nickname, m.Content, now.Format("2006-01-02T15:04:05.000Z"), "observed", "", now.Format("2006-01-02T15:04:05.000Z")}
+		next := message{c.AccountID, m.ID, peer, s.Nickname, m.Content, now.Format("2006-01-02T15:04:05.000Z"), "observed", "", now.Format("2006-01-02T15:04:05.000Z"), true, ""}
 		existing[m.ID] = next
 		pending = append(pending, next)
 	}
@@ -590,13 +610,49 @@ func loadCache(path, account, sender string) (cache, error) {
 	if json.Unmarshal(raw, &c) != nil || (c.Version != 1 && c.Version != 2 && c.Version != 3) || c.AccountID != account || c.SenderUID != sender {
 		return c, errors.New("observation cache identity/schema mismatch")
 	}
+	if len(c.DiscoveredPeers) > maxDiscoveredPeers || c.DiscoveryOffset < 0 || c.DiscoveryOffset > 1e9 {
+		return c, errors.New("invalid discovery cache")
+	}
+	for _, peer := range c.DiscoveredPeers {
+		if !uidPattern.MatchString(peer) || peer == sender {
+			return c, errors.New("invalid discovery peer")
+		}
+	}
+	for peer, baseline := range c.Baselines {
+		if !uidPattern.MatchString(peer) || peer == sender || baseline < 0 {
+			return c, errors.New("invalid history baseline")
+		}
+	}
+	for peer, at := range c.LastReads {
+		if _, err := time.Parse(time.RFC3339Nano, at); err != nil || !uidPattern.MatchString(peer) || peer == sender {
+			return c, errors.New("invalid completed read cache")
+		}
+	}
 	ids := map[string]bool{}
-	for _, m := range c.Messages {
+	for i, m := range c.Messages {
 		_, e = time.Parse(time.RFC3339Nano, m.SentAt)
-		if e != nil || m.AccountID != account || !uidPattern.MatchString(m.From) || m.From == sender || m.ID == "" || ids[m.ID] || m.TimestampSource != "observed" || strings.TrimSpace(m.Content) == "" {
+		if e != nil || m.AccountID != account || !uidPattern.MatchString(m.From) || m.From == sender || m.ID == "" || ids[m.ID] || (m.TimestampSource != "observed" && m.TimestampSource != "platform") || strings.TrimSpace(m.Content) == "" {
 			return c, errors.New("invalid observation cache message")
 		}
+		if m.ObservedAt != "" {
+			observed, err := time.Parse(time.RFC3339Nano, m.ObservedAt)
+			sent, _ := time.Parse(time.RFC3339Nano, m.SentAt)
+			if err != nil || (m.TimestampSource == "platform" && sent.After(observed)) {
+				return c, errors.New("invalid cached observation time")
+			}
+		}
+		if m.HistoryAfter != "" {
+			after, err := time.Parse(time.RFC3339Nano, m.HistoryAfter)
+			observed, oe := time.Parse(time.RFC3339Nano, m.ObservedAt)
+			if err != nil || oe != nil || after.After(observed) {
+				return c, errors.New("invalid cached history lower bound")
+			}
+		}
 		ids[m.ID] = true
+		// Pre-baseline caches must not classify first-observed historical text as new.
+		if _, ok := c.Baselines[m.From]; !ok && m.TimestampSource != "platform" {
+			c.Messages[i].HistoryBaseline = true
+		}
 	}
 	// Version 1 could contain observations from an incomplete scan. Retain the
 	// rotation cursor, but reverify every message through the live UI before replay.
@@ -646,7 +702,11 @@ func replay(c cache, since time.Time, targets []string) []message {
 	}
 	out := []message{}
 	for _, m := range c.Messages {
-		t, _ := time.Parse(time.RFC3339Nano, m.SentAt)
+		at := m.ObservedAt
+		if at == "" {
+			at = m.SentAt
+		}
+		t, _ := time.Parse(time.RFC3339Nano, at)
 		if !t.Before(since) && (len(allowed) == 0 || allowed[m.From]) {
 			out = append(out, m)
 		}
@@ -668,4 +728,20 @@ func replay(c cache, since time.Time, targets []string) []message {
 		return a.Before(b)
 	})
 	return out
+}
+
+// Numeric seconds and milliseconds have disjoint plausible epoch ranges. Do not
+// guess fractional, microsecond, missing or future timestamps. Date bounds are
+// intentionally conservative; ambiguity retains the durable StoreID baseline.
+func verifiedPlatformTime(value int64, now time.Time) (string, bool) {
+	earliest := time.Date(2013, 1, 1, 0, 0, 0, 0, time.UTC)
+	var at time.Time
+	if value >= earliest.Unix() && value <= now.Unix() {
+		at = time.Unix(value, 0)
+	} else if value >= earliest.UnixMilli() && value <= now.UnixMilli() {
+		at = time.UnixMilli(value)
+	} else {
+		return "", false
+	}
+	return at.UTC().Format("2006-01-02T15:04:05.000Z"), true
 }

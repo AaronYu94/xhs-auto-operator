@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -17,6 +18,7 @@ import (
 // It neither issues private API requests nor accesses framework state. Bodies are
 // never logged or persisted. Only explicitly scoped conversations are retained.
 type historyMessage struct {
+	CreatedAt   int64
 	ID          string
 	SenderID    string
 	ReceiverID  string
@@ -173,13 +175,14 @@ func (m *historyMonitor) observe(endpoint string, raw []byte) {
 				Code    *int `json:"code"`
 			} `json:"result"`
 			Messages []struct {
-				ID       string `json:"id"`
-				Sender   string `json:"sender_id"`
-				Receiver string `json:"receiver_id"`
-				Store    *int64 `json:"store_id"`
-				Content  string `json:"content"`
-				Group    bool   `json:"group_chat"`
-				Revoked  bool   `json:"revoked"`
+				ID        string          `json:"id"`
+				Sender    string          `json:"sender_id"`
+				Receiver  string          `json:"receiver_id"`
+				Store     *int64          `json:"store_id"`
+				Content   string          `json:"content"`
+				Group     bool            `json:"group_chat"`
+				Revoked   bool            `json:"revoked"`
+				CreatedAt json.RawMessage `json:"created_at"`
 			} `json:"out_message_list"`
 		}
 		if json.Unmarshal(envelope.Data, &data) != nil || !data.Result.Success || data.Result.Code == nil || *data.Result.Code != 0 {
@@ -208,7 +211,10 @@ func (m *historyMonitor) observe(endpoint string, raw []byte) {
 				p.invalid = true
 				continue
 			}
-			msg := historyMessage{row.ID, row.Sender, row.Receiver, *row.Store, *content.Type, content.Text, row.Revoked}
+			// The captured response has numeric created_at. Missing, fractional or
+			// string values provide no time evidence; the reader falls back to its baseline.
+			createdAt, _ := strconv.ParseInt(string(row.CreatedAt), 10, 64)
+			msg := historyMessage{ID: row.ID, SenderID: row.Sender, ReceiverID: row.Receiver, StoreID: *row.Store, ContentType: *content.Type, Content: content.Text, Revoked: row.Revoked, CreatedAt: createdAt}
 			// System records can have a service sender. Text must bind to the two
 			// participants; a conversation-ID prefix alone is not sender evidence.
 			if msg.ContentType == 1 && !((row.Sender == m.own && row.Receiver == peer) || (row.Sender == peer && row.Receiver == m.own)) {

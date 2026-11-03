@@ -20,8 +20,9 @@ export function inboxReadStatus(ctx: AppContext, accountId: string, tz: string, 
   const lastRead = Number.isFinite(lastAt) && lastAt <= now
     ? '最近成功读取：' + fmtTime(last, tz)
     : peerId ? '该客户尚无成功读取记录' : '尚无成功读取记录';
+  const discovery = ctx.db.get<{ discovery: string }>(`SELECT json_extract(details,'$.discovery') AS discovery FROM audit_events WHERE action='inbox.polled' AND entity_id=? ORDER BY rowid DESC LIMIT 1`, accountId)?.discovery;
   const scope = peerId ? '仅显示该客户的读取记录'
-    : '只检查已知客户。' + (read && 'customers' in read && read.customers ? '已有 ' + read.customers + ' 位客户成功读取过。' : '');
+    : (discovery === 'partial_conversation_list' ? '已检查部分会话列表，包含新发现的客户；完整列表及陌生人文件夹仍未核查。' : '只检查已知客户。') + (read && 'customers' in read && read.customers ? '已有 ' + read.customers + ' 位客户成功读取过。' : '');
   const humanAction = health?.reason === 'requires_auth' || health?.reason === 'challenge';
   const next = health?.next_attempt_at ? Date.parse(health.next_attempt_at) : NaN;
   const retry = !humanAction && Number.isFinite(next) ? (next > now ? '最早可重试：' + fmtTime(health?.next_attempt_at, tz) : '已可重试，等待下一轮') : null;
