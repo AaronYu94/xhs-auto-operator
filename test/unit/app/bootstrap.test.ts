@@ -165,7 +165,7 @@ console.log(JSON.stringify({version:1,account_id:value('-account-id'),sender_use
     const fixture = loadDealerFixture(runtime.ctx);
     const accountId = accountIdByPlatformId(fixture, 'xhs-hz-sales-wang');
     runtime.ctx.db.table('xhs_accounts').update(accountId, { mcp_endpoint_url: endpoint });
-    assert.deepEqual(await runtime.ctx.xhs.listInboundMessages(accountId, null), { ok: true, data: [], coverage: { requested_peer_ids: [], checked_peer_ids: [], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' } });
+    assert.deepEqual(await runtime.ctx.xhs.listInboundMessages(accountId, null), { ok: true, data: [], coverage: { discovery: 'known_peers_only', requested_peer_ids: [], checked_peer_ids: [], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' } });
     const account = runtime.ctx.db.table('xhs_accounts').require(accountId);
     const lead = seedLead(runtime.ctx, { dealer_id: account.dealer_id, platform_user_id: '5a5ad21f4eacab4fe4b19852' });
     const assignment = seedAssignment(runtime.ctx, { lead_id: lead.id, account_id: accountId });

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"github.com/go-rod/rod"
@@ -81,9 +82,11 @@ func persistedReceipt(snapshot receiptSnapshot, id, sender, peer, text string) b
 // Reading the same message ID there confirms remote persistence, unlike reloading an
 // optimistic row in the submitting page. Never returns a generated receipt.
 func confirmSent(owner *browser.Browser, page *rod.Page, before receiptSnapshot, text, sender, recipient string, within time.Duration) (string, bool) {
-	deadline := time.Now().Add(within)
+	ctx, cancel := context.WithTimeout(page.GetContext(), within)
+	defer cancel()
+	page = page.Context(ctx)
 	id := ""
-	for time.Now().Before(deadline) {
+	for ctx.Err() == nil {
 		after, err := readReceiptSnapshot(page)
 		if err == nil {
 			if candidate, ok := newReceipt(before, after, sender, recipient, text); ok {
@@ -91,31 +94,38 @@ func confirmSent(owner *browser.Browser, page *rod.Page, before receiptSnapshot,
 				break
 			}
 		}
-		time.Sleep(250 * time.Millisecond)
+		waitContext(ctx, 250*time.Millisecond)
 	}
-	if id == "" {
+	if id == "" || ctx.Err() != nil {
 		return "", false
 	}
-	fresh := owner.NewSibling(true)
+	fresh := owner.NewSibling(ctx, true)
 	defer fresh.Close()
-	verify := fresh.NewPage().Context(page.GetContext())
-	defer verify.Close()
+	verify, err := fresh.NewPageContext(ctx)
+	if verify != nil {
+		defer fresh.ClosePage(verify)
+	}
+	if err != nil {
+		return "", false
+	}
 	if err := verify.Navigate(chatURL(recipient)); err != nil {
 		return "", false
 	}
-	for time.Now().Before(deadline) {
+	for ctx.Err() == nil {
 		snapshot, err := readReceiptSnapshot(verify)
 		if err == nil && persistedReceipt(snapshot, id, sender, recipient, text) {
 			return id, true
 		}
-		time.Sleep(300 * time.Millisecond)
+		waitContext(ctx, 300*time.Millisecond)
 	}
 	return "", false
 }
 
 func validatedBaseline(page *rod.Page, monitor *historyMonitor, sender, peer string) (receiptSnapshot, error) {
-	deadline := time.Now().Add(12 * time.Second)
-	for time.Now().Before(deadline) {
+	ctx, cancel := context.WithTimeout(page.GetContext(), 12*time.Second)
+	defer cancel()
+	page = page.Context(ctx)
+	for ctx.Err() == nil {
 		before, err := readReceiptSnapshot(page)
 		if err != nil {
 			return before, err
@@ -127,10 +137,7 @@ func validatedBaseline(page *rod.Page, monitor *historyMonitor, sender, peer str
 		if history.Complete && (history.MaxStoreID > 0 || before.HeaderBound && before.IdleHistory && len(before.Messages) == 0) {
 			return mergeServerBaseline(before, history), nil
 		}
-		if page.GetContext().Err() != nil {
-			break
-		}
-		time.Sleep(250 * time.Millisecond)
+		waitContext(ctx, 250*time.Millisecond)
 	}
 	return receiptSnapshot{}, errors.New("server history range is not completely loaded")
 }

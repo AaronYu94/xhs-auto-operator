@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 
-const source = readFileSync('tools/rednote-compat/identity.go', 'utf8');
+const source = readFileSync('tools/rednote-compat/sessionidentity/probe.go', 'utf8');
 const basic = /const identityBasicScript = `([\s\S]*?)`/.exec(source)![1];
-const linkScript = /const identityLinkScript = `([\s\S]*?)`/.exec(source)![1];
+const linkScript = /const LinkScript = `([\s\S]*?)`/.exec(source)![1];
 const uid = '5a5ad21f4eacab4fe4b19852';
 const otherUID = '6a5ad21f4eacab4fe4b19852';
 const expected = `https://www.rednote.com/user/profile/${uid}`;

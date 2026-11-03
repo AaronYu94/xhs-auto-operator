@@ -1,4 +1,5 @@
 /** Opt-in protocol adapter. The bundled Go inbox probe does not implement this protocol. */
+import { connectorTimeoutArg } from './connector-timeout.ts';
 import { spawn } from 'node:child_process';
 import type { XhsInboundMessage, XhsInboxCoverage } from './types.ts';
 
@@ -80,7 +81,7 @@ export const runDmReadHelper: DmReadRunner = (req) => new Promise((resolve) => {
   }
   const env: NodeJS.ProcessEnv = { ...process.env, COOKIES_PATH: req.cookiesPath, XHS_ACCOUNT_ID: req.accountId };
   delete env.XHS_PROXY; delete env.XHS_FP_SEED;
-  const args = ['-account-id', req.accountId, '-sender-uid', req.senderPlatformUserId, '-timeout', `${Math.ceil(req.timeoutMs / 1000)}s`];
+  const args = ['-account-id', req.accountId, '-sender-uid', req.senderPlatformUserId, '-timeout', connectorTimeoutArg(req.timeoutMs)];
   for (const peer of new Set(req.peerPlatformUserIds)) args.push('-peer-uid', peer);
   if (req.since !== null) args.push('-since', req.since);
   let settled = false;

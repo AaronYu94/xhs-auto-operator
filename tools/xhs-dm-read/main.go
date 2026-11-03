@@ -127,19 +127,25 @@ func main() {
 		out.Reason = "account-id, sender-uid, UTC since and positive timeout required"
 		return
 	}
+	ctx, lifetime, cancel := browser.HelperContexts(*timeout)
+	defer cancel()
 	cookiePath := cookies.GetCookiesFilePath()
 	cpath := filepath.Join(filepath.Dir(cookiePath), ".dm-inbox-observed.json")
-	b := browser.NewBrowser(*headless, browser.MainlandOnly(), browser.WithAccountFingerprint())
+	b := browser.NewBrowser(*headless, browser.MainlandOnly(), browser.WithAccountFingerprint(), browser.WithCleanupContext(lifetime))
 	defer b.Close()
 	state, err := loadCache(cpath, *account, *sender)
 	if err != nil {
 		out.Reason = err.Error()
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
-	defer cancel()
-	page := b.NewPage().Context(ctx)
-	defer page.Close()
+	page, err := b.NewPageContext(ctx)
+	if page != nil {
+		defer b.ClosePage(page)
+	}
+	if err != nil {
+		out.Reason = "browser page unavailable"
+		return
+	}
 	page.MustSetViewport(1440, 900, 1, false)
 	if len(targets) == 0 {
 		page.MustNavigate("https://www.xiaohongshu.com/chat").MustWaitLoad()

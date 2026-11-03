@@ -1510,13 +1510,12 @@ The sender exits only in the outer main trampoline after all command/browser def
 confirmed sends, dry runs, preflight failures and unsuccessful reconciliation.
 Queues wait at most five seconds and fail unavailable; they never infer logout from contention.
 
-The private `.connector-operation.lock/owner.json` contains only version, random lease_id, owner PID,
-host and acquired_at. A process crash, failed close or unknown cleanup leaves a durable lock, preventing
-restart from overlapping orphan Chromium. PID disappearance is not sufficient to reap it. Recovery
-must stop all account browser/helper/runtime processes in a verified containment boundary, verify it
-is empty, compare the exact lease_id, and then remove the hold; automatic verified recovery is a delivery
-follow-up. All binaries sharing an account must use this overlay before activation; mixed old/new
-binaries do not provide this exclusion. Production simulation refusal, sender identity, DNC, ownership,
+The private `.connector-operation.lock/owner.json` records version, random lease_id, owner PID,
+host and acquired_at. Version 2 also records the Linux unified cgroup and boot ID when available.
+A process crash, failed close or unknown cleanup leaves a durable lock, preventing restart from
+overlapping orphan Chromium. The managed recovery command verifies the recorded containment
+before retiring the exact lock. All binaries sharing an account must use this overlay before
+activation. Production simulation refusal, sender identity, DNC, ownership,
 unknown-send reconciliation and actual receipt requirements remain binding.
 
 ### Verified connector session continuity (2026-11-03)
@@ -1532,6 +1531,8 @@ verified snapshot. Rednote tool restrictions are rechecked under browser ownersh
 
 Ordinary browser operations compare the account's cookie jar to its initial state. A changed jar can be saved
 only after the same trusted, fresh own-identity evidence matches the bound UID and site under the current lease.
+Cookie reads, refresh tab creation and cleanup have a deadline. DM helpers reserve time for browser cleanup
+inside their configured watchdog. Late results cannot publish a snapshot or release an operation lease.
 Explicit logout owns the same lease and atomically clears the jar and UID while preserving site policy. A closed
 browser cannot publish. Missing selectors, timeouts, partial loading and contradictory identity evidence remain
 unknown; only positive, complete and trusted logout or challenge evidence can classify the session. The MCP
@@ -1541,5 +1542,5 @@ Build a common MCP/login/DM artifact set from the pinned upstream source plus th
 runtime overlay. The generated SHA256 manifest identifies the exact source and artifacts for every slot. Stale
 leases remain held after an owner exits. `scripts/recover-connector-lease.py <instance> <lease-id>` requires a
 managed systemd v2 cgroup lease record, stops the account and shared producers, verifies the entire cgroups
-are empty, then compares the exact recorded lease again before removal. See the runtime README for operation
-and limits.
+are empty, then compares the exact recorded lease again before removal. It also retires remaining leases from
+other accounts whose owners match those same verified-empty shared groups. See the runtime README for operation and limits.

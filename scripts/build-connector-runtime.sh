@@ -14,8 +14,8 @@ python3 "$root/scripts/prepare-connector-runtime.py" "$out/source"
 
 (
  cd "$out/source"
- gofmt -w accountlock browser/owned.go browser/session.go browser/browser.go cookies/cookies.go cookies/verified.go service.go identity.go sessionidentity cmd/login/main.go
- env -u GOOS -u GOARCH go test . ./accountlock ./cookies ./browser ./configs ./sessionidentity ./cmd/login ./xiaohongshu
+ gofmt -w accountlock browser cookies/cookies.go cookies/verified.go service.go identity.go sessionidentity cmd/login/main.go
+ env -u GOOS -u GOARCH go test . ./accountlock ./cookies ./browser/... ./configs ./sessionidentity ./cmd/login ./xiaohongshu
  go build -o "$out/xiaohongshu-mcp" .
 )
 bash "$root/scripts/build-dm-helpers.sh" "$out/source" "$out"

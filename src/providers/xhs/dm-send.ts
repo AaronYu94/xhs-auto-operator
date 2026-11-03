@@ -15,6 +15,7 @@
  * contains exactly one of SEND_OK / SEND_FAILED / SEND_UNKNOWN / DRYRUN_OK / DRYRUN_FAILED. An unknown outcome is
  * never retried: the message may have reached a real person.
  */
+import { connectorTimeoutArg } from './connector-timeout.ts';
 import { spawn } from 'node:child_process';
 
 export interface DmSendRequest {
@@ -95,7 +96,7 @@ export const runDmSendHelper: DmSendRunner = (req) =>
     const env: NodeJS.ProcessEnv = { ...process.env, COOKIES_PATH: req.cookiesPath, DM_TEXT: req.text };
     delete env.XHS_PROXY;
     delete env.XHS_FP_SEED;
-    const args = ['-profile', req.profileUrl, '-sender-uid', req.senderPlatformUserId, '-timeout', `${Math.ceil(req.timeoutMs / 1000)}s`];
+    const args = ['-profile', req.profileUrl, '-sender-uid', req.senderPlatformUserId, '-timeout', connectorTimeoutArg(req.timeoutMs)];
     if (req.dryRun) args.push('-dry-run');
     let output = '';
     let bytes = 0;

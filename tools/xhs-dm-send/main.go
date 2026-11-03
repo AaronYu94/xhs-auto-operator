@@ -74,23 +74,29 @@ func command() int {
 		fmt.Println("SEND_FAILED: a verified HTTPS Xiaohongshu profile with a 24-character platform UID and DM_TEXT are required")
 		return 2
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	ctx, lifetime, cancel := browser.HelperContexts(*timeout)
 	defer cancel()
 
-	b := browser.NewBrowser(*headless, browser.MainlandOnly(), browser.WithAccountFingerprint())
+	b := browser.NewBrowser(*headless, browser.MainlandOnly(), browser.WithAccountFingerprint(), browser.WithCleanupContext(lifetime))
 	return withBrowserLifetime(b.Close, func() int {
 		if *verifyID != "" {
-			p := b.NewPage().Context(ctx)
-			defer p.Close()
+			p, err := b.NewPageContext(ctx)
+			if p != nil {
+				defer b.ClosePage(p)
+			}
+			if err != nil {
+				fmt.Println("VERIFY_UNKNOWN: browser page unavailable")
+				return 3
+			}
 			p.MustNavigate(chatURL(userIDOf(*profile)))
 			until := time.Now().Add(30 * time.Second)
-			for time.Now().Before(until) {
+			for ctx.Err() == nil && time.Now().Before(until) {
 				observed, err := readReceiptSnapshot(p)
 				if err == nil && persistedReceipt(observed, *verifyID, *senderUID, userIDOf(*profile), text) {
 					fmt.Printf("VERIFY_OK: %s\n", *verifyID)
 					return 0
 				}
-				time.Sleep(300 * time.Millisecond)
+				waitContext(ctx, 300*time.Millisecond)
 			}
 			fmt.Println("VERIFY_UNKNOWN: no matching persisted outgoing message")
 			return 3
@@ -107,8 +113,14 @@ func run(ctx context.Context, b *browser.Browser, profileURL, senderUID, text st
 			code = 3
 		}
 	}()
-	page := b.NewPage().Context(ctx)
-	defer page.Close()
+	page, err := b.NewPageContext(ctx)
+	if page != nil {
+		defer b.ClosePage(page)
+	}
+	if err != nil {
+		fmt.Println(fail(dryRun), "browser page unavailable")
+		return 1
+	}
 	monitor, monitorErr := StartHistoryMonitor(page, senderUID, []string{userIDOf(profileURL)})
 	if monitorErr != nil {
 		fmt.Println("SEND_FAILED: cannot observe server history")
@@ -130,7 +142,7 @@ func run(ctx context.Context, b *browser.Browser, profileURL, senderUID, text st
 	if uid := userIDOf(profileURL); uid != "" {
 		page.Timeout(60 * time.Second).MustNavigate(chatURL(uid)).MustWaitLoad()
 		humanize.Delay(ctx, humanize.AfterNavigate)
-		time.Sleep(2 * time.Second)
+		waitContext(ctx, 2*time.Second)
 		shot("1-chat")
 	}
 	box, inputSel := pick(page, inputSelectors, true)
@@ -154,10 +166,10 @@ func run(ctx context.Context, b *browser.Browser, profileURL, senderUID, text st
 		// 发消息 opens the conversation in a new tab; when it does, that tab is the one to work in.
 		if opened := waitForChatTab(page, before, 10*time.Second); opened != nil {
 			page = opened
-			defer page.Close()
+			defer b.ClosePage(page)
 			page.MustSetViewport(1440, 900, 1, false)
 		}
-		time.Sleep(2 * time.Second)
+		waitContext(ctx, 2*time.Second)
 		box, inputSel = pick(page, inputSelectors, true)
 	}
 	fmt.Printf("chat_url=%s\n", page.MustInfo().URL)
@@ -214,7 +226,7 @@ func run(ctx context.Context, b *browser.Browser, profileURL, senderUID, text st
 	check, checkErr := validatedBaseline(page, monitor, senderUID, userIDOf(profileURL))
 	before = check
 	typed, typedErr := box.Text()
-	if checkErr != nil || typedErr != nil || typed != text {
+	if ctx.Err() != nil || checkErr != nil || typedErr != nil || typed != text {
 		fmt.Println("SEND_UNKNOWN: composer or identity changed after typing; inspect before retrying")
 		return 3
 	}
@@ -229,7 +241,7 @@ func run(ctx context.Context, b *browser.Browser, profileURL, senderUID, text st
 		return 3
 	}
 	humanize.Delay(ctx, humanize.AfterClick)
-	time.Sleep(2 * time.Second)
+	waitContext(ctx, 2*time.Second)
 	shot("4-sent")
 
 	if id, ok := confirmSent(b, page, before, text, senderUID, userIDOf(profileURL), 30*time.Second); ok {
@@ -289,23 +301,24 @@ func openTabs(page *rod.Page) map[proto.TargetTargetID]bool {
 
 // waitForChatTab returns the conversation tab 发消息 opened, or nil when the conversation stayed in this tab.
 func waitForChatTab(page *rod.Page, before map[proto.TargetTargetID]bool, within time.Duration) *rod.Page {
-	deadline := time.Now().Add(within)
-	for time.Now().Before(deadline) {
-		if pages, err := page.Browser().Pages(); err == nil {
+	ctx, cancel := context.WithTimeout(page.GetContext(), within)
+	defer cancel()
+	for ctx.Err() == nil {
+		if pages, err := page.Browser().Context(ctx).Pages(); err == nil {
 			for _, p := range pages {
 				if before[p.TargetID] {
 					continue
 				}
-				info, err := p.Info()
+				info, err := p.Context(ctx).Info()
 				if err != nil {
 					continue
 				}
 				if strings.Contains(info.URL, "/chat") || strings.Contains(info.URL, "/im") {
-					return p
+					return p.Context(page.GetContext())
 				}
 			}
 		}
-		time.Sleep(400 * time.Millisecond)
+		waitContext(ctx, 400*time.Millisecond)
 	}
 	return nil
 }
@@ -324,4 +337,13 @@ func pick(page *rod.Page, selectors []string, last bool) (*rod.Element, string) 
 		return els[0], sel
 	}
 	return nil, ""
+}
+
+func waitContext(ctx context.Context, delay time.Duration) {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
 }

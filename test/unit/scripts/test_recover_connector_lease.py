@@ -51,7 +51,7 @@ class RecoveryTest(unittest.TestCase):
         self.write_owner()
         with patch.multiple(recovery, DATA=self.data, CGROUP=self.group, show=self.fake_show,
                             systemctl=self.fake_systemctl, empty_group=lambda group: not populated):
-            recovery.recover(INSTANCE, LEASE)
+            return recovery.recover(INSTANCE, LEASE)
 
     def test_live_descendant_prevents_recovery_despite_missing_owner_pid(self):
         with self.assertRaisesRegex(ValueError, "still contains processes"):
@@ -72,6 +72,29 @@ class RecoveryTest(unittest.TestCase):
         self.assertTrue(all(state == "active" for state in self.states.values()))
         self.assertEqual(self.actions[0], ("stop", recovery.PRODUCERS[:1]))
         self.assertEqual(self.actions[-1], ("start", recovery.PRODUCERS[:1]))
+
+    def test_shared_shutdown_retires_interrupted_other_account_but_preserves_running_mcp(self):
+        def write_lease(instance, group):
+            lock = self.data / instance / ".connector-operation.lock"
+            lock.mkdir(parents=True)
+            (lock / "owner.json").write_text(json.dumps({
+                **self.owner, "lease_id": "2" * 32, "cgroup": f"/system.slice/{group}",
+            }))
+            return lock
+
+        untouched = write_lease("slot4", "xhs-mcp@slot4.service")
+        stop_or_start = self.fake_systemctl
+
+        def interrupt_shared(action, units):
+            if action == "stop" and "xhs-dm-agent.service" in units:
+                write_lease("slot3", "xhs-dm-agent.service")
+            stop_or_start(action, units)
+
+        self.fake_systemctl = interrupt_shared
+        self.assertEqual(self.run_recovery(), ["slot2", "slot3"])
+        self.assertFalse(self.lock.exists())
+        self.assertFalse((self.data / "slot3" / ".connector-operation.lock").exists())
+        self.assertTrue(untouched.is_dir())
 
 
 if __name__ == "__main__":

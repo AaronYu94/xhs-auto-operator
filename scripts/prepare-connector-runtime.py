@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Apply checked, reviewable account-ownership overlay to a disposable upstream copy."""
-import pathlib, shutil, sys
+import json, pathlib, shutil, subprocess, sys
 root = pathlib.Path(__file__).resolve().parent.parent
 src = pathlib.Path(sys.argv[1]).resolve()
 def edit(path, old, new, count=1):
@@ -9,6 +9,22 @@ def edit(path, old, new, count=1):
     if text.count(old) != count:
         raise SystemExit(f'Unsupported upstream {path}: expected {count} patch anchors')
     p.write_text(text.replace(old, new))
+# Keep upstream launch/fingerprint behavior while adding context-aware CDP
+# methods. Go downloads and verifies the exact dependency pinned by go.sum.
+headless_module = "github.com/xpzouying/headless_browser"
+headless_version = "v0.4.0"
+if not any(
+    line.strip() == f"{headless_module} {headless_version}" for line in (src/'go.mod').read_text().splitlines()
+):
+    raise SystemExit('Unsupported headless_browser version')
+dependency = json.loads(subprocess.check_output(['go','mod','download','-json',f'{headless_module}@{headless_version}'],cwd=src))
+if f"{headless_module} {headless_version} {dependency['Sum']}" not in (src/'go.sum').read_text().splitlines():
+    raise SystemExit('headless_browser checksum does not match the pinned source')
+headless = src/'browser/headless'
+shutil.copytree(root/'tools/connector-runtime/headless',headless)
+for filename in ('headless_browser.go','LICENSE'):
+    shutil.copy(pathlib.Path(dependency['Dir'])/filename,headless/filename)
+
 shutil.copytree(root/'tools/connector-runtime/accountlock',src/'accountlock',dirs_exist_ok=True)
 shutil.copy(root/'tools/connector-runtime/browser/owned.go',src/'browser/owned.go')
 for item in (root/'tools/connector-runtime/cookies').glob('*.go'):
@@ -20,9 +36,10 @@ edit('browser/browser.go','func NewBrowser(headless bool, options ...Option) *he
 }
 func newOwnedBrowser(headless bool, lease *accountlock.Lease, options ...Option) *Browser {''')
 edit('browser/browser.go','"fmt"','"fmt"\n "github.com/xpzouying/xiaohongshu-mcp/accountlock"')
+edit('browser/browser.go','"github.com/xpzouying/headless_browser"','"github.com/xpzouying/xiaohongshu-mcp/browser/headless"')
 edit('browser/browser.go','cookies.NewLoadCookie(cookiePath)','cookies.NewLoadCookie(cookiePath, lease)')
 edit('browser/browser.go','return headless_browser.New(opts...)','return openOwned(opts, lease, cookieLoader, cfg)')
-edit('browser/browser.go','proxy string\n}', 'proxy string\n skipRefresh bool\n mainlandOnly bool\n candidateSeed bool\n transientJar []byte\n}')
+edit('browser/browser.go','proxy string\n}', 'proxy string\n skipRefresh bool\n mainlandOnly bool\n candidateSeed bool\n transientJar []byte\n cleanupContext context.Context\n}')
 edit('browser/browser.go','\n\t// 只用内置浏览器', '''
  if cfg.mainlandOnly && cookies.AccountSite(cookies.GetCookiesFilePath())!="mainland" {
   if err:=lease.Release();err!=nil{panic(err)}
@@ -30,7 +47,7 @@ edit('browser/browser.go','\n\t// 只用内置浏览器', '''
  }
  if cfg.candidateSeed {cfg.fingerprintSeed=cookies.AccountFingerprint(cookies.GetCookiesFilePath(),configs.NewCandidateSeed)}
 \t// 只用内置浏览器''')
-edit('browser/browser.go','"fmt"', '"fmt"\n "github.com/xpzouying/xiaohongshu-mcp/configs"')
+edit('browser/browser.go','"fmt"', '"fmt"\n "context"\n "github.com/xpzouying/xiaohongshu-mcp/configs"')
 with (src/'configs/seed.go').open('a') as f:
     f.write('''
 // NewCandidateSeed is used by the account browser before verified publication.
