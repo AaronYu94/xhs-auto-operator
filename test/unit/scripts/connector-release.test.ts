@@ -106,3 +106,59 @@ done
     assert.throws(() => readFileSync(capture));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('MCP startup waits for exec, verifies PID stability and rejects wrong hashes or a failed unit', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'xhs-release-start-'));
+  const counter = join(dir, 'samples');
+  const helper = join(root, 'deploy/server/release-runtime.sh');
+  const run = (scenario: string) => {
+    writeFileSync(counter, '0');
+    const result = spawnSync('bash', ['-c', `set -euo pipefail
+source "$1"
+timeout() { shift 3; "$@"; }
+sleep() { :; }
+systemctl() {
+  local sample state=active pid=41
+  sample="$(cat "$XHS_TEST_COUNTER")"
+  sample=$((sample + 1))
+  printf '%s' "$sample" > "$XHS_TEST_COUNTER"
+  case "$XHS_TEST_SCENARIO" in
+    failed) state=failed ;;
+    pid-changed) if (( sample > 1 )); then pid=42; fi ;;
+  esac
+  printf 'MainPID=%s\\nActiveState=%s\\n' "$pid" "$state"
+}
+sha256sum() {
+  local sample
+  sample="$(cat "$XHS_TEST_COUNTER")"
+  case "$XHS_TEST_SCENARIO" in
+    exec-transition)
+      if (( sample == 1 )); then printf 'systemd-executor  %s\\n' "$1"; return; fi ;;
+    wrong-hash) printf 'wrong  %s\\n' "$1"; return ;;
+  esac
+  printf 'expected  %s\\n' "$1"
+}
+verify_running_mcp xhs-mcp@rednote1.service expected
+`, 'startup-fixture', helper], {
+      encoding: 'utf8',
+      env: { ...process.env, XHS_TEST_COUNTER: counter, XHS_TEST_SCENARIO: scenario },
+    });
+    return { ...result, samples: Number(readFileSync(counter, 'utf8')) };
+  };
+  try {
+    const transition = run('exec-transition');
+    assert.equal(transition.status, 0, transition.stderr);
+    assert.equal(transition.samples, 3);
+    const changed = run('pid-changed');
+    assert.equal(changed.status, 0, changed.stderr);
+    assert.equal(changed.samples, 4);
+    const wrong = run('wrong-hash');
+    assert.equal(wrong.status, 1, wrong.stderr);
+    assert.match(wrong.stderr, /timed out waiting for active MCP unit with matching executable/);
+    assert.equal(wrong.samples, 40);
+    const failed = run('failed');
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.match(failed.stderr, /MCP unit failed during startup/);
+    assert.equal(failed.samples, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

@@ -13,7 +13,6 @@ binaries=(xiaohongshu-mcp xhs-visible-login xhs-dm-read xhs-dm-send)
 producers=(xhs-operator.service xhs-login-agent.service)
 unit_files=(xhs-operator.service xhs-login-agent.service xhs-mcp@.service xhs-dm-agent.service)
 die() { echo "release: $*" >&2; exit 1; }
-sha() { sha256sum "$1" | cut -d' ' -f1; }
 
 [[ $EUID -eq 0 ]] || die 'run as root'
 [[ -f "$STAGE/package.json" ]] || die "nothing staged in $STAGE"
@@ -52,6 +51,7 @@ for name in "${binaries[@]}"; do chmod 755 "$runtime_stage/$name"; done
 chmod 755 "$runtime_stage"
 
 cd "$app_stage"
+source "$app_stage/deploy/server/release-runtime.sh"
 echo "== build check (node $(node --version))"
 npm ci --no-audit --no-fund --registry=https://registry.npmmirror.com
 npm ci --prefix frontend --no-audit --no-fund --registry=https://registry.npmmirror.com
@@ -205,11 +205,11 @@ for unit in "${instances[@]}"; do
 done
 
 echo '== start connector services'
+mcp_hash="$(sha256sum "$runtime_release/xiaohongshu-mcp")"
 for unit in "${instances[@]}"; do
   [[ -n "${restart[$unit]:-}" ]] || continue
   systemctl start "$unit"
-  pid="$(systemctl show --property=MainPID --value "$unit")"
-  [[ "$pid" =~ ^[1-9][0-9]*$ && "$(sha "/proc/$pid/exe")" == "$(sha "$runtime_release/xiaohongshu-mcp")" ]] || die "running executable hash mismatch: $unit"
+  verify_running_mcp "$unit" "${mcp_hash%% *}"
 done
 for unit in "${producers[@]:1}"; do
   [[ -n "${restart[$unit]:-}" ]] || continue
