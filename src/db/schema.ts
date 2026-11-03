@@ -1075,4 +1075,8 @@ CREATE TABLE inbox_poll_health (
  reason TEXT CHECK (reason IN ('read_failed','ingest_failed','requires_auth','challenge','awaiting_read'))
 );
 ` },
+  { version: 27, name: 'inbox_poll_batch_hold', sql: `
+ALTER TABLE inbox_poll_health ADD COLUMN needs_complete_read INTEGER NOT NULL DEFAULT 0 CHECK (needs_complete_read IN (0, 1));
+UPDATE inbox_poll_health SET needs_complete_read = 1 WHERE reason IS NOT NULL;
+` },
 ];

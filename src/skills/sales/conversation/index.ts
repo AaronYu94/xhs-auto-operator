@@ -70,7 +70,7 @@ import { applyVoicePronoun, getAccountVoice } from '../../content/account-voice/
 import { defineSkill } from '../../registry.ts';
 import { getActiveAppointment, upsertAppointment, vehicleInterestFor } from '../appointment/index.ts';
 import { qualifyLead } from '../qualification/index.ts';
-import { inboxPollHealth, inboxPollReason, recordInboxPollFailure, recordInboxPollSuccess } from './inbox-health.ts';
+import { holdInboxUntilCompleteRead, inboxPollHealth, inboxPollReason, recordInboxPollFailure, recordInboxPollSuccess } from './inbox-health.ts';
 import { analyzeConversationMessage, contactPhoneCandidates, detectContactInfo, extractSlots } from './nlu.ts';
 
 export const CONVERSATION_AGENT = 'conversation-agent';
@@ -1037,6 +1037,7 @@ export async function pollInbox(ctx: AppContext, accountId: string, options: { r
 }
 
 async function pollInboxBatch(ctx: AppContext, account: XhsAccount): Promise<InboxPollResult> {
+  holdInboxUntilCompleteRead(ctx, account.id);
   const checkpoint = ctx.db.get<{ last_message_at: string }>(
     'SELECT last_message_at FROM inbox_poll_checkpoints WHERE account_id = ?', account.id,
   );

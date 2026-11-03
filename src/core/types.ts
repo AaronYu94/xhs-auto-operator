@@ -1230,6 +1230,7 @@ export interface InboxPollHealth {
   next_attempt_at: string | null;
   last_success_at: string | null;
   reason: InboxPollFailure | null;
+  needs_complete_read: 0 | 1;
 }
 
 export interface Conversation {

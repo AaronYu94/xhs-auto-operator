@@ -4,7 +4,7 @@ import { isRecentCheck } from './connection-state.ts';
 /** 账号: the dealer's own Xiaohongshu accounts — add, QR login, persona, focus, health, workload and performance. */
 import type { AppContext } from '../../app/context.ts';
 import { ACCOUNT_TYPES, type AuthState, type XhsCapability } from '../../core/types.ts';
-import { inboxPollHealth, inboxPollReason } from '../../skills/sales/conversation/inbox-health.ts';
+import { inboxPollHealth, inboxPollHoldReason } from '../../skills/sales/conversation/inbox-health.ts';
 import { getAccountVoice } from '../../skills/content/account-voice/index.ts';
 import { listFleet } from '../../skills/operations/account-brain/index.ts';
 import { getAccountSessions } from '../../skills/operations/account-sessions/index.ts';
@@ -80,6 +80,7 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
       // Never present an imported / assumed login as fact: until a live probe has run, the state is "not checked".
       const recent = isRecentCheck(s.auth_checked_at, nowMs);
       const inbox = account?.status === 'active' && account.duties?.includes('sales') ? inboxPollHealth(ctx, s.account_id) : undefined;
+      const inboxHold = inboxPollHoldReason(inbox);
       const needsLogin = inbox?.reason === 'requires_auth' || inbox?.reason === 'challenge';
       const [authLabel, authTone] = needsLogin
         ? [inbox.reason === 'challenge' ? '需要安全验证' : AUTH.requires_auth[0], 'amber'] as const
@@ -147,11 +148,11 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
   </div>`
         : `<div class="tiny muted">${s.auth_checked_at ? '登录之后这里会显示它在小红书上的真实资料' : '系统会自动读取账号头像、粉丝和笔记'}</div>`;
       const paused = s.status !== 'active';
-      rows.push(`<tr class="account-row" data-account-row="${esc(s.account_id)}" data-account-name="${esc((profile?.nickname ?? s.nickname) + ' ' + (account?.salesperson_name ?? ''))}" data-account-type="${esc(s.account_type)}" data-account-paused="${paused}" data-account-attention="${Boolean(inbox?.reason) || !recent || s.auth_state !== 'authenticated'}"><td><button type="button" class="account-row-link" data-account-open="${esc(s.account_id)}" aria-controls="account-${esc(s.account_id)}" aria-expanded="false">${avatar}<span><span class="primary">${esc(profile?.nickname ?? s.nickname)}</span><span class="secondary">${siteLabel} · ${esc(ACCOUNT_TYPE[s.account_type])} · ${esc(account?.city ?? '')}</span></span></button></td><td>${pill(authLabel, authTone)}${paused ? pill('已暂停', 'neutral') : inbox?.reason && !needsLogin ? pill('私信待恢复', 'amber') : ''}</td><td class="account-owner">${esc(account?.salesperson_name || '未设置负责人')}</td><td>${esc(o?.active_leads ?? 0)}</td></tr>`);
+      rows.push(`<tr class="account-row" data-account-row="${esc(s.account_id)}" data-account-name="${esc((profile?.nickname ?? s.nickname) + ' ' + (account?.salesperson_name ?? ''))}" data-account-type="${esc(s.account_type)}" data-account-paused="${paused}" data-account-attention="${Boolean(inboxHold) || !recent || s.auth_state !== 'authenticated'}"><td><button type="button" class="account-row-link" data-account-open="${esc(s.account_id)}" aria-controls="account-${esc(s.account_id)}" aria-expanded="false">${avatar}<span><span class="primary">${esc(profile?.nickname ?? s.nickname)}</span><span class="secondary">${siteLabel} · ${esc(ACCOUNT_TYPE[s.account_type])} · ${esc(account?.city ?? '')}</span></span></button></td><td>${pill(authLabel, authTone)}${paused ? pill('已暂停', 'neutral') : inboxHold && !needsLogin ? pill('私信待恢复', 'amber') : ''}</td><td class="account-owner">${esc(account?.salesperson_name || '未设置负责人')}</td><td>${esc(o?.active_leads ?? 0)}</td></tr>`);
       return `<article class="acct" id="account-${esc(s.account_id)}" data-account-panel="${esc(s.account_id)}">
   <div class="acct-top">${avatar}<div><div class="primary">${esc(profile?.nickname ?? s.nickname)}</div><div class="secondary">${esc(ACCOUNT_TYPE[s.account_type])}${account?.salesperson_name ? ` · ${esc(account.salesperson_name)}` : ''} · ${esc(account?.city ?? '')}</div>${profile?.nickname && profile.nickname !== s.nickname ? `<div class="tiny muted">已保存昵称：${esc(s.nickname)}</div>` : ''}</div></div>
   <div class="row">${pill(authLabel, authTone)}<span class="small muted">${s.auth_checked_at ? `上次检测：${esc(ago(s.auth_checked_at, nowMs))}` : '尚未检测'} · 操作前会再次校验</span></div>
-  ${inbox?.reason ? `<p class="small">${esc(inboxPollReason(inbox.reason))}。</p>` : ''}
+  ${inboxHold ? `<p class="small">${esc(inboxHold)}。</p>` : ''}
   <div class="acct-foot">
     ${needsLogin || needsEndpoint || recent && s.auth_state === 'requires_auth' ? loginButtons.replace('btn-ghost', 'btn-primary') : `<span class="small muted">${recent && s.auth_state === 'authenticated' ? '账号已连接，系统会自动维护连接状态' : '操作前会自动校验连接状态'}</span>`}
     <details class="account-maintenance"><summary>重新登录</summary><div class="row">${loginButtons}</div><p class="tiny muted">系统自动准备登录环境；只需扫码并在手机上确认。</p></details>

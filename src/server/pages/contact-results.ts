@@ -1,7 +1,7 @@
 import type { AppContext } from '../../app/context.ts';
 import type { Dealer } from '../../core/types.ts';
 import type { RequestContext, Reply } from '../http.ts';
-import { inboxPollHealth, inboxPollReason } from '../../skills/sales/conversation/inbox-health.ts';
+import { inboxPollHealth, inboxPollHoldReason } from '../../skills/sales/conversation/inbox-health.ts';
 import { contactDelivery } from '../../skills/operations/crm/contact-delivery.ts';
 import { leadOrigins } from '../lead-origins.ts';
 import { getTaskLeadResults } from '../lead-task-results.ts';
@@ -52,12 +52,13 @@ export function contactResultsPage(env: PageEnv, rc: RequestContext, dealer: Dea
   const accountsById = new Map(accounts.map(account => [account.id, account]));
   const inboxProblems = new Map(accounts.filter(account => !account.removed_at && account.status === 'active' && account.duties?.includes('sales')).flatMap(account => {
     const health = inboxPollHealth(ctx, account.id);
-    return health?.reason ? [[account.id, health] as const] : [];
+    const message = inboxPollHoldReason(health);
+    return message ? [[account.id, { reason: health?.reason, message }] as const] : [];
   }));
   const accountUrl = (id: string) => href('/accounts', { dealer: dealer.id }) + '#account-' + encodeURIComponent(id);
   const recovery = [...inboxProblems].filter(([id]) => !accountId || id === accountId).map(([id, health]) => {
     const action = health.reason === 'requires_auth' ? '前往扫码登录' : health.reason === 'challenge' ? '前往安全验证' : '查看账号';
-    return `<p><strong>${esc(accountsById.get(id)?.nickname)}</strong> · ${esc(inboxPollReason(health.reason))}。 <a href="${esc(accountUrl(id))}">${action}</a></p>`;
+    return `<p><strong>${esc(accountsById.get(id)?.nickname)}</strong> · ${esc(health.message)}。 <a href="${esc(accountUrl(id))}">${action}</a></p>`;
   }).join('');
   const followingAccount = new Map(queue.filter(message => message.bucket === 'following' && message.account_id)
     .map(message => [message.lead_id, message.account_id]));

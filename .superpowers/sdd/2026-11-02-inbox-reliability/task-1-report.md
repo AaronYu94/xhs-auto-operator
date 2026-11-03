@@ -30,3 +30,19 @@ node --test --test-concurrency=4 test/unit/providers/xhs-mcp-auth.test.ts test/u
 ## Acceptance limits
 
 The production sender session is expired. Live acceptance requires the account holder to reauthenticate, then an explicitly authorized real send and inbound reply from a known customer. Verification of the console changes used server-render tests and the frontend build. The documented five-minute replay overlap still bounds how far back late arrivals can be discovered.
+
+## Review round 1
+
+The review found that a process interruption between per-message commits could leave a saved draft eligible before
+the rest of the inbox replayed. Migration 27 records the hold before provider access or ingestion, preserving the
+existing checkpoint, failure count, last success and retry schedule. The transaction that commits a complete
+batch also releases the hold. Independent automatic dispatch and the console both respect the persisted hold.
+
+The new regression opens a SQLite snapshot taken after the first inbound and draft commit, before the second
+message starts. Before the fix, independent dispatch sent the first reply. With the hold, that dispatch sends
+nothing. Complete replay then sends only the current reply, and a repeated poll leaves the send count unchanged.
+
+- `node --test --test-name-pattern 'holds a committed reply after interruption' test/unit/conversation/automatic-messages.test.ts` reproduced the stale send before implementation.
+- The focused command above passed **189 tests, 0 failures**, including the original exponential backoff schedule after reopening SQLite and the new interruption case.
+- `npm run typecheck` and `git diff --check` passed.
+- `npm test` passed **1,931 tests, 0 failures**.

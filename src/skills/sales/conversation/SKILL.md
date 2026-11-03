@@ -202,7 +202,7 @@ commit or roll back with the inbound; delivery remains after commit and behind t
 Regression coverage: `test/unit/conversation/inbound-ownership.test.ts` uses truly unseeded first-inbound,
 batch overlap, competing receivers, owner/store/cutover/duty/policy boundaries and late-failure rollback.
 
-## Inbox recovery and continued automatic conversations (migration 26)
+## Inbox recovery and continued automatic conversations (migrations 26–27)
 
 The live provider read verifies the sender and scoped peers directly. Poll health persists per account with
 status, a safe reason, last success, consecutive failures and next attempt. Scheduled reads wait 60 seconds
@@ -210,7 +210,8 @@ after the first transient failure, doubling up to 15 minutes. Expired login and 
 after 15 minutes. Verified login makes the next attempt due and preserves the last successful checkpoint.
 An explicit poll can bypass the schedule and still performs the same provider checks.
 
-Only a complete batch can advance the checkpoint, reset health and dispatch pending automatic messages.
-Partial batches commit each successful message but hold automatic delivery on the account until recovery.
+A durable account hold is committed before the provider read. Only a complete batch can advance the checkpoint,
+reset health, release the hold and dispatch pending automatic messages. Partial batches commit each successful
+message. A restart between those commits preserves the hold and the previous checkpoint until a complete replay.
 Replayed provider IDs remain duplicates. Automatic mode skips the legacy lifetime AI turn limit. Manual
 mode retains it, and both modes retain existing handoffs and all substantive ownership, refusal and fact checks.

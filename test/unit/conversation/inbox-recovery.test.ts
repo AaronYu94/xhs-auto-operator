@@ -221,11 +221,18 @@ it('persists the checkpoint, last success, and exponential schedule across a dat
       const health = inboxPollHealth(ctx, s.account)!;
       assert.equal(health.consecutive_failures, i + 1);
       assert.equal(health.last_success_at, lastSuccess);
+      assert.equal(health.needs_complete_read, 1);
       assert.equal(Date.parse(health.next_attempt_at!) - s.ctx.clock.now().getTime(), delay * 1000);
       s.ctx.clock.advance({ seconds: delay - 1 });
       assert.equal((await pollInbox(ctx, s.account, { respectBackoff: true })).deferred, true);
       s.ctx.clock.advance({ seconds: 1 });
+      let healthDuringRead: ReturnType<typeof inboxPollHealth>;
+      ctx.xhs.listInboundMessages = async () => {
+        healthDuringRead = inboxPollHealth(ctx, s.account);
+        return { ok: false, status: 'UNAVAILABLE', reason: 'raw detail' };
+      };
       assert.equal((await pollInbox(ctx, s.account, { respectBackoff: true })).deferred, undefined);
+      assert.deepEqual(healthDuringRead, health, 'starting a read preserves the existing recovery schedule');
     }
     assert.deepEqual(ctx.db.get('SELECT * FROM inbox_poll_checkpoints WHERE account_id = ?', s.account), checkpoint);
     ctx.xhs.listInboundMessages = async (_account, since) => {
@@ -235,7 +242,7 @@ it('persists the checkpoint, last success, and exponential schedule across a dat
     assert.equal((await pollInbox(ctx, s.account)).processed, 0);
     assert.deepEqual({ ...inboxPollHealth(ctx, s.account) }, {
       account_id: s.account, status: 'AVAILABLE', consecutive_failures: 0,
-      next_attempt_at: null, last_success_at: s.ctx.clock.iso(), reason: null,
+      next_attempt_at: null, last_success_at: s.ctx.clock.iso(), reason: null, needs_complete_read: 0,
     });
     assert.equal(ctx.db.table('conversation_messages').count({ direction: 'inbound' }), 1);
   } finally {

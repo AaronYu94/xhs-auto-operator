@@ -512,3 +512,49 @@ it('keeps pending replies held after partial ingestion until a complete replay c
   assert.match(sent(w)[0].text, /现车/);
   assert.equal(w.ctx.db.table('conversation_messages').require(old.reply_draft!.id).status, 'draft');
 });
+
+it('holds a committed reply after interruption between inbound messages until complete replay', async () => {
+  const w = setup();
+  const user = 'interrupted-batch';
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-interrupted-batch-'));
+  const path = join(dir, 'inbox.db');
+  let restarted: ReturnType<typeof createAppContext> | undefined;
+  try {
+    seedSignalLead(w, { user, owner: WANG });
+    assert.equal((await pollInbox(w.ctx, w.accountId)).status, 'AVAILABLE');
+    w.ctx.clock.advance({ minutes: 1 });
+    const first = {
+      account_id: w.accountId, provider_message_id: 'interrupted-first', from_user_id: user,
+      from_nickname: null, content: '35L现在什么价？', sent_at: w.ctx.clock.iso(),
+    };
+    w.ctx.clock.advance({ minutes: 1 });
+    const second = {
+      ...first, provider_message_id: 'interrupted-second', content: '35L白外红内还有现车吗？', sent_at: w.ctx.clock.iso(),
+    };
+    wrap(w, { listInboundMessages: async () => ({ ok: true, data: [first, {
+      ...second,
+      get account_id(): string {
+        // Capture durable state after the first message commits and before the second starts.
+        w.ctx.db.run('VACUUM INTO ?', path);
+        throw new Error('simulated process interruption');
+      },
+    }] }) });
+    assert.equal((await pollInbox(w.ctx, w.accountId)).status, 'UNAVAILABLE');
+    assert.equal(sent(w).length, 0);
+    w.ctx.xhs.listInboundMessages = async () => ({ ok: true, data: [first, second] });
+    restarted = createAppContext({ dbPath: path, clock: w.ctx.clock, xhs: w.ctx.xhs, automaticMessaging: w.ctx.automaticMessaging });
+    assert.equal(restarted.db.table('conversation_messages').count({ direction: 'inbound' }), 1);
+    assert.equal(restarted.db.table('conversation_messages').count({ direction: 'outbound', status: 'draft' }), 1);
+    await dispatchAutomaticMessages(restarted, w.accountId);
+    assert.equal(sent(w).length, 0, 'an independent dispatch must wait for a complete replay');
+    assert.equal((await pollInbox(restarted, w.accountId, { respectBackoff: true })).processed, 1);
+    assert.equal(sent(w).length, 1);
+    assert.match(sent(w)[0].text, /现车/);
+    assert.equal((await pollInbox(restarted, w.accountId)).processed, 0);
+    assert.equal(sent(w).length, 1);
+  } finally {
+    restarted?.db.close();
+    w.ctx.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

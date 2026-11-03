@@ -19,15 +19,27 @@ export function inboxPollReason(reason: InboxPollFailure | null): string {
   }
 }
 
+export function inboxPollHoldReason(health: InboxPollHealth | undefined): string | null {
+  if (health?.reason) return inboxPollReason(health.reason);
+  return health?.needs_complete_read ? '等待完整读取私信后继续跟进' : null;
+}
+
+/** Commit before reading so a restart cannot dispatch after only some inbound messages committed. */
+export function holdInboxUntilCompleteRead(ctx: AppContext, accountId: string): void {
+  ctx.db.run(`INSERT INTO inbox_poll_health (account_id,status,consecutive_failures,needs_complete_read)
+    VALUES (?,'UNAVAILABLE',0,1) ON CONFLICT(account_id) DO UPDATE SET needs_complete_read = 1`, accountId);
+}
+
 export function recordInboxPollFailure(ctx: AppContext, accountId: string, status: Exclude<CapabilityStatus, 'AVAILABLE'>, reason: InboxPollFailure): void {
   ctx.db.tx(() => {
     const failures = (inboxPollHealth(ctx, accountId)?.consecutive_failures ?? 0) + 1;
     const delay = reason === 'requires_auth' || reason === 'challenge'
       ? MAX_BACKOFF_MS : Math.min(MAX_BACKOFF_MS, INITIAL_BACKOFF_MS * 2 ** Math.min(failures - 1, 4));
     const nextAttempt = new Date(ctx.clock.now().getTime() + delay).toISOString();
-    ctx.db.run(`INSERT INTO inbox_poll_health (account_id,status,consecutive_failures,next_attempt_at,reason)
-      VALUES (?,?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET status = excluded.status,
-      consecutive_failures = excluded.consecutive_failures, next_attempt_at = excluded.next_attempt_at, reason = excluded.reason`,
+    ctx.db.run(`INSERT INTO inbox_poll_health (account_id,status,consecutive_failures,next_attempt_at,reason,needs_complete_read)
+      VALUES (?,?,?,?,?,1) ON CONFLICT(account_id) DO UPDATE SET status = excluded.status,
+      consecutive_failures = excluded.consecutive_failures, next_attempt_at = excluded.next_attempt_at,
+      reason = excluded.reason, needs_complete_read = 1`,
     accountId, status, failures, nextAttempt, reason);
   });
 }
@@ -35,7 +47,7 @@ export function recordInboxPollFailure(ctx: AppContext, accountId: string, statu
 export function recordInboxPollSuccess(ctx: AppContext, accountId: string): void {
   ctx.db.run(`INSERT INTO inbox_poll_health (account_id,status,consecutive_failures,last_success_at)
     VALUES (?,'AVAILABLE',0,?) ON CONFLICT(account_id) DO UPDATE SET status = 'AVAILABLE', consecutive_failures = 0,
-    next_attempt_at = NULL, last_success_at = excluded.last_success_at, reason = NULL`, accountId, ctx.clock.iso());
+    next_attempt_at = NULL, last_success_at = excluded.last_success_at, reason = NULL, needs_complete_read = 0`, accountId, ctx.clock.iso());
 }
 
 /** A verified login makes the next tick due. The prior successful message checkpoint remains authoritative. */

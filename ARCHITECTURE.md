@@ -299,9 +299,10 @@ would suppress retry of its contact extraction. Migration 26 adds `inbox_poll_he
 the last successful poll time, consecutive failures, a safe reason, and the next permitted background attempt.
 Transient failures back off 60, 120, 240, 480, then 900 seconds. Login and challenge recovery probes wait
 900 seconds. An explicit poll may bypass the delay and still performs fresh sender and peer verification.
-Verified same-account login makes the next tick due, while preserving the checkpoint and holding automatic
-delivery until a complete read. The inbox and account pages show account-specific recovery steps while retaining
-captured results and all prior messages.
+Migration 27 adds a durable delivery hold before the provider read starts and preserves the existing
+checkpoint, failure count and schedule. A complete read commits the checkpoint and releases the hold together.
+Verified same-account login makes the next tick due. The inbox and account pages show account-specific
+recovery steps while retaining captured results and all prior messages.
 
 ### 7.2 The notification centre (`read_notifications`)
 
