@@ -1,6 +1,6 @@
 # Inbox Reliability Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Recover automatic inbox processing safely after transient failures and login loss, while allowing grounded multi-round conversations to continue until voluntary contact capture.
 
@@ -35,10 +35,10 @@ Use ctx.clock for business time; append migrations only; retain strict account t
 - Test test/unit/providers, test/unit/app/bootstrap.test.ts, test/unit/conversation/inbox-recovery.test.ts, test/unit/conversation/automatic-messages.test.ts, and relevant server-page tests.
 - Update ARCHITECTURE.md and affected SKILL.md/provider README for changed behavior; correct directly affected stale claims.
 
-- [ ] Read spec, binding contracts and implementation. Pin classification, backoff/restart and no-dispatch-on-failure failures with tests, run them to establish baseline failures.
-- [ ] Implement strict structured identity failure classification only for dedicated own-identity reads. The current known failure carries diagnostic.snapshot.loginVisible=true and ownLinks=0 on /explore; challengeVisible needs review. Ambiguous evidence remains unavailable. No raw diagnostic payloads in UI/logs.
-- [ ] Persist account polling health (status, consecutive failures, next attempt, last success and safe reason), preserving checkpoint. Use bounded transient backoff starting at 60 seconds capped at 15 minutes; auth/challenge recovery probes at 15 minutes, plus clear scheduling on verified login. Honor global tick serialization and per-account isolation. Manual explicitly requested polls may bypass waiting, not identity checks.
-- [ ] Failed or partial reads must not dispatch pending automatic messages. Successful complete batch updates checkpoint and health, resets backoff, then dispatches. Avoid redundant capabilities-based identity probing where actual listInboundMessages already enforces all gates.
-- [ ] Render account-specific actionable recovery feedback on results page and relevant account UI. Existing captured contacts remain usable. UI must not describe disconnected accounts as currently progressing.
-- [ ] Automatic mode bypasses legacy lifetime max_ai_conversation_turns cap only; manual mode and genuine handoffs/guards remain. Test more than six real simulated inbound rounds, repeated polling/restart, eventual phone/WeChat capture, no duplicate sends, refusal and unknown send-outcome suppression.
-- [ ] Run focused tests, typecheck, full npm test and frontend build if affected; record exact counts and limitations. Self-review, commit only task-owned files, write implementation report.
+- [x] Read spec, binding contracts and implementation. Pin classification, backoff/restart and no-dispatch-on-failure failures with tests, run them to establish baseline failures.
+- [x] Implement strict structured identity failure classification only for dedicated own-identity reads. The current known failure carries diagnostic.snapshot.loginVisible=true and ownLinks=0 on /explore; challengeVisible needs review. Ambiguous evidence remains unavailable. No raw diagnostic payloads in UI/logs.
+- [x] Persist account polling health (status, consecutive failures, next attempt, last success and safe reason), preserving checkpoint. Use bounded transient backoff starting at 60 seconds capped at 15 minutes; auth/challenge recovery probes at 15 minutes, plus clear scheduling on verified login. Honor global tick serialization and per-account isolation. Manual explicitly requested polls may bypass waiting, not identity checks.
+- [x] Failed or partial reads must not dispatch pending automatic messages. Successful complete batch updates checkpoint and health, resets backoff, then dispatches. Avoid redundant capabilities-based identity probing where actual listInboundMessages already enforces all gates.
+- [x] Render account-specific actionable recovery feedback on results page and relevant account UI. Existing captured contacts remain usable. UI must not describe disconnected accounts as currently progressing.
+- [x] Automatic mode bypasses legacy lifetime max_ai_conversation_turns cap only; manual mode and genuine handoffs/guards remain. Test more than six real simulated inbound rounds, repeated polling/restart, eventual phone/WeChat capture, no duplicate sends, refusal and unknown send-outcome suppression.
+- [x] Run focused tests, typecheck, full npm test and frontend build if affected; record exact counts and limitations. Self-review, commit only task-owned files, write implementation report.
