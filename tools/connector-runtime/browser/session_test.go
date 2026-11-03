@@ -11,6 +11,7 @@ import (
 	"github.com/xpzouying/xiaohongshu-mcp/accountlock"
 	"github.com/xpzouying/xiaohongshu-mcp/browser/headless"
 	"github.com/xpzouying/xiaohongshu-mcp/cookies"
+	"github.com/xpzouying/xiaohongshu-mcp/sessionidentity"
 )
 
 func TestCandidatePublicationAndVerifiedRotation(t *testing.T) {
@@ -46,6 +47,91 @@ func TestCandidatePublicationAndVerifiedRotation(t *testing.T) {
 			})
 			if (err == nil) != tc.wantSave || (persisted == "candidate") != tc.wantSave {
 				t.Fatalf("publication verdict: %v", err)
+			}
+		})
+	}
+}
+
+func TestRenewalRetriesOnlyIncompleteEvidence(t *testing.T) {
+	const own = "111111111111111111111111"
+	const other = "222222222222222222222222"
+	prior := cookies.Binding{UID: own, Site: "rednote"}
+	incomplete := sessionidentity.ErrIncompletePage
+	publishErr := errors.New("publication failed")
+	type verdict struct {
+		uid string
+		err error
+	}
+	for _, tc := range []struct {
+		name, site    string
+		results       []verdict
+		cancelAfter   int
+		deadline      time.Duration
+		publishErr    error
+		wantCalls     int
+		wantPublished bool
+	}{
+		{name: "recovers and publishes only the second jar", results: []verdict{{own, incomplete}, {own, nil}}, wantCalls: 2, wantPublished: true},
+		{name: "second incomplete result exhausts retry", results: []verdict{{own, incomplete}, {own, incomplete}}, wantCalls: 2},
+		{name: "logout", results: []verdict{{"", &sessionidentity.EvidenceError{State: sessionidentity.LoggedOut}}}, wantCalls: 1},
+		{name: "challenge", results: []verdict{{"", &sessionidentity.EvidenceError{State: sessionidentity.Challenge}}}, wantCalls: 1},
+		{name: "other account", results: []verdict{{other, nil}}, wantCalls: 1},
+		{name: "wrong page origin", results: []verdict{{"", errors.New("identity origin mismatch")}}, wantCalls: 1},
+		{name: "similar error text is not proof", results: []verdict{{"", errors.New(incomplete.Error())}}, wantCalls: 1},
+		{name: "wrong bound site", site: "mainland"},
+		{name: "publication error is terminal", results: []verdict{{own, nil}}, wantCalls: 1, publishErr: publishErr},
+		{name: "deadline already expired", deadline: -time.Second},
+		{name: "only cleanup time remains", results: []verdict{{"", incomplete}}, deadline: sessionPageCloseReserve / 2, wantCalls: 1},
+		{name: "canceled before second attempt", results: []verdict{{"", incomplete}}, cancelAfter: 1, wantCalls: 1},
+		{name: "canceled while second attempt was in flight", results: []verdict{{"", incomplete}, {own, nil}}, cancelAfter: 2, wantCalls: 2},
+		{name: "verification deadline error is terminal", results: []verdict{{"", context.DeadlineExceeded}}, wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deadline := tc.deadline
+			if deadline == 0 {
+				deadline = SessionEvidenceBudget
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), deadline)
+			defer cancel()
+			site := tc.site
+			if site == "" {
+				site = prior.Site
+			}
+			calls, saves, snapshot := 0, 0, "old"
+			err := renewCandidate(ctx, prior, own, site, func() (string, []byte, error) {
+				calls++
+				if calls > len(tc.results) {
+					t.Fatalf("unexpected verification attempt %d", calls)
+				}
+				if tc.cancelAfter == calls {
+					cancel()
+				}
+				jar := "first"
+				if calls == 2 {
+					jar = "second"
+				}
+				result := tc.results[calls-1]
+				return result.uid, []byte(jar), result.err
+			}, func(jar []byte, binding cookies.Binding) error {
+				saves++
+				if binding != prior {
+					t.Fatal("renewal changed the bound account or site")
+				}
+				if tc.publishErr != nil {
+					return tc.publishErr
+				}
+				snapshot = string(jar)
+				return nil
+			})
+			wantSaves := 0
+			if tc.wantPublished || tc.publishErr != nil {
+				wantSaves = 1
+			}
+			if calls != tc.wantCalls || saves != wantSaves || (err == nil) != tc.wantPublished {
+				t.Fatalf("renewal attempts=%d saves=%d error=%v", calls, saves, err)
+			}
+			if tc.wantPublished && snapshot != "second" || !tc.wantPublished && snapshot != "old" {
+				t.Fatalf("unexpected snapshot: %q", snapshot)
 			}
 		})
 	}
@@ -113,7 +199,11 @@ func TestHelperWorkDeadlineReservesCleanupTime(t *testing.T) {
 	defer cancel()
 	workDeadline, _ := work.Deadline()
 	hardDeadline, _ := lifetime.Deadline()
-	// One primary renewal, two launcher closes, and all sender tabs.
+	// The shared renewal window and helper reserve may not grow with retry.
+	if SessionEvidenceBudget != 35*time.Second || hardDeadline.Sub(workDeadline) != 51*time.Second {
+		t.Fatal("renewal changed the evidence budget or watchdog reserve")
+	}
+	// One renewal window, two launcher closes, and all sender tabs.
 	minimum := SessionEvidenceBudget + cookieReadBudget + 2*browserCloseBudget + 3*pageCloseBudget
 	if hardDeadline.Sub(workDeadline) <= minimum || work.Err() != nil {
 		t.Fatal("work did not reserve time for cleanup")

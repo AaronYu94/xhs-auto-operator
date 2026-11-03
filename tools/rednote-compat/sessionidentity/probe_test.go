@@ -2,10 +2,84 @@ package sessionidentity
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 )
+
+func TestIncompleteIdentityRequiresTrustedUnambiguousProjection(t *testing.T) {
+	good := identityFailureSnapshot{ReadyState: "interactive", Origin: "https://www.rednote.com", PathKind: "explore", RouteShape: "/"}
+	for _, tc := range []struct {
+		name       string
+		change     func(*identityFailureSnapshot)
+		raw        func(string) string
+		linkResult string
+		linkErr    error
+		wantRetry  bool
+		wantState  State
+	}{
+		{name: "observed interactive page", wantRetry: true},
+		{name: "still loading", change: func(s *identityFailureSnapshot) { s.ReadyState = "loading" }, wantRetry: true},
+		{name: "complete but empty", change: func(s *identityFailureSnapshot) { s.ReadyState = "complete" }},
+		{name: "confirmed logout", change: func(s *identityFailureSnapshot) { s.ReadyState = "complete"; s.LoginVisible = true }, wantState: LoggedOut},
+		{name: "confirmed challenge", change: func(s *identityFailureSnapshot) { s.ReadyState = "complete"; s.ChallengeVisible = true }, wantState: Challenge},
+		{name: "visible login while loading", change: func(s *identityFailureSnapshot) { s.LoginVisible = true }},
+		{name: "visible challenge while loading", change: func(s *identityFailureSnapshot) { s.ChallengeVisible = true }},
+		{name: "visible error", change: func(s *identityFailureSnapshot) { s.ErrorVisible = true }},
+		{name: "wrong origin", change: func(s *identityFailureSnapshot) { s.Origin = "https://www.xiaohongshu.com" }},
+		{name: "unexpected route", change: func(s *identityFailureSnapshot) { s.RouteShape = "/login" }},
+		{name: "conflicting links", change: func(s *identityFailureSnapshot) { s.OwnLinks = 2; s.UniqueOwnUIDs = 2 }},
+		{name: "foreign link", change: func(s *identityFailureSnapshot) { s.ForeignLinks = 1 }},
+		{name: "malformed negative count", change: func(s *identityFailureSnapshot) { s.OwnLinks = -1 }},
+		{name: "missing flag", raw: func(s string) string { return strings.Replace(s, `,"loginVisible":false`, "", 1) }},
+		{name: "null flag", raw: func(s string) string {
+			return strings.Replace(s, `"challengeVisible":false`, `"challengeVisible":null`, 1)
+		}},
+		{name: "invalid projection", raw: func(string) string { return "invalid" }},
+		{name: "prior transport error", linkErr: errors.New("transport failure")},
+		{name: "prior conflicting links", linkResult: "conflicting-own-links"},
+		{name: "prior wrong origin", linkResult: "unexpected-origin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := good
+			if tc.change != nil {
+				tc.change(&snapshot)
+			}
+			wantState := tc.wantState
+			if wantState == "" {
+				wantState = Unknown
+			}
+			reads := 0
+			_, err := readMyIdentity(context.Background(), good.Origin+"/", func(string) error { return nil }, func(script string, args ...any) (string, error) {
+				switch script {
+				case LinkScript:
+					reads++
+					if reads == 1 {
+						return tc.linkResult, tc.linkErr
+					}
+					return "", nil
+				case identityFailureScript:
+					raw, err := json.Marshal(snapshot)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.raw != nil {
+						return tc.raw(string(raw)), nil
+					}
+					return string(raw), nil
+				default:
+					t.Fatal("unexpected identity read")
+					return "", nil
+				}
+			}, func(context.Context) error { return nil })
+			if err == nil || errors.Is(err, ErrIncompletePage) != tc.wantRetry || FailureState(err) != wantState {
+				t.Fatalf("retry=%t state=%s error=%v", errors.Is(err, ErrIncompletePage), FailureState(err), err)
+			}
+		})
+	}
+}
 
 const testIdentityUID = "5a5ad21f4eacab4fe4b19852"
 const testIdentityOrigin = "https://www.xiaohongshu.com/explore"

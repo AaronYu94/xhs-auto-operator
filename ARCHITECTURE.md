@@ -1536,7 +1536,10 @@ verified snapshot. Rednote tool restrictions are rechecked under browser ownersh
 Ordinary browser operations compare the account's cookie jar to its initial state. A changed jar can be saved
 only after the same trusted, fresh own-identity evidence matches the bound UID and site under the current lease.
 Cookie reads, refresh tab creation and cleanup have a deadline. A changed jar gets the same 35-second evidence
-budget as the dedicated identity probe, including its own-profile fallback. DM helpers reserve time for renewal,
+budget as the dedicated identity probe, including its own-profile fallback. Renewal may use one second fresh
+verification tab within that same deadline after the first tab has closed, only if the probe found a still-loading
+home/feed page on the expected site with empty own-link reads and no login, challenge or error evidence.
+An unsuccessful attempt cannot publish cookies. DM helpers reserve time for renewal,
 page and browser cleanup inside their configured watchdog and refuse to open a browser if the remaining budget
 cannot cover it. Late browser results cannot publish a snapshot or release an operation lease.
 Explicit logout owns the same lease and atomically clears the jar and UID while preserving site policy. A closed

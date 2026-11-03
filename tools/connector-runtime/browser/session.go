@@ -120,6 +120,9 @@ func checkedCandidate(ctx context.Context, prior cookies.Binding, expected, site
 		}
 		expected = prior.UID
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	uid, jar, err := verify()
 	if err != nil {
 		return err
@@ -133,11 +136,51 @@ func checkedCandidate(ctx context.Context, prior cookies.Binding, expected, site
 	return save(jar, cookies.Binding{UID: uid, Site: site})
 }
 
+const sessionPageCloseReserve = pageCloseBudget + 200*time.Millisecond
+
+func renewCandidate(ctx context.Context, prior cookies.Binding, expected, site string, verify func() (string, []byte, error), save func([]byte, cookies.Binding) error) error {
+	if prior.UID == "" || prior.Site != site {
+		return errors.New("configured site does not match the saved session")
+	}
+	retried := false
+	err := checkedCandidate(ctx, prior, expected, site, func() (string, []byte, error) {
+		uid, jar, err := verify()
+		if !errors.Is(err, sessionidentity.ErrIncompletePage) {
+			return uid, jar, err
+		}
+		if err := ctx.Err(); err != nil {
+			return "", nil, err
+		}
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= sessionPageCloseReserve {
+			return "", nil, err
+		}
+		retried = true
+		logrus.Info("connector session refresh: verification retry")
+		return verify()
+	}, save)
+	if retried {
+		if err == nil {
+			logrus.Info("connector session refresh: verification recovered")
+		} else {
+			logrus.Warn("connector session refresh: verification retry exhausted")
+		}
+	}
+	return err
+}
+
 // PublishSession stages login in the running browser, independently verifies a
 // fresh page, and only then publishes the browser's verified cookie snapshot.
 func (b *Browser) PublishSession(ctx context.Context, expected, site string) error {
+	return b.publishSession(ctx, expected, site, false)
+}
+
+func (b *Browser) publishSession(ctx context.Context, expected, site string, renewal bool) error {
 	store := b.SessionStore()
-	return checkedCandidate(ctx, store.Binding(), expected, site, func() (string, []byte, error) {
+	publish := checkedCandidate
+	if renewal {
+		publish = renewCandidate
+	}
+	return publish(ctx, store.Binding(), expected, site, func() (string, []byte, error) {
 		data, jar, err := b.sessionEvidence(ctx, site)
 		uid, _ := data["userId"].(string)
 		return uid, jar, err
@@ -169,7 +212,7 @@ func (b *Browser) readSessionPage(ctx context.Context, site string) (data map[st
 	probeCtx := ctx
 	if deadline, ok := ctx.Deadline(); ok {
 		var cancel context.CancelFunc
-		probeCtx, cancel = context.WithDeadline(ctx, deadline.Add(-pageCloseBudget-200*time.Millisecond))
+		probeCtx, cancel = context.WithDeadline(ctx, deadline.Add(-sessionPageCloseReserve))
 		defer cancel()
 	}
 	p, err := b.Browser.NewPageContext(probeCtx)
@@ -181,6 +224,11 @@ func (b *Browser) readSessionPage(ctx context.Context, site string) (data map[st
 				// The verified identity and jar came from the fresh page.
 				// Closing Chromium still owns the lease and proves cleanup.
 				logrus.Error(sessionStage("page-close", closeErr))
+				// A retry requires a completed first attempt, including its
+				// tab cleanup. Leave uncertain cleanup to browser shutdown.
+				if errors.Is(err, sessionidentity.ErrIncompletePage) {
+					err = sessionStage("page-close", closeErr)
+				}
 			}
 		}()
 	}
@@ -188,6 +236,9 @@ func (b *Browser) readSessionPage(ctx context.Context, site string) (data map[st
 		return nil, nil, sessionStage("page-open", err)
 	}
 	data, err = sessionidentity.Read(probeCtx, p, origin)
+	if probeCtx.Err() != nil {
+		return nil, nil, sessionStage("identity", probeCtx.Err())
+	}
 	if err != nil {
 		return nil, nil, sessionStage("identity", err)
 	}
@@ -250,7 +301,7 @@ func (b *Browser) refreshSession(ctx context.Context) {
 	}
 	probeCtx, stop := context.WithTimeout(ctx, SessionEvidenceBudget)
 	defer stop()
-	if err := b.PublishSession(probeCtx, b.refreshBinding.UID, b.refreshBinding.Site); err != nil {
+	if err := b.publishSession(probeCtx, b.refreshBinding.UID, b.refreshBinding.Site, true); err != nil {
 		logrus.Error("connector session refresh: same-account publication did not complete")
 		logrus.Error(sessionStage("refresh", err))
 	}

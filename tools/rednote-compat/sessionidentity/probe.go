@@ -5,18 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/go-rod/rod"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/go-rod/rod"
 )
 
 // The signed-in navigation identifies the account, including accounts with zero notes.
-const LinkScript = `() => {
- if (!['https://www.rednote.com','https://www.xiaohongshu.com'].includes(location.origin)) return '';
+const LinkScript = `(expected) => {
+ if(expected&&location.href!=='about:blank'&&location.origin!==new URL(expected).origin)return 'unexpected-origin';
+ if(!['https://www.rednote.com','https://www.xiaohongshu.com'].includes(location.origin))return '';
  const links=[...document.querySelectorAll('.main-container .user a[href]')].filter(a=>a.textContent.trim()==='我').map(a=>new URL(a.href));
- if(!links.length||links.some(u=>u.origin!==location.origin||!/^\/user\/profile\/[a-f0-9]{24}\/?$/.test(u.pathname)||u.pathname.replace(/\/$/,'')!==links[0].pathname.replace(/\/$/,'')))return '';
+ if(!links.length)return '';
+ if(links.some(u=>u.origin!==location.origin||!/^\/user\/profile\/[a-f0-9]{24}\/?$/.test(u.pathname)||u.pathname.replace(/\/$/,'')!==links[0].pathname.replace(/\/$/,'')))return expected?'conflicting-own-links':'';
  return links[0].href;
 }`
 const identityBasicScript = `(expected, currentUserOnly = false) => {
@@ -46,6 +49,8 @@ const identityBasicScript = `(expected, currentUserOnly = false) => {
 }`
 
 var identityPath = regexp.MustCompile(`^/user/profile/([a-f0-9]{24})/?$`)
+
+const linkReadLimit = 40
 
 // Failure-only projection: never return URLs, UIDs, page state or error text.
 const identityFailureScript = `() => {
@@ -109,6 +114,7 @@ func identityUnavailable(reason string, counts map[string]int, eval func(string,
 		Snapshot      *identityFailureSnapshot `json:"snapshot,omitempty"`
 		SnapshotError string                   `json:"snapshotError,omitempty"`
 	}{Counts: counts}
+	state, incomplete := Unknown, false
 	raw, err := eval(identityFailureScript)
 	if err != nil {
 		diagnostic.SnapshotError = identityErrorCategory(err)
@@ -117,6 +123,13 @@ func identityUnavailable(reason string, counts map[string]int, eval func(string,
 		if json.Unmarshal([]byte(raw), &snapshot) != nil {
 			diagnostic.SnapshotError = "invalid_projection"
 		} else {
+			if len(origins) == 1 {
+				if u, err := url.Parse(origins[0]); err == nil {
+					expected := u.Scheme + "://" + u.Host
+					state = classify(snapshot, expected)
+					incomplete = isIncompleteSnapshot(raw, snapshot, counts, expected)
+				}
+			}
 			// Constrain even the failure projection before putting it in an MCP error.
 			if snapshot.ReadyState != "loading" && snapshot.ReadyState != "interactive" && snapshot.ReadyState != "complete" {
 				snapshot.ReadyState = "unknown"
@@ -140,14 +153,33 @@ func identityUnavailable(reason string, counts map[string]int, eval func(string,
 		}
 	}
 	data, _ := json.Marshal(diagnostic)
-	state := Unknown
-	if diagnostic.Snapshot != nil && len(origins) == 1 {
-		u, e := url.Parse(origins[0])
-		if e == nil {
-			state = classify(*diagnostic.Snapshot, u.Scheme+"://"+u.Host)
+	return &EvidenceError{State: state, incomplete: incomplete, detail: fmt.Sprintf("%s (diagnostic=%s)", reason, data)}
+}
+
+func isIncompleteSnapshot(raw string, s identityFailureSnapshot, counts map[string]int, expected string) bool {
+	// Only the initial own-link poll may show this failure. A complete
+	// document, unexpected route, any observed link or CDP error, and any
+	// sign of login, challenge, or an error page all stay ineligible.
+	if (expected != "https://www.rednote.com" && expected != "https://www.xiaohongshu.com") ||
+		s.Origin != expected || s.ReadyState != "loading" && s.ReadyState != "interactive" ||
+		s.PathKind != "explore" || s.RouteShape != "/" && s.RouteShape != "/explore" ||
+		s.LoginVisible || s.ChallengeVisible || s.ErrorVisible ||
+		s.OwnLinks != 0 || s.UniqueOwnUIDs != 0 || s.ForeignLinks != 0 || s.InvalidLinks != 0 ||
+		counts["link_reads"] != linkReadLimit || counts["link_empty"] != linkReadLimit || len(counts) != 2 {
+		return false
+	}
+	// The diagnostic struct tolerates missing fields for display. For retry
+	// eligibility a missing or null field is not evidence of absence.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &fields) != nil {
+		return false
+	}
+	for _, key := range []string{"readyState", "origin", "pathKind", "routeShape", "loginVisible", "challengeVisible", "errorVisible", "ownLinks", "uniqueOwnUIDs", "foreignLinks", "invalidLinks"} {
+		if len(fields[key]) == 0 || string(fields[key]) == "null" {
+			return false
 		}
 	}
-	return &EvidenceError{State: state, detail: fmt.Sprintf("%s (diagnostic=%s)", reason, data)}
+	return true
 }
 
 func UID(link, origin string) (string, error) {
@@ -197,8 +229,8 @@ func readMyIdentity(ctx context.Context, origin string, navigate func(string) er
 		}
 		return r, err
 	}
-	for i := 0; i < 40; i++ {
-		r, err := read("link", LinkScript)
+	for i := 0; i < linkReadLimit; i++ {
+		r, err := read("link", LinkScript, origin)
 		link = ""
 		if err == nil {
 			link = r
@@ -267,11 +299,21 @@ const (
 )
 
 type EvidenceError struct {
-	State  State
-	detail string
+	State      State
+	incomplete bool
+	detail     string
 }
 
 func (e *EvidenceError) Error() string { return e.detail }
+
+// ErrIncompletePage matches positive evidence that the initial page was
+// still loading. It does not classify the account's authentication state.
+var ErrIncompletePage = errors.New("identity page still loading")
+
+func (e *EvidenceError) Is(target error) bool {
+	return target == ErrIncompletePage && e.incomplete
+}
+
 func FailureState(err error) State {
 	var evidence *EvidenceError
 	if errors.As(err, &evidence) {
