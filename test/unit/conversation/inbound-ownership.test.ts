@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { resolveKnownInboxPeers, resolvePriorityInboxPeers } from '../../../src/app/bootstrap.ts';
 import { it } from 'node:test';
 import type { XhsProvider } from '../../../src/providers/xhs/types.ts';
 import { assignInboundReceiver, getActiveAssignment } from '../../../src/skills/acquisition/account-assignment/index.ts';
 import { automaticMessageEligibility, dispatchAutomaticMessages } from '../../../src/skills/sales/automatic-messages.ts';
 import { pollInbox, processInboundMessage } from '../../../src/skills/sales/conversation/index.ts';
-import { createWorld, setDealerSetting } from '../outreach/helpers.ts';
+import { createWorld, seedSignalLead, setDealerSetting } from '../outreach/helpers.ts';
 import { seedAssignment, seedLead, seedOutreach, seedSuppression } from '../../helpers/fixtures.ts';
 
 const QUESTION = '我想了解宝马i3，35L现在什么价？';
@@ -260,4 +261,41 @@ it('durable baseline evidence blocks later receiver and automatic outreach autho
   assert.match(eligibility.reason, /首次读取的历史来信/);
   await dispatchAutomaticMessages(w.ctx, w.accountId);
   assert.equal(w.sim.sentMessages().length, 0);
+});
+
+
+it('active inbox scope excludes imported historical conversations and retains pending recent replies', async () => {
+  const w = setup();
+  const old = await processInboundMessage(w.ctx, { ...w.input, platform_user_id: 'historical-scope', history_baseline: true }, { deferAutomaticDispatch: true });
+  const fresh = await processInboundMessage(w.ctx, { ...w.input, platform_user_id: 'active-scope', provider_message_id: 'active-message' }, { deferAutomaticDispatch: true });
+  const cutoff = w.ctx.automaticMessaging!.cutover_at!;
+  assert.deepEqual(resolveKnownInboxPeers(w.ctx.db, w.accountId).sort(), [old.lead.platform_user_id, fresh.lead.platform_user_id].sort());
+  assert.deepEqual(resolvePriorityInboxPeers(w.ctx.db, w.accountId, w.ctx.clock.now(), cutoff), [fresh.lead.platform_user_id]);
+  w.ctx.clock.advance({ minutes: 10 });
+  assert.deepEqual(resolvePriorityInboxPeers(w.ctx.db, w.accountId, w.ctx.clock.now(), cutoff), [fresh.lead.platform_user_id], 'pending response retains freshness capacity after five minutes');
+  assert.ok(fresh.reply_draft);
+  w.ctx.db.table('conversation_messages').update(fresh.reply_draft.id, { status: 'sent_manually' });
+  assert.deepEqual(resolvePriorityInboxPeers(w.ctx.db, w.accountId, w.ctx.clock.now(), cutoff), []);
+});
+
+
+it('active read capacity includes eligible first-touch outreach but excludes historical, human and disabled drafts', () => {
+  const w = setup();
+  const lead = seedSignalLead(w, { user: 'pending-priority', owner: 'xhs-hz-sales-wang' });
+  const assignment = getActiveAssignment(w.ctx, lead.id)!;
+  const outreach = seedOutreach(w.ctx, { lead_id: lead.id, account_id: w.accountId, assignment_id: assignment.id, status: 'DRAFT' });
+  const cutoff = w.ctx.automaticMessaging!.cutover_at!;
+  const priority = () => resolvePriorityInboxPeers(w.ctx.db, w.accountId, w.ctx.clock.now(), cutoff);
+  assert.deepEqual(priority(), [lead.platform_user_id]);
+  assert.deepEqual(resolvePriorityInboxPeers(w.ctx.db, w.accountId, w.ctx.clock.now()), [], 'default manual mode does not grant outreach priority');
+  w.ctx.db.table('outreach').update(outreach.id, { engine: 'human' });
+  assert.deepEqual(priority(), []);
+  w.ctx.db.table('outreach').update(outreach.id, { engine: 'rules', created_at: cutoff });
+  assert.deepEqual(priority(), []);
+  w.ctx.db.table('outreach').update(outreach.id, { created_at: w.ctx.clock.iso() });
+  w.ctx.db.table('xhs_accounts').update(w.accountId, { outreach_approval_policy: 'DISABLED' });
+  assert.deepEqual(priority(), []);
+  w.ctx.db.table('xhs_accounts').update(w.accountId, { outreach_approval_policy: 'REVIEW_REQUIRED' });
+  w.ctx.db.table('lead_assignments').update(assignment.id, { active: false });
+  assert.deepEqual(priority(), []);
 });

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -26,10 +27,11 @@ type discoveryEvidence struct {
 const maxDiscoveredPeers = 5000
 
 type discoveryMonitor struct {
-	mu    sync.Mutex
-	own   string
-	peers map[string]bool
-	stop  func()
+	mu     sync.Mutex
+	own    string
+	peers  map[string]bool
+	stamps map[string]discoveryStamp
+	stop   func()
 }
 
 func discoveryEndpoint(raw string) string {
@@ -51,6 +53,8 @@ func (m *discoveryMonitor) observe(endpoint string, raw []byte) {
 			Chats []struct {
 				Own  string `json:"user_id"`
 				Peer string `json:"chat_user_id"`
+				Max  *int64 `json:"max_store_id"`
+				Last *int64 `json:"last_msg_time"`
 			} `json:"chats"`
 			Users []struct {
 				Peer  string `json:"user_id"`
@@ -73,6 +77,17 @@ func (m *discoveryMonitor) observe(endpoint string, raw []byte) {
 		for _, row := range r.Data.Chats {
 			if row.Own == m.own {
 				add(row.Peer)
+				if m.stamps == nil {
+					m.stamps = map[string]discoveryStamp{}
+				}
+				if row.Max != nil && *row.Max >= 0 && row.Last != nil && *row.Last >= 0 {
+					rank := int64(0)
+					if at, ok := verifiedPlatformTime(*row.Last, time.Now().UTC()); ok {
+						parsed, _ := time.Parse(time.RFC3339Nano, at)
+						rank = parsed.UnixMilli()
+					}
+					m.stamps[row.Peer] = discoveryStamp{Signature: strconv.FormatInt(*row.Max, 10) + ":" + strconv.FormatInt(*row.Last, 10), Rank: rank}
+				}
 			}
 		}
 	case "/api/sns/v1/im/web/get_recent_chats":
@@ -218,25 +233,18 @@ func discoverPeers(ctx context.Context, page *rod.Page, state *cache, cpath stri
 	}
 	candidates = append(candidates, finalPeers...)
 	candidates = append(candidates, monitor.candidates()...)
-	mergeDiscovered(state, candidates)
+	monitor.mu.Lock()
+	stamps := map[string]discoveryStamp{}
+	for p, s := range monitor.stamps {
+		stamps[p] = s
+	}
+	monitor.mu.Unlock()
+	mergeDiscoveryEvidence(state, candidates, stamps)
 	if e := saveCache(cpath, *state); e != nil {
 		return "unavailable", "discovery cache write failed", nil
 	}
 	return "ok", "", &discoveryEvidence{state.SenderUID, state.DiscoveredPeers, "browser_conversation_list", time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), "unverified"}
 }
 func mergeDiscovered(state *cache, candidates []string) {
-	known := map[string]bool{}
-	for _, p := range state.DiscoveredPeers {
-		known[p] = true
-	}
-	for _, p := range candidates {
-		if uidPattern.MatchString(p) && p != state.SenderUID && len(known) < maxDiscoveredPeers {
-			known[p] = true
-		}
-	}
-	state.DiscoveredPeers = []string{}
-	for p := range known {
-		state.DiscoveredPeers = append(state.DiscoveredPeers, p)
-	}
-	sort.Strings(state.DiscoveredPeers)
+	mergeDiscoveryEvidence(state, candidates, nil)
 }

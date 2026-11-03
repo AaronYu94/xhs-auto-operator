@@ -1608,3 +1608,32 @@ fallback interval. Audit evidence persists baseline/lower-bound and source signa
 automatic outreach and receiver-assignment guards recheck it. Replays do not repeat business effects.
 Existing operator corrections and cross-thread contact evidence cannot be overwritten by undated baseline
 history. None of these changes relax opt-out, ownership, per-peer freshness, receipt or unknown-send guards.
+
+
+### Active, changed-message and backlog inbox capacity (2026-11-03 review fix)
+
+Three-peer live batches reserve one slot each for active business conversations, newly observed/message-changed
+candidates and fair historical backlog. Empty slots are redistributed without duplicate attempts. Active and
+backlog cursors persist independently; attempts advance their lane even on peer-local failure. A failed recent
+attempt leaves the pending queue but remains in ordinary backlog (and active scope when applicable). Limits
+below three rotate lane priority across calls; the production limit remains three.
+
+`DmReadRequest.priorityPeerPlatformUserIds` is optional and must be a subset of known seeds in both transports
+and the helper CLI (`-priority-peer-uid`). `resolvePriorityInboxPeers` keeps recent non-baseline provider inbound
+and current pending replies with post-activation non-baseline source evidence active. Imported historical
+conversations remain known but never become active solely by existing in the database. Eligible pending first-contact
+outreach also receives active capacity when assignment, post-cutover draft/source signal, nonhuman engine and
+non-DISABLED policies agree; baseline signal evidence remains excluded. Other known outreach stays in fair backlog.
+
+The helper queues a peer only on first discovery or changed observed `max_store_id`/`last_msg_time` evidence.
+`update_time` is deliberately excluded because read/status changes can update it. New discovery/change
+generations precede older pending work; within a generation strictly plausible platform last-message time
+orders the queue, so a first page containing 100 old threads and one current arrival visits the current arrival
+promptly. These fields are scheduling hints only: incoming direction, full history and per-message timestamps
+still require their existing independent evidence. Static retained list observations do not renew priority after a read.
+
+At the 5,000-candidate cap, new/changed admissions replace older retained candidates; current-generation
+recency selects among a single oversized batch. This prevents a full historical cache permanently refusing
+new recent or unknown-time candidates. Eviction changes discovery scope only; baseline/history observations
+are retained and known DB peers remain in requested scope. Discovery stays explicitly partial. Finite read
+capacity does not promise five-minute freshness if genuinely active demand itself exceeds available slots.

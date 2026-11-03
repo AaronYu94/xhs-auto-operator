@@ -111,3 +111,15 @@ test('agent accepts empty seeds and retains validated partial discovery and hist
   assert.ok(result.ok && result.messages[0].history_baseline === true);
   assert.equal(result.coverage?.discovery, 'partial_conversation_list');
 });
+
+test('agent carries active priority seeds and rejects priorities outside known scope', async t => {
+  let calls = 0;
+  const { socketPath, req } = await setup(t, { readRunner: async r => {
+    calls++; assert.deepEqual(r.priorityPeerPlatformUserIds, [peer]);
+    return { ok: true, senderPlatformUserId: sender, messages: [] };
+  } });
+  const read = { ...req, accountId: 'one', peerPlatformUserIds: [peer], priorityPeerPlatformUserIds: [peer], since: null };
+  assert.equal((await runDmReadViaAgent(socketPath, read)).ok, true);
+  assert.equal((await runDmReadViaAgent(socketPath, { ...read, priorityPeerPlatformUserIds: ['d'.repeat(24)] })).ok, false);
+  assert.equal(calls, 1);
+});

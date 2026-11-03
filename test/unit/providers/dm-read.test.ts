@@ -121,3 +121,9 @@ test('partial discovery binds unknown peers and baseline evidence without granti
   const forged = { ...parsed, messages: [{ ...message, from_user_id: 'd'.repeat(24) }] };
   assert.equal(validateReaderScope(forged, [peer], sender).ok, false);
 });
+
+test('priority seeds must stay inside known scope before helper execution', async () => {
+  const result = await runDmReadHelper({ helperPath: '/missing', cookiesPath: '/cookies', accountId: account, senderPlatformUserId: sender,
+    peerPlatformUserIds: [peer], priorityPeerPlatformUserIds: ['d'.repeat(24)], since: null, timeoutMs: 100 });
+  assert.ok(!result.ok && /priority/.test(result.reason));
+});

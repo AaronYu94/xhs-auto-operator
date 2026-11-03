@@ -76,6 +76,44 @@ export function resolveKnownInboxPeers(db: Db, internalAccountId: string): strin
   `, internalAccountId).map((row) => row.platform_user_id);
 }
 
+/** Historical conversations remain known, but do not consume the active read slot. */
+export function resolvePriorityInboxPeers(db: Db, internalAccountId: string, now: Date, cutoff?: string): string[] {
+  const recent = new Date(now.getTime() - 5 * 60_000).toISOString();
+  const pendingSince = cutoff ?? recent;
+  const conversations = db.all<{ platform_user_id: string }>(`
+    SELECT DISTINCT l.platform_user_id FROM conversations c
+    JOIN xhs_accounts a ON a.id=c.account_id
+    JOIN leads l ON l.id=c.lead_id AND l.dealer_id=a.dealer_id
+    JOIN conversation_messages m ON m.id=json_extract(c.memory,'$.latest_message_id') AND m.direction='inbound'
+    JOIN audit_events e ON e.entity_id=m.id AND e.action='conversation.message_received'
+    WHERE c.account_id=? AND c.status<>'closed' AND l.suppressed=0
+      AND json_extract(e.details,'$.source')='provider'
+      AND COALESCE(json_extract(e.details,'$.history_baseline'),0)<>1
+      AND (json_extract(e.details,'$.history_after') IS NULL OR json_extract(e.details,'$.history_after')>?)
+      AND (m.created_at>? OR (m.created_at>? AND EXISTS (
+        SELECT 1 FROM conversation_messages reply WHERE reply.conversation_id=c.id
+          AND reply.direction='outbound' AND reply.status='draft'
+          AND json_extract(reply.grounding,'$.source_message_id')=m.id
+      ))) ORDER BY l.platform_user_id`, internalAccountId, pendingSince, recent, pendingSince).map(row => row.platform_user_id);
+  const outreach = cutoff ? db.all<{ platform_user_id: string }>(`
+    SELECT DISTINCT l.platform_user_id FROM outreach o
+    JOIN xhs_accounts a ON a.id=o.account_id
+    JOIN leads l ON l.id=o.lead_id AND l.dealer_id=a.dealer_id
+    JOIN dealers d ON d.id=l.dealer_id
+    JOIN lead_assignments assignment ON assignment.lead_id=l.id AND assignment.account_id=a.id AND assignment.active=1
+    JOIN lead_signals signal ON signal.id=l.primary_signal_id
+    WHERE o.account_id=? AND o.status IN ('DRAFT','READY_FOR_REVIEW','APPROVED') AND o.engine<>'human'
+      AND o.created_at>? AND signal.created_at>? AND signal.signal_at>?
+      AND l.suppressed=0 AND l.stage NOT IN ('WON','LOST')
+      AND COALESCE(a.outreach_approval_policy,'REVIEW_REQUIRED')<>'DISABLED'
+      AND COALESCE(json_extract(d.settings,'$.outreach_approval_policy'),'REVIEW_REQUIRED')<>'DISABLED'
+      AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.action='conversation.message_received'
+        AND json_extract(e.details,'$.signal_id')=signal.id
+        AND (json_extract(e.details,'$.history_baseline')=1 OR json_extract(e.details,'$.history_after')<=?))
+    ORDER BY l.platform_user_id`, internalAccountId, cutoff, cutoff, cutoff, cutoff).map(row => row.platform_user_id) : [];
+  return [...new Set([...conversations, ...outreach])].sort();
+}
+
 function buildXhsProvider(config: AppConfig, db: Db, clock: Clock): XhsProvider {
   const cfg = config.xhs;
   if (cfg.kind === 'mcp') {
@@ -89,7 +127,15 @@ function buildXhsProvider(config: AppConfig, db: Db, clock: Clock): XhsProvider 
       if (!url) return null;
       return token ? { url, token } : { url };
     };
-    const withResolvers: XhsProviderConfig = { ...cfg, resolveAccount: cfg.resolveAccount ?? resolveAccount, resolveAccountUid: cfg.resolveAccountUid ?? resolveAccountUid, resolveEndpoint: cfg.resolveEndpoint ?? resolveEndpoint, resolveInboxPeers: cfg.resolveInboxPeers ?? ((id) => resolveKnownInboxPeers(db, id)) };
+    const withResolvers: XhsProviderConfig = {
+      ...cfg,
+      resolveAccount: cfg.resolveAccount ?? resolveAccount,
+      resolveAccountUid: cfg.resolveAccountUid ?? resolveAccountUid,
+      resolveEndpoint: cfg.resolveEndpoint ?? resolveEndpoint,
+      resolveInboxPeers: cfg.resolveInboxPeers ?? ((id) => resolveKnownInboxPeers(db, id)),
+      resolvePriorityInboxPeers: cfg.resolvePriorityInboxPeers ?? ((id) => resolvePriorityInboxPeers(db, id, clock.now(),
+        config.automatic_messaging?.enabled ? config.automatic_messaging.cutover_at ?? undefined : undefined)),
+    };
     return createXhsProvider(clock, withResolvers);
   }
   if (cfg.kind === 'simulation') {

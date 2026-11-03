@@ -12,6 +12,8 @@ export interface DmReadRequest {
   senderPlatformUserId: string;
   /** Known customer seeds; authenticated browser discovery may add independently verified peers. */
   peerPlatformUserIds: string[];
+  /** Active business conversations, a validated subset of known seeds. */
+  priorityPeerPlatformUserIds?: string[];
   since: string | null;
   timeoutMs: number;
 }
@@ -93,10 +95,12 @@ export const runDmReadHelper: DmReadRunner = (req) => new Promise((resolve) => {
   if (!Array.isArray(req.peerPlatformUserIds) || req.peerPlatformUserIds.some((uid) => !/^[a-f0-9]{24}$/.test(uid)) || !/^[a-f0-9]{24}$/.test(req.senderPlatformUserId) || !Number.isSafeInteger(req.timeoutMs) || req.timeoutMs < 1 || req.timeoutMs > 2_147_483_647 || !id(req.accountId) || (req.since !== null && !timestamp(req.since))) {
     resolve(failed('Invalid inbox reader request')); return;
   }
+  if (req.priorityPeerPlatformUserIds !== undefined && (!Array.isArray(req.priorityPeerPlatformUserIds) || req.priorityPeerPlatformUserIds.some(peer => !req.peerPlatformUserIds.includes(peer)))) { resolve(failed('Invalid priority inbox scope')); return; }
   const env: NodeJS.ProcessEnv = { ...process.env, COOKIES_PATH: req.cookiesPath, XHS_ACCOUNT_ID: req.accountId };
   delete env.XHS_PROXY; delete env.XHS_FP_SEED;
   const args = ['-account-id', req.accountId, '-sender-uid', req.senderPlatformUserId, '-timeout', connectorTimeoutArg(req.timeoutMs)];
   for (const peer of new Set(req.peerPlatformUserIds)) args.push('-peer-uid', peer);
+  for (const peer of new Set(req.priorityPeerPlatformUserIds ?? [])) args.push('-priority-peer-uid', peer);
   if (req.since !== null) args.push('-since', req.since);
   let settled = false;
   let output = '';

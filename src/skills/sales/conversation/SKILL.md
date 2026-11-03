@@ -247,3 +247,10 @@ assignment, appointment or drafting. Contact/refusal still apply; historical que
 Timestamp-less later StoreIDs carry `history_after`, the prior complete read. Automatic handling requires
 this lower bound strictly after activation, including across restart. Audit evidence links message and
 source signal exclusions so later automatic reply/outreach preparation cannot revive baseline history.
+
+
+Active inbox scheduling distinguishes real current work from imported conversations. The runtime supplies a
+validated subset of known peers with recent non-baseline provider inbound or current post-cutover pending
+replies. Three-peer batches reserve active, newly observed/message-changed and fair backlog capacity, with
+separate durable cursors. Historical lead creation alone never makes a peer active. Discovery metadata is only
+a scheduling hint; message identity/history/cutover verification and per-peer freshness remain unchanged.

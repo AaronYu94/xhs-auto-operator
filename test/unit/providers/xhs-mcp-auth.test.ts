@@ -94,6 +94,7 @@ function setup(
     runDmSend?: DmSendRunner;
     runDmRead?: DmReadRunner;
     resolveInboxPeers?: (internalAccountId: string) => string[];
+    resolvePriorityInboxPeers?: (internalAccountId: string) => string[];
     probePort?: PortProbe;
     fetchImpl?: (inner: typeof fetch) => typeof fetch;
   } = {},
@@ -114,6 +115,7 @@ function setup(
       runDmSend: opts.runDmSend,
       runDmRead: opts.runDmRead,
       resolveInboxPeers: opts.resolveInboxPeers ?? (() => ['5a5ad21f4eacab4fe4b19852']),
+      resolvePriorityInboxPeers: opts.resolvePriorityInboxPeers,
     },
   );
   return { clock, net, provider };
@@ -1212,10 +1214,12 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
     const f = fixture();
     const { provider } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, {
       resolveInboxPeers: (id) => { assert.equal(id, 'acc_internal'); return ['5a5ad21f4eacab4fe4b19852', '5a5ad21f4eacab4fe4b19852']; },
+      resolvePriorityInboxPeers: (id) => { assert.equal(id, 'acc_internal'); return ['5a5ad21f4eacab4fe4b19852']; },
       cfg: { dm_reader: f.cfg }, resolveAccount: (id) => id === 'acc_internal' ? 'xhs-hz-i3' : null,
       runDmRead: async (req) => {
         assert.equal(req.accountId, 'xhs-hz-i3'); assert.equal(req.senderPlatformUserId, '687f3220000000001d00a4e4');
         assert.deepEqual(req.peerPlatformUserIds, ['5a5ad21f4eacab4fe4b19852']);
+        assert.deepEqual(req.priorityPeerPlatformUserIds, ['5a5ad21f4eacab4fe4b19852']);
         return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', coverage: { requested_peer_ids: ['5a5ad21f4eacab4fe4b19852'], checked_peer_ids: ['5a5ad21f4eacab4fe4b19852'], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' }, messages: [{ account_id: req.accountId, provider_message_id: 'msg-platform-123', from_user_id: '5a5ad21f4eacab4fe4b19852', from_nickname: null, content: '你好', sent_at: '2026-11-02T12:00:00.000Z' }] };
       },
     });

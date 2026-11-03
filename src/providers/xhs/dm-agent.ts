@@ -47,6 +47,7 @@ async function validate(value: unknown, options: DmAgentOptions): Promise<{ enve
     const r = e.request as DmReadRequest;
     if (typeof r.accountId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_:.-]{0,255}$/.test(r.accountId)
       || !Array.isArray(r.peerPlatformUserIds) || r.peerPlatformUserIds.length > 1000 || !r.peerPlatformUserIds.every(uid)
+      || (r.priorityPeerPlatformUserIds !== undefined && (!Array.isArray(r.priorityPeerPlatformUserIds) || r.priorityPeerPlatformUserIds.some(peer => !r.peerPlatformUserIds.includes(peer))))
       || (r.since !== null && (typeof r.since !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(r.since) || !Number.isFinite(Date.parse(r.since))))) throw new Error('Invalid read');
   }
   return { envelope: e, instance };

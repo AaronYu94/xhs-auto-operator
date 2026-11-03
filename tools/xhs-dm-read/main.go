@@ -55,15 +55,20 @@ type coverage struct {
 	DiscoveryEvidence *discoveryEvidence `json:"discovery_evidence,omitempty"`
 }
 type cache struct {
-	DiscoveredPeers []string          `json:"discovered_peers,omitempty"`
-	DiscoveryOffset float64           `json:"discovery_offset,omitempty"`
-	Baselines       map[string]int64  `json:"history_baselines,omitempty"`
-	LastReads       map[string]string `json:"last_complete_reads,omitempty"`
-	NextPeer        string            `json:"next_peer,omitempty"`
-	Version         int               `json:"version"`
-	AccountID       string            `json:"account_id"`
-	SenderUID       string            `json:"sender_user_id"`
-	Messages        []message         `json:"messages"`
+	NextActive          string                    `json:"next_active,omitempty"`
+	NextLane            int                       `json:"next_lane,omitempty"`
+	DiscoveryGeneration int64                     `json:"discovery_generation,omitempty"`
+	DiscoveryStamps     map[string]discoveryStamp `json:"discovery_stamps,omitempty"`
+	PendingRecent       map[string]discoveryStamp `json:"pending_recent,omitempty"`
+	DiscoveredPeers     []string                  `json:"discovered_peers,omitempty"`
+	DiscoveryOffset     float64                   `json:"discovery_offset,omitempty"`
+	Baselines           map[string]int64          `json:"history_baselines,omitempty"`
+	LastReads           map[string]string         `json:"last_complete_reads,omitempty"`
+	NextPeer            string                    `json:"next_peer,omitempty"`
+	Version             int                       `json:"version"`
+	AccountID           string                    `json:"account_id"`
+	SenderUID           string                    `json:"sender_user_id"`
+	Messages            []message                 `json:"messages"`
 }
 type domMessage struct{ ID, Content, Direction string }
 type snapshot struct {
@@ -98,7 +103,8 @@ func main() {
 	sinceArg := flag.String("since", "", "inclusive UTC RFC3339 observation watermark")
 	timeout := flag.Duration("timeout", 60*time.Second, "overall timeout")
 	headless := flag.Bool("headless", true, "run headless")
-	var targets peers
+	var targets, priority peers
+	flag.Var(&priority, "priority-peer-uid", "active known peer (repeatable)")
 	flag.Var(&targets, "peer-uid", "known-contact peer scope (repeatable)")
 	flag.Parse()
 	out := result{Version: 1, AccountID: *account, SenderUID: *sender, Status: "unavailable", Messages: []message{}}
@@ -155,6 +161,19 @@ func main() {
 		return
 	}
 	page.MustSetViewport(1440, 900, 1, false)
+	for _, p := range priority {
+		found := false
+		for _, known := range targets {
+			if p == known {
+				found = true
+				break
+			}
+		}
+		if !found {
+			out.Reason = "priority peer outside known scope"
+			return
+		}
+	}
 	discoveryStatus, discoveryReason, discovered := discoverPeers(ctx, page, &state, cpath)
 	if discoveryStatus != "ok" {
 		out.Status, out.Reason = discoveryStatus, discoveryReason
@@ -175,7 +194,7 @@ func main() {
 				return "unavailable", "inbox read deadline reached", failureAccount
 			}
 			return scanPeer(ctx, page, &state, peer)
-		}, time.Now)
+		}, time.Now, priority)
 	if out.Coverage != nil {
 		out.Coverage.Discovery = "partial_conversation_list"
 		out.Coverage.DiscoveryEvidence = discovered
@@ -205,16 +224,28 @@ func coverageForPoll(status string, scope failureScope, targets, batch []string,
 // Persist the fair cursor and all verified observations before returning coverage.
 // A peer-local failure cannot block another selected peer. An account-wide
 // failure discards current freshness but still keeps durable observations.
-func pollBatch(state *cache, targets []string, since time.Time, cpath string, limit int, scan func(string) (string, string, failureScope), now func() time.Time) (string, string, []message, *coverage) {
+func pollBatch(state *cache, targets []string, since time.Time, cpath string, limit int, scan func(string) (string, string, failureScope), now func() time.Time, priority ...[]string) (string, string, []message, *coverage) {
 	batch := selectBatch(targets, state.NextPeer, limit)
+	selected := []scheduledPeer{}
+	if len(priority) > 0 {
+		selected = selectScheduledBatch(state, targets, priority[0], limit)
+		batch = []string{}
+		for _, item := range selected {
+			batch = append(batch, item.peer)
+		}
+	}
 	if len(batch) == 0 {
 		return "unavailable", "no verified conversation candidates; inbox discovery remains partial", nil, nil
 	}
 	out := &coverage{Requested: targets, Checked: []string{}, Failed: []string{}, Discovery: "known_peers_only", PeerCheckedAt: map[string]string{}}
 	reason := "incomplete peer history"
-	for _, peer := range batch {
+	for index, peer := range batch {
 		status, detail, scope := scan(peer)
-		advancePeer(state, targets, peer)
+		if len(priority) > 0 {
+			advanceScheduled(state, targets, priority[0], selected[index])
+		} else {
+			advancePeer(state, targets, peer)
+		}
 		if err := saveCache(cpath, *state); err != nil {
 			return "unavailable", "observation/rotation cache write failed", nil, nil
 		}
@@ -610,12 +641,19 @@ func loadCache(path, account, sender string) (cache, error) {
 	if json.Unmarshal(raw, &c) != nil || (c.Version != 1 && c.Version != 2 && c.Version != 3) || c.AccountID != account || c.SenderUID != sender {
 		return c, errors.New("observation cache identity/schema mismatch")
 	}
-	if len(c.DiscoveredPeers) > maxDiscoveredPeers || c.DiscoveryOffset < 0 || c.DiscoveryOffset > 1e9 {
+	if c.NextLane < 0 || c.NextLane > 2 || c.DiscoveryGeneration < 0 || len(c.DiscoveryStamps) > maxDiscoveredPeers || len(c.PendingRecent) > maxDiscoveredPeers || len(c.DiscoveredPeers) > maxDiscoveredPeers || c.DiscoveryOffset < 0 || c.DiscoveryOffset > 1e9 {
 		return c, errors.New("invalid discovery cache")
 	}
 	for _, peer := range c.DiscoveredPeers {
 		if !uidPattern.MatchString(peer) || peer == sender {
 			return c, errors.New("invalid discovery peer")
+		}
+	}
+	for _, entries := range []map[string]discoveryStamp{c.DiscoveryStamps, c.PendingRecent} {
+		for peer, stamp := range entries {
+			if !uidPattern.MatchString(peer) || peer == sender || stamp.Generation < 0 || stamp.Rank < 0 {
+				return c, errors.New("invalid discovery priority cache")
+			}
 		}
 	}
 	for peer, baseline := range c.Baselines {

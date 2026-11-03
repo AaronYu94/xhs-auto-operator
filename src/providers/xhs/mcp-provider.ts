@@ -181,6 +181,7 @@ export interface McpProviderOptions {
   runDmRead?: DmReadRunner;
   /** Internal account id → known contacted customer UIDs; absent means an empty scope. */
   resolveInboxPeers?: (internalAccountId: string) => string[];
+  resolvePriorityInboxPeers?: (internalAccountId: string) => string[];
   /** checks whether a port is free (tests inject a fake) */
   probePort?: PortProbe;
   /** internal account id → platform account id (bootstrap passes a DB lookup); default identity */
@@ -774,6 +775,7 @@ export class McpXhsProvider implements XhsProvider {
   private readonly runDmSend: DmSendRunner;
   private readonly runDmRead: DmReadRunner;
   private readonly resolveInboxPeers: (internalAccountId: string) => string[];
+  private readonly resolvePriorityInboxPeers: (internalAccountId: string) => string[];
   private readonly probePort: PortProbe;
   /** instance name → the start in flight (a second click waits for the first instead of starting a second process) */
   private readonly localStarts = new Map<string, Promise<ProviderResult<XhsLocalInstance>>>();
@@ -844,6 +846,7 @@ export class McpXhsProvider implements XhsProvider {
     this.runDmSend = options.runDmSend ?? (this.cfg.dm_agent_socket ? req => runDmSendViaAgent(this.cfg.dm_agent_socket!, req) : runDmSendHelper);
     this.runDmRead = options.runDmRead ?? (this.cfg.dm_agent_socket ? req => runDmReadViaAgent(this.cfg.dm_agent_socket!, req) : runDmReadHelper);
     this.resolveInboxPeers = options.resolveInboxPeers ?? (() => []);
+    this.resolvePriorityInboxPeers = options.resolvePriorityInboxPeers ?? (() => []);
     this.probePort = options.probePort ?? probePortFree;
     const visibleLogin: XhsVisibleLoginApi | undefined = this.cfg.visible_login
       ? {
@@ -1291,7 +1294,10 @@ export class McpXhsProvider implements XhsProvider {
         const peers = this.resolveInboxPeers(accountId);
         if (!Array.isArray(peers) || peers.some((uid) => !/^[a-f0-9]{24}$/.test(uid))) return fail('UNAVAILABLE', 'Invalid known-customer inbox scope');
         const peerPlatformUserIds = [...new Set(peers)];
-        const rawOutcome = await this.runDmRead({ peerPlatformUserIds, senderPlatformUserId: sender.data, helperPath: cfg.helper_path, cookiesPath: join(cfg.data_dir, ready, 'cookies.json'), accountId: platformAccount, since, timeoutMs: cfg.timeout_ms ?? DEFAULT_DM_READ_TIMEOUT_MS });
+        const priorityPeers = this.resolvePriorityInboxPeers(accountId);
+        if (!Array.isArray(priorityPeers) || priorityPeers.some(peer => !peerPlatformUserIds.includes(peer))) return fail('UNAVAILABLE', 'Invalid active inbox scope');
+        const priorityPeerPlatformUserIds = [...new Set(priorityPeers)];
+        const rawOutcome = await this.runDmRead({ peerPlatformUserIds, priorityPeerPlatformUserIds, senderPlatformUserId: sender.data, helperPath: cfg.helper_path, cookiesPath: join(cfg.data_dir, ready, 'cookies.json'), accountId: platformAccount, since, timeoutMs: cfg.timeout_ms ?? DEFAULT_DM_READ_TIMEOUT_MS });
         const outcome = validateReaderScope(parseReaderOutput(JSON.stringify({ version: 1, account_id: platformAccount,
           sender_user_id: rawOutcome.ok ? rawOutcome.senderPlatformUserId : sender.data,
           status: rawOutcome.ok ? 'ok' : rawOutcome.status === 'REQUIRES_AUTH' ? 'requires_auth' : 'unavailable',
