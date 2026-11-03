@@ -134,7 +134,18 @@ export interface XhsEngagement {
   shares: number;
 }
 
+export interface XhsInboxCoverage {
+  requested_peer_ids: string[];
+  checked_peer_ids: string[];
+  failed_peer_ids: string[];
+  checked_at: string;
+}
+export type XhsInboxResult = ProviderResult<XhsInboundMessage[]> & { coverage?: XhsInboxCoverage };
+
 export interface XhsInboundMessage {
+  /** Decimal platform thread sequence, independent of observation timestamps. */
+  provider_sequence?: string;
+  observed_at?: string;
   /** Whether sent_at is the platform timestamp or durable first observation time. */
   timestamp_source?: 'platform' | 'observed';
   provider_message_id: string;
@@ -230,7 +241,7 @@ export interface XhsProvider {
   /** Like (or unlike) the comment a notification points at. */
   likeNotificationComment?(accountId: string, commentId: string, unlike?: boolean): Promise<ProviderResult<{ liked: boolean }>>;
 
-  listInboundMessages(accountId: string, since: string | null): Promise<ProviderResult<XhsInboundMessage[]>>;
+  listInboundMessages(accountId: string, since: string | null): Promise<XhsInboxResult>;
   sendMessage(accountId: string, toPlatformUserId: string, text: string): Promise<ProviderResult<XhsSendResult>>;
 
   /**

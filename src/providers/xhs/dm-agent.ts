@@ -157,9 +157,9 @@ export async function runDmReadViaAgent(socketPath: string, request: DmReadReque
   try {
     const r = await exchange(socketPath, 'read', request) as DmReadOutcome;
     if (!r || typeof r.ok !== 'boolean') return unavailable();
-    if (!r.ok) return ['UNAVAILABLE', 'REQUIRES_AUTH'].includes(r.status) && typeof r.reason === 'string' ? r : unavailable();
+    if (!r.ok) return parseReaderOutput(JSON.stringify({ version: 1, status: r.status === 'REQUIRES_AUTH' ? 'requires_auth' : r.status === 'UNAVAILABLE' ? 'unavailable' : '', account_id: request.accountId, sender_user_id: request.senderPlatformUserId, reason: r.reason, coverage: r.coverage }), 0, request.accountId, request.senderPlatformUserId);
     if (r.senderPlatformUserId !== request.senderPlatformUserId || !Array.isArray(r.messages)
       || r.messages.some(m => !m || m.account_id !== request.accountId || !request.peerPlatformUserIds.includes(m.from_user_id))) return unavailable();
-    return parseReaderOutput(JSON.stringify({ version: 1, status: 'ok', account_id: request.accountId, sender_user_id: r.senderPlatformUserId, messages: r.messages }), 0, request.accountId, request.senderPlatformUserId);
+    return parseReaderOutput(JSON.stringify({ version: 1, status: 'ok', account_id: request.accountId, sender_user_id: r.senderPlatformUserId, messages: r.messages, coverage: r.coverage }), 0, request.accountId, request.senderPlatformUserId);
   } catch { return unavailable(); }
 }

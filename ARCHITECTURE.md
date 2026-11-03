@@ -1450,3 +1450,56 @@ knowledge/complaint handoff. Counts are independent of includeItems and its item
 Automatic-mode `/conversations` defaults to actual phone/WeChat outcomes. The historical detail URL also opens this register unless `record=1` explicitly asks for the retained guarded full record. Notifications and `new=1` keep their existing routes. GETs never send or rewrite memory. Results are dealer-scoped, deduplicated by lead, filtered by account/task/contact/handover and paginated50per page. Summaries show retained customer text and confirmed sent messages, never drafts as deliveries. Appointment proposals are presented as intention/time unconfirmed; only confirmed appointment evidence yields a confirmed label.
 
 Migration25 adds `lead_contact_deliveries` keyed by lead, with salesperson display name, accepted timestamp, integer revision and update timestamp. This is human sales handover bookkeeping, not Xiaohongshu account assignment, access delegation, notification, suppression or send authority. `deliverContacts` validates all1–100distinct rows, dealer ownership, actual contact and optimistic revision in one synchronous transaction before updating/auditing. Reassignment clears acceptance; accept/reopen are explicit. `POST /api/contact-results/batch` supports assign/accept/reopen/export through existing authenticated/CSRF request handling. Export rechecks scope/contact and quotes/formula-protects CSV cells. An unknown client response requires refresh; persisted revisions prevent blind duplicate overwrite.
+
+### Connector ownership, peer coverage and thread order (2026-11-03; migration 28)
+
+This contract supersedes account-wide completion for the scoped live inbox reader. The existing
+`listInboundMessages(accountId,since)` call remains; its `XhsInboxResult` success/failure may carry
+`coverage: XhsInboxCoverage { requested_peer_ids, checked_peer_ids, failed_peer_ids, checked_at }`.
+The live MCP provider requires success coverage and validates the exact requested UID set. The
+helper continues one-peer rotation (including advancing failed peers); cached replay of other
+peers is evidence ingestion only and never marks those peers checked. Unix-agent transport retains
+coverage. Simulation/none providers without coverage retain account-batch semantics. Live recipients require
+peer coverage even before their first poll (including legacy database rows).
+
+`inbox_poll_health.peer_scoped` records this mode; `inbox_peer_health(account_id,peer_id)` persists
+`last_success_at` and `needs_complete_read`. The account operation hold remains committed before
+reading and through ingestion. Only checked peers whose ingestion succeeded are released. Missing
+peers, failed peers and reads older than five minutes hold automatic delivery. Global unknown reads,
+throws, authentication and challenges invalidate every peer; subsequently checking B cannot release
+A. Partial ingestion keeps the account replay checkpoint while independently allowing healthy peers.
+`inboxPeerHoldReason(ctx,accountId,peerId)` is used by automatic eligibility, including its existing
+rechecks after capability awaits. Account health projections do not imply every peer is current.
+`resolveKnownInboxPeers` also includes pending DRAFT/READY_FOR_REVIEW/APPROVED outreach with an active
+assignment to the same account/dealer. A new or empty thread remains held until complete history
+is proven; empty DOM alone is never a successful read. Verified-empty support is a delivery follow-up.
+
+`XhsInboundMessage` and `InboundMessageInput` add optional `provider_sequence` (positive decimal
+signed-64-bit platform StoreID, transported as a string) and `observed_at`. The Go reader preserves
+StoreID through promotion/replay; the TypeScript inbox processes each peer in sequence order.
+Migration 28's `inbox_message_order(message_id,provider_sequence,observed_at)` persists ordering
+separately from timestamps. `sent_at` with `timestamp_source:'observed'` remains the first verified
+observation watermark, not an invented platform send time. Duplicate replay may attach newly
+verified sequence evidence but cannot change an existing sequence or repeat business effects.
+Memory compares persisted per-thread sequence before observation times, so a late older message
+cannot replace current context; refusal still suppresses, and older contact evidence cannot replace
+newer conversation contact. Legacy cache versions 1/2 are reverified into version 3 before replay.
+
+`scripts/build-connector-runtime.sh <upstream-source> <output-directory>` builds the MCP runtime,
+DM reader/sender and visible-login helper together using `tools/connector-runtime` and the checked
+`prepare-connector-runtime.py` overlay. It records source/dependency/overlay/artifact SHA256 manifests.
+The overlay makes `browser.NewBrowser` acquire a canonical account-directory operation lease before
+browser creation and retains it through actual browser Close plus launcher Cleanup. HTTP timeout,
+client abort and client queue release cannot release the server's ownership. Credential mutations
+acquire the same lease; writes during login require the precise browser owner capability. The
+independent send-receipt browser is a child of the same operation and retains the lease until closed.
+Queues wait at most five seconds and fail unavailable; they never infer logout from contention.
+
+The private `.connector-operation.lock/owner.json` contains only version, random lease_id, owner PID,
+host and acquired_at. A process crash, failed close or unknown cleanup leaves a durable lock, preventing
+restart from overlapping orphan Chromium. PID disappearance is not sufficient to reap it. Recovery
+must stop all account browser/helper/runtime processes in a verified containment boundary, verify it
+is empty, compare the exact lease_id, and then remove the hold; automatic verified recovery is a delivery
+follow-up. All binaries sharing an account must use this overlay before activation; mixed old/new
+binaries do not provide this exclusion. Production simulation refusal, sender identity, DNC, ownership,
+unknown-send reconciliation and actual receipt requirements remain binding.

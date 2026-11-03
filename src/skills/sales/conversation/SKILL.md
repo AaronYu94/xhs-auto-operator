@@ -215,3 +215,14 @@ reset health, release the hold and dispatch pending automatic messages. Partial 
 message. A restart between those commits preserves the hold and the previous checkpoint until a complete replay.
 Replayed provider IDs remain duplicates. Automatic mode skips the legacy lifetime AI turn limit. Manual
 mode retains it, and both modes retain existing handoffs and all substantive ownership, refusal and fact checks.
+
+## Peer-scoped live reads and sequence (migration 28)
+The live reader's additive coverage identifies the requested, checked and failed peers. Durable
+`inbox_peer_health` gates each automatic recipient independently, including before the first poll;
+freshness expires after five minutes. Unknown/auth/challenge errors invalidate every peer. Checking
+B never releases A; successful ingestion for B can proceed while A remains held. Simulation retains
+legacy account-batch behavior. The replay checkpoint remains the observation watermark.
+`inbox_message_order` separately retains verified decimal StoreID and observation time. Polling sorts
+per peer by StoreID, memory compares persisted sequence for late recovery, and duplicate replay may
+attach newly verified sequence evidence without repeating business effects. See ARCHITECTURE.md's
+migration 28 contract for the transport, lock and first-touch limitations.

@@ -975,7 +975,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
         reads++;
         assert.equal(req.senderPlatformUserId, ownUid);
         assert.deepEqual(req.peerPlatformUserIds, [peerUid]);
-        return { ok: true, senderPlatformUserId: ownUid, messages: [] };
+        return { ok: true, senderPlatformUserId: ownUid, coverage: { requested_peer_ids: ['5a5ad21f4eacab4fe4b19852'], checked_peer_ids: ['5a5ad21f4eacab4fe4b19852'], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' }, messages: [] };
       },
     });
     const report = await provider.capabilities('xhs-hz-i3');
@@ -1092,7 +1092,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
       loggedIn: false, tools: ['get_my_identity'], handlers: { get_my_identity: () => text(JSON.stringify(ownIdentity)) },
     } }, {
       cfg: { dm_sender: f.cfg, dm_reader: f.cfg }, runDmSend: f.runner,
-      runDmRead: async (req) => ({ ok: true, senderPlatformUserId: wrongSender ? peerUid : ownUid, messages: [{
+      runDmRead: async (req) => ({ ok: true, senderPlatformUserId: wrongSender ? peerUid : ownUid, coverage: { requested_peer_ids: ['5a5ad21f4eacab4fe4b19852'], checked_peer_ids: ['5a5ad21f4eacab4fe4b19852'], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' }, messages: [{
         account_id: req.accountId, provider_message_id: 'outside', from_user_id: 'aaaaaaaaaaaaaaaaaaaaaaaa',
         from_nickname: null, content: 'unexpected', sent_at: '2026-11-02T12:00:00.000Z',
       }] }),
@@ -1196,7 +1196,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
     const f = fixture();
     const server = { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } };
     let reads = 0;
-    const { provider } = setup({ [I3]: server }, { cfg: { dm_sender: f.cfg, dm_reader: f.cfg }, runDmSend: f.runner, runDmRead: async () => { reads++; return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', messages: [] }; } });
+    const { provider } = setup({ [I3]: server }, { cfg: { dm_sender: f.cfg, dm_reader: f.cfg }, runDmSend: f.runner, runDmRead: async () => { reads++; return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', coverage: { requested_peer_ids: ['5a5ad21f4eacab4fe4b19852'], checked_peer_ids: ['5a5ad21f4eacab4fe4b19852'], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' }, messages: [] }; } });
     assert.equal((await provider.capabilities('xhs-hz-i3')).capabilities.receive_messages?.status, 'AVAILABLE');
     server.loggedIn = false;
     const send = await provider.sendMessage('xhs-hz-i3', 'buyer', 'hello');
@@ -1214,7 +1214,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
       runDmRead: async (req) => {
         assert.equal(req.accountId, 'xhs-hz-i3'); assert.equal(req.senderPlatformUserId, '687f3220000000001d00a4e4');
         assert.deepEqual(req.peerPlatformUserIds, ['5a5ad21f4eacab4fe4b19852']);
-        return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', messages: [{ account_id: req.accountId, provider_message_id: 'msg-platform-123', from_user_id: '5a5ad21f4eacab4fe4b19852', from_nickname: null, content: '你好', sent_at: '2026-11-02T12:00:00.000Z' }] };
+        return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', coverage: { requested_peer_ids: ['5a5ad21f4eacab4fe4b19852'], checked_peer_ids: ['5a5ad21f4eacab4fe4b19852'], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' }, messages: [{ account_id: req.accountId, provider_message_id: 'msg-platform-123', from_user_id: '5a5ad21f4eacab4fe4b19852', from_nickname: null, content: '你好', sent_at: '2026-11-02T12:00:00.000Z' }] };
       },
     });
     const result = await provider.listInboundMessages('acc_internal', null);
@@ -1231,7 +1231,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
       cfg: { dm_reader: f.cfg }, resolveInboxPeers: () => [],
       runDmRead: async () => { reads++; throw new Error('must not start'); },
     });
-    assert.deepEqual(await provider.listInboundMessages('xhs-hz-i3', null), { ok: true, data: [] });
+    assert.deepEqual(await provider.listInboundMessages('xhs-hz-i3', null), { ok: true, data: [], coverage: { requested_peer_ids: [], checked_peer_ids: [], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' } });
     assert.equal(net.count('get_my_profile'), 1);
     server.loggedIn = false;
     const result = await provider.listInboundMessages('xhs-hz-i3', null);
@@ -1246,7 +1246,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
       cfg: { dm_reader: f.cfg }, resolveInboxPeers: () => peers,
       runDmRead: async (req) => {
         reads++;
-        return { ok: true, senderPlatformUserId: req.senderPlatformUserId, messages: [{
+        return { ok: true, senderPlatformUserId: req.senderPlatformUserId, coverage: { requested_peer_ids: ['5a5ad21f4eacab4fe4b19852'], checked_peer_ids: ['5a5ad21f4eacab4fe4b19852'], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' }, messages: [{
           account_id: req.accountId, provider_message_id: 'outside', from_user_id: 'aaaaaaaaaaaaaaaaaaaaaaaa',
           from_nickname: null, content: 'unexpected', sent_at: '2026-11-02T12:00:00.000Z',
         }] };
@@ -1263,7 +1263,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
       let reads = 0;
       const { provider } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => response } } }, {
         cfg: { dm_sender: f.cfg, dm_reader: f.cfg }, runDmSend: f.runner,
-        runDmRead: async () => { reads++; return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', messages: [] }; },
+        runDmRead: async () => { reads++; return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', coverage: { requested_peer_ids: ['5a5ad21f4eacab4fe4b19852'], checked_peer_ids: ['5a5ad21f4eacab4fe4b19852'], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' }, messages: [] }; },
       });
       assert.equal((await provider.sendMessage('xhs-hz-i3', 'buyer', 'hello')).ok, false);
       assert.equal((await provider.listInboundMessages('xhs-hz-i3', null)).ok, false);
@@ -1279,7 +1279,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
       cfg: { account_endpoints: {}, dm_sender: f.cfg, dm_reader: f.cfg, instance_pool: { 'xhs-hz-i3': { url: I3 } } },
       resolveEndpoint: () => ({ url: I3 }), resolveAccount: () => 'aaaaaaaaaaaaaaaaaaaaaaaa',
       runDmSend: f.runner,
-      runDmRead: async () => { reads++; return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', messages: [] }; },
+      runDmRead: async () => { reads++; return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', coverage: { requested_peer_ids: ['5a5ad21f4eacab4fe4b19852'], checked_peer_ids: ['5a5ad21f4eacab4fe4b19852'], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' }, messages: [] }; },
     });
     for (const result of [await provider.sendMessage('internal', 'buyer', 'hello'), await provider.listInboundMessages('internal', null)]) {
       assert.ok(!result.ok && result.status === 'REQUIRES_AUTH');
@@ -1293,7 +1293,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
     const f = fixture();
     const { provider } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => text(JSON.stringify(MY_PROFILE)) } } }, {
       cfg: { dm_reader: f.cfg },
-      runDmRead: async () => ({ ok: true, senderPlatformUserId: 'aaaaaaaaaaaaaaaaaaaaaaaa', messages: [] }),
+      runDmRead: async () => ({ ok: true, senderPlatformUserId: 'aaaaaaaaaaaaaaaaaaaaaaaa', coverage: { requested_peer_ids: ['5a5ad21f4eacab4fe4b19852'], checked_peer_ids: ['5a5ad21f4eacab4fe4b19852'], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' }, messages: [] }),
     });
     const result = await provider.listInboundMessages('xhs-hz-i3', null);
     assert.ok(!result.ok && result.status === 'UNAVAILABLE');
@@ -1317,7 +1317,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
       get_my_identity: () => text(JSON.stringify(ownIdentity)), get_my_profile: () => text(JSON.stringify(MY_PROFILE)),
     } } }, {
       cfg: { dm_reader: f.cfg, dm_sender: f.cfg }, runDmSend: f.runner,
-      runDmRead: async (req) => { assert.equal(req.accountId, 'xhs-hz-i3'); assert.equal(req.senderPlatformUserId, '687f3220000000001d00a4e4'); entered(); await blocked; return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', messages: [] }; },
+      runDmRead: async (req) => { assert.equal(req.accountId, 'xhs-hz-i3'); assert.equal(req.senderPlatformUserId, '687f3220000000001d00a4e4'); entered(); await blocked; return { ok: true, senderPlatformUserId: '687f3220000000001d00a4e4', coverage: { requested_peer_ids: ['5a5ad21f4eacab4fe4b19852'], checked_peer_ids: ['5a5ad21f4eacab4fe4b19852'], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' }, messages: [] }; },
     });
     const reading = provider.listInboundMessages('xhs-hz-i3', null);
     await started;
@@ -1414,7 +1414,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
     let profile = text(JSON.stringify(MY_PROFILE));
     const { provider, net } = setup({ [I3]: { loggedIn: true, handlers: { get_my_profile: () => profile } } }, {
       cfg: { dm_sender: f.cfg, dm_reader: f.cfg, dm_agent_socket: socketPath, dm_agent_instances: ['xhs-hz-i3'] }, runDmSend: f.runner,
-      runDmRead: async (req) => { reads++; return { ok: true, senderPlatformUserId: req.senderPlatformUserId, messages: [] }; },
+      runDmRead: async (req) => { reads++; return { ok: true, senderPlatformUserId: req.senderPlatformUserId, coverage: { requested_peer_ids: ['5a5ad21f4eacab4fe4b19852'], checked_peer_ids: ['5a5ad21f4eacab4fe4b19852'], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' }, messages: [] }; },
     });
     try {
       assert.ok((await provider.sendMessage('xhs-hz-i3', '5a5ad21f4eacab4fe4b19852', 'hello')).ok);
@@ -1442,10 +1442,10 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
         assert.equal(req.cookiesPath, join(dataDir, 'xhs-hz-i3', 'cookies.json'));
         assert.equal(req.senderPlatformUserId, '687f3220000000001d00a4e4');
         assert.deepEqual(req.peerPlatformUserIds, ['5a5ad21f4eacab4fe4b19852']);
-        return { ok: true, senderPlatformUserId: req.senderPlatformUserId, messages: [{
+        return { ok: true, senderPlatformUserId: req.senderPlatformUserId, coverage: { requested_peer_ids: ['5a5ad21f4eacab4fe4b19852'], checked_peer_ids: ['5a5ad21f4eacab4fe4b19852'], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' }, messages: [{
           account_id: req.accountId, provider_message_id: 'agent-reply-1',
           from_user_id: valid ? req.peerPlatformUserIds[0] : 'aaaaaaaaaaaaaaaaaaaaaaaa',
-          from_nickname: null, content: 'local test only', sent_at: '2026-11-02T12:00:00.000Z', timestamp_source: 'observed',
+          from_nickname: null, content: 'local test only', sent_at: '2026-11-02T12:00:00.000Z', timestamp_source: 'observed', provider_sequence: '1', observed_at: '2026-11-02T12:00:00.000Z',
         }] };
       },
     });

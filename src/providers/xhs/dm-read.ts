@@ -1,6 +1,6 @@
 /** Opt-in protocol adapter. The bundled Go inbox probe does not implement this protocol. */
 import { spawn } from 'node:child_process';
-import type { XhsInboundMessage } from './types.ts';
+import type { XhsInboundMessage, XhsInboxCoverage } from './types.ts';
 
 export interface DmReadRequest {
   helperPath: string;
@@ -14,7 +14,7 @@ export interface DmReadRequest {
   since: string | null;
   timeoutMs: number;
 }
-export type DmReadOutcome = { ok: true; senderPlatformUserId: string; messages: XhsInboundMessage[] } | { ok: false; status: 'UNAVAILABLE' | 'REQUIRES_AUTH'; reason: string };
+export type DmReadOutcome = ({ ok: true; senderPlatformUserId: string; messages: XhsInboundMessage[] } | { ok: false; status: 'UNAVAILABLE' | 'REQUIRES_AUTH'; reason: string }) & { coverage?: XhsInboxCoverage };
 export type DmReadRunner = (request: DmReadRequest) => Promise<DmReadOutcome>;
 export const DEFAULT_DM_READ_TIMEOUT_MS = 120_000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -33,22 +33,35 @@ export function parseReaderOutput(output: string, exitCode: number | null, accou
   if (!result || typeof result !== 'object' || Array.isArray(result)) return failed('Inbox reader returned an invalid envelope');
   const r = result as Record<string, unknown>;
   if (r.version !== 1 || !id(accountId) || r.account_id !== accountId || !/^[a-f0-9]{24}$/.test(senderPlatformUserId) || r.sender_user_id !== senderPlatformUserId) return failed('Inbox reader protocol or account identity mismatch');
+  const coverage = r.coverage as XhsInboxCoverage | undefined;
+  if (coverage && (!Array.isArray(coverage.requested_peer_ids) || !Array.isArray(coverage.checked_peer_ids) || !Array.isArray(coverage.failed_peer_ids)
+    || !timestamp(coverage.checked_at) || [...coverage.requested_peer_ids, ...coverage.checked_peer_ids, ...coverage.failed_peer_ids].some(p => !/^[a-f0-9]{24}$/.test(p))
+    || new Set(coverage.requested_peer_ids).size !== coverage.requested_peer_ids.length
+    || new Set([...coverage.checked_peer_ids, ...coverage.failed_peer_ids]).size !== coverage.checked_peer_ids.length + coverage.failed_peer_ids.length
+    || [...coverage.checked_peer_ids, ...coverage.failed_peer_ids].some(p => !coverage.requested_peer_ids.includes(p))
+    || (r.status !== 'ok' && coverage.checked_peer_ids.length > 0))) return failed('Inbox reader returned invalid coverage');
   if (r.status === 'requires_auth' || r.status === 'unavailable') {
     if (typeof r.reason !== 'string' || !r.reason.trim() || 'messages' in r) return failed('Inbox reader returned an invalid failure');
-    return { ok: false, status: r.status === 'requires_auth' ? 'REQUIRES_AUTH' : 'UNAVAILABLE', reason: r.reason.slice(0, 300) };
+    return { ok: false, status: r.status === 'requires_auth' ? 'REQUIRES_AUTH' : 'UNAVAILABLE', reason: r.reason.slice(0, 300), ...(coverage ? { coverage } : {}) };
   }
   if (r.status !== 'ok' || !Array.isArray(r.messages) || 'reason' in r) return failed('Inbox reader returned an invalid status');
   const seen = new Set<string>();
+  const sequences = new Set<string>();
   for (const value of r.messages) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return failed('Inbox reader returned an invalid message');
     const m = value as Record<string, unknown>;
     if (!id(m.provider_message_id) || !id(m.from_user_id) || m.account_id !== accountId || !timestamp(m.sent_at)
       || typeof m.content !== 'string' || !m.content.trim() || (m.from_nickname !== null && typeof m.from_nickname !== 'string')
       || (m.timestamp_source !== undefined && m.timestamp_source !== 'platform' && m.timestamp_source !== 'observed')
+      || (m.provider_sequence !== undefined && (typeof m.provider_sequence !== 'string' || !/^[1-9][0-9]{0,18}$/.test(m.provider_sequence) || BigInt(m.provider_sequence) > 9223372036854775807n))
+      || (m.observed_at !== undefined && !timestamp(m.observed_at))
+      || (coverage && m.timestamp_source === 'observed' && (!m.provider_sequence || !m.observed_at))
+      || (m.provider_sequence !== undefined && sequences.has(`${m.from_user_id}:${m.provider_sequence}`))
       || seen.has(m.provider_message_id)) return failed('Inbox reader returned invalid or duplicate message evidence');
     seen.add(m.provider_message_id);
+    if (m.provider_sequence) sequences.add(`${m.from_user_id}:${m.provider_sequence}`);
   }
-  return { ok: true, senderPlatformUserId, messages: r.messages as XhsInboundMessage[] };
+  return { ok: true, senderPlatformUserId, messages: r.messages as XhsInboundMessage[], ...(coverage ? { coverage } : {}) };
 }
 
 /** Bounded wall-clock deadline, including children holding inherited stdout open. Never throws. */
@@ -73,7 +86,8 @@ export const runDmReadHelper: DmReadRunner = (req) => new Promise((resolve) => {
     resolve(outcome);
   };
   const stop = (reason: string) => {
-    // Kill the helper's browser children too before releasing the provider lane.
+    // Request group termination; the durable connector lease still prevents overlap
+    // if cleanup is uncertain or any browser survives this process.
     try {
       if (processGroup && child.pid) process.kill(-child.pid, 'SIGKILL');
       else child.kill('SIGKILL');
@@ -94,7 +108,7 @@ export const runDmReadHelper: DmReadRunner = (req) => new Promise((resolve) => {
   child.on('error', () => done(failed('Unable to start inbox reader')));
   child.on('close', (code) => {
     const outcome = parseReaderOutput(output, code, req.accountId, req.senderPlatformUserId);
-    done(outcome.ok && outcome.messages.some((message) => !req.peerPlatformUserIds.includes(message.from_user_id))
+    done((outcome.coverage?.requested_peer_ids.some(p => !req.peerPlatformUserIds.includes(p)) || outcome.ok && outcome.messages.some((message) => !req.peerPlatformUserIds.includes(message.from_user_id)))
       ? failed('Inbox reader returned a peer outside the requested customer scope') : outcome);
   });
 });

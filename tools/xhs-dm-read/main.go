@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +32,8 @@ type message struct {
 	Content         string `json:"content"`
 	SentAt          string `json:"sent_at"`
 	TimestampSource string `json:"timestamp_source"`
+	Sequence        string `json:"provider_sequence,omitempty"`
+	ObservedAt      string `json:"observed_at,omitempty"`
 }
 type result struct {
 	Version   int       `json:"version"`
@@ -39,6 +42,13 @@ type result struct {
 	Status    string    `json:"status"`
 	Messages  []message `json:"messages"`
 	Reason    string    `json:"reason,omitempty"`
+	Coverage  *coverage `json:"coverage,omitempty"`
+}
+type coverage struct {
+	Requested []string `json:"requested_peer_ids"`
+	Checked   []string `json:"checked_peer_ids"`
+	Failed    []string `json:"failed_peer_ids"`
+	CheckedAt string   `json:"checked_at"`
 }
 type cache struct {
 	NextPeer  string    `json:"next_peer,omitempty"`
@@ -87,8 +97,12 @@ func main() {
 			out.Status = "unavailable"
 			out.Reason = "browser operation failed"
 			out.Messages = []message{}
+			out.Coverage = nil
 		}
 		payload := map[string]any{"version": out.Version, "account_id": out.AccountID, "sender_user_id": out.SenderUID, "status": out.Status}
+		if out.Coverage != nil {
+			payload["coverage"] = out.Coverage
+		}
 		if out.Status == "ok" {
 			payload["messages"] = out.Messages
 		} else {
@@ -118,13 +132,13 @@ func main() {
 		return
 	}
 	cpath := filepath.Join(filepath.Dir(cookiePath), ".dm-inbox-observed.json")
+	b := browser.NewBrowser(*headless, browser.WithFingerprintSeed(configs.ResolveFingerprintSeed(cookies.NewLoadCookie(cookiePath))))
+	defer b.Close()
 	state, err := loadCache(cpath, *account, *sender)
 	if err != nil {
 		out.Reason = err.Error()
 		return
 	}
-	b := browser.NewBrowser(*headless, browser.WithFingerprintSeed(configs.ResolveFingerprintSeed(cookies.NewLoadCookie(cookiePath))))
-	defer b.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	page := b.NewPage().Context(ctx)
@@ -154,7 +168,14 @@ func main() {
 			return
 		}
 	}
+	batch := selectBatch(targets, state.NextPeer, 1)
 	out.Status, out.Reason, out.Messages = pollScoped(&state, targets, since, cpath, func(peer string) (string, string) { return scanPeer(ctx, page, &state, peer) })
+	out.Coverage = &coverage{Requested: targets, Checked: []string{}, Failed: []string{}, CheckedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000Z")}
+	if out.Status == "ok" {
+		out.Coverage.Checked = batch
+	} else {
+		out.Coverage.Failed = batch
+	}
 }
 
 // One peer per call permits healthy contacts to produce successful envelopes
@@ -258,12 +279,18 @@ func promoteHistory(state *cache, s snapshot, seen map[string]domMessage, h hist
 	for id := range seen {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	sort.Slice(ids, func(i, j int) bool { return h.Messages[ids[i]].StoreID < h.Messages[ids[j]].StoreID })
 	for _, id := range ids {
 		s.Messages = append(s.Messages, seen[id])
 	}
 	if _, err := ingest(state, s, peer, now); err != nil {
 		return false, err
+	}
+	for i := range state.Messages {
+		if msg, ok := h.Messages[state.Messages[i].ID]; ok {
+			state.Messages[i].Sequence = strconv.FormatInt(msg.StoreID, 10)
+			state.Messages[i].ObservedAt = state.Messages[i].SentAt
+		}
 	}
 	return true, nil
 }
@@ -421,7 +448,7 @@ func ingest(c *cache, s snapshot, peer string, now time.Time) (bool, error) {
 			}
 			continue
 		}
-		next := message{c.AccountID, m.ID, peer, s.Nickname, m.Content, now.Format("2006-01-02T15:04:05.000Z"), "observed"}
+		next := message{c.AccountID, m.ID, peer, s.Nickname, m.Content, now.Format("2006-01-02T15:04:05.000Z"), "observed", "", now.Format("2006-01-02T15:04:05.000Z")}
 		existing[m.ID] = next
 		pending = append(pending, next)
 	}
@@ -429,7 +456,7 @@ func ingest(c *cache, s snapshot, peer string, now time.Time) (bool, error) {
 	return len(pending) > 0, nil
 }
 func loadCache(path, account, sender string) (cache, error) {
-	c := cache{Version: 2, AccountID: account, SenderUID: sender, Messages: []message{}}
+	c := cache{Version: 3, AccountID: account, SenderUID: sender, Messages: []message{}}
 	raw, e := os.ReadFile(path)
 	if errors.Is(e, os.ErrNotExist) {
 		return c, nil
@@ -437,7 +464,7 @@ func loadCache(path, account, sender string) (cache, error) {
 	if e != nil {
 		return c, errors.New("observation cache unreadable")
 	}
-	if json.Unmarshal(raw, &c) != nil || (c.Version != 1 && c.Version != 2) || c.AccountID != account || c.SenderUID != sender {
+	if json.Unmarshal(raw, &c) != nil || (c.Version != 1 && c.Version != 2 && c.Version != 3) || c.AccountID != account || c.SenderUID != sender {
 		return c, errors.New("observation cache identity/schema mismatch")
 	}
 	ids := map[string]bool{}
@@ -450,8 +477,8 @@ func loadCache(path, account, sender string) (cache, error) {
 	}
 	// Version 1 could contain observations from an incomplete scan. Retain the
 	// rotation cursor, but reverify every message through the live UI before replay.
-	if c.Version == 1 {
-		c.Version = 2
+	if c.Version < 3 {
+		c.Version = 3
 		c.Messages = []message{}
 	}
 	return c, nil
@@ -501,9 +528,17 @@ func replay(c cache, since time.Time, targets []string) []message {
 			out = append(out, m)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].From != out[j].From {
+			return out[i].From < out[j].From
+		}
+		aseq, _ := strconv.ParseInt(out[i].Sequence, 10, 64)
+		bseq, _ := strconv.ParseInt(out[j].Sequence, 10, 64)
+		if aseq > 0 && bseq > 0 {
+			return aseq < bseq
+		}
 		if out[i].SentAt == out[j].SentAt {
-			return out[i].ID < out[j].ID
+			return false
 		}
 		a, _ := time.Parse(time.RFC3339Nano, out[i].SentAt)
 		b, _ := time.Parse(time.RFC3339Nano, out[j].SentAt)

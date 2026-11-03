@@ -95,7 +95,7 @@ describe('createRuntime', () => {
   });
 });
 
-it('known inbox peers include only sent outreach or conversations for the internal account and its dealer', () => {
+it('known inbox peers include contacted customers and assigned pending first touches only in their account and dealer', () => {
   const ctx = createTestContext();
   try {
     const fixture = loadDealerFixture(ctx);
@@ -123,6 +123,9 @@ it('known inbox peers include only sent outreach or conversations for the intern
         created_at: ctx.clock.iso(), updated_at: ctx.clock.iso(),
       });
     }
+    assert.deepEqual(resolveKnownInboxPeers(ctx.db, accountId), [sent.platform_user_id, manual.platform_user_id, pending.platform_user_id, conversation.platform_user_id]);
+    const assignment = ctx.db.table('lead_assignments').findOne({ lead_id: pending.id, active: true })!;
+    ctx.db.table('lead_assignments').update(assignment.id, { active: false });
     assert.deepEqual(resolveKnownInboxPeers(ctx.db, accountId), [sent.platform_user_id, manual.platform_user_id, conversation.platform_user_id]);
     assert.deepEqual(resolveKnownInboxPeers(ctx.db, otherAccount), [other.platform_user_id]);
     assert.deepEqual(resolveKnownInboxPeers(ctx.db, account.platform_account_id!), [], 'configured label is not an internal account id');
@@ -139,7 +142,7 @@ it('runtime wires DB known-customer scope into reader arguments using the intern
 const fs = require('node:fs');
 fs.writeFileSync(${JSON.stringify(argsPath)}, JSON.stringify(process.argv.slice(2)));
 const value = flag => process.argv[process.argv.indexOf(flag) + 1];
-console.log(JSON.stringify({version:1,account_id:value('-account-id'),sender_user_id:value('-sender-uid'),status:'ok',messages:[]}));
+console.log(JSON.stringify({version:1,account_id:value('-account-id'),sender_user_id:value('-sender-uid'),status:'ok',messages:[],coverage:{requested_peer_ids:[value('-peer-uid')],checked_peer_ids:[value('-peer-uid')],failed_peer_ids:[],checked_at:'2026-09-12T02:00:00.000Z'}}));
 `);
   chmodSync(helper, 0o700);
   mkdirSync(join(dir, 'slot1'));
@@ -162,12 +165,14 @@ console.log(JSON.stringify({version:1,account_id:value('-account-id'),sender_use
     const fixture = loadDealerFixture(runtime.ctx);
     const accountId = accountIdByPlatformId(fixture, 'xhs-hz-sales-wang');
     runtime.ctx.db.table('xhs_accounts').update(accountId, { mcp_endpoint_url: endpoint });
-    assert.deepEqual(await runtime.ctx.xhs.listInboundMessages(accountId, null), { ok: true, data: [] });
+    assert.deepEqual(await runtime.ctx.xhs.listInboundMessages(accountId, null), { ok: true, data: [], coverage: { requested_peer_ids: [], checked_peer_ids: [], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' } });
     const account = runtime.ctx.db.table('xhs_accounts').require(accountId);
     const lead = seedLead(runtime.ctx, { dealer_id: account.dealer_id, platform_user_id: '5a5ad21f4eacab4fe4b19852' });
     const assignment = seedAssignment(runtime.ctx, { lead_id: lead.id, account_id: accountId });
     seedOutreach(runtime.ctx, { lead_id: lead.id, account_id: accountId, assignment_id: assignment.id });
-    assert.deepEqual(await runtime.ctx.xhs.listInboundMessages(accountId, null), { ok: true, data: [] });
+    const read = await runtime.ctx.xhs.listInboundMessages(accountId, null);
+    assert.ok(read.ok);
+    assert.deepEqual(read.coverage?.checked_peer_ids, [lead.platform_user_id]);
     const args = JSON.parse(readFileSync(argsPath, 'utf8')) as string[];
     assert.equal(args[args.indexOf('-account-id') + 1], account.platform_account_id);
     assert.equal(args[args.indexOf('-sender-uid') + 1], sender);

@@ -71,3 +71,22 @@ test('reader refuses empty or invalid scope before starting its helper', async (
     assert.ok(!result.ok && /Invalid/.test(result.reason));
   }
 });
+
+test('reader preserves validated peer coverage and decimal sequence without numeric rounding', () => {
+  const coverage = { requested_peer_ids: [peer], checked_peer_ids: [peer], failed_peer_ids: [], checked_at: message.sent_at };
+  const envelope = { ...JSON.parse(payload([{ ...message, timestamp_source: 'observed', provider_sequence: '9223372036854775807', observed_at: message.sent_at }])), coverage };
+  const result = parseReaderOutput(JSON.stringify(envelope), 0, account, sender);
+  assert.ok(result.ok);
+  assert.deepEqual(result.coverage, coverage);
+  assert.equal(result.messages[0].provider_sequence, '9223372036854775807');
+  for (const bad of [null, {}, { ...coverage, checked_peer_ids: [sender] }, { ...coverage, failed_peer_ids: [peer] }, { ...coverage, checked_at: 'invalid' }]) {
+    if (bad === null) continue;
+    assert.equal(parseReaderOutput(JSON.stringify({ ...envelope, coverage: bad }), 0, account, sender).ok, false);
+  }
+  for (const provider_sequence of ['0','-1','1.5','9223372036854775808',12]) {
+    assert.equal(parseReaderOutput(payload([{ ...message, provider_sequence }]), 0, account, sender).ok, false);
+  }
+  const failure = parseReaderOutput(JSON.stringify({ version: 1, account_id: account, sender_user_id: sender, status: 'unavailable', reason: 'peer unavailable', coverage: { ...coverage, checked_peer_ids: [], failed_peer_ids: [peer] } }), 0, account, sender);
+  assert.ok(!failure.ok);
+  assert.deepEqual(failure.coverage?.failed_peer_ids, [peer]);
+});

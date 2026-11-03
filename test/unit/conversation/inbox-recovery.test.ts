@@ -267,3 +267,18 @@ it('uses a fifteen-minute recovery probe for both expired login and verified cha
     }
   } finally { s.ctx.db.close(); }
 });
+
+it('verified thread sequence controls equal-time batches and late older observations', async () => {
+  const s = setup();
+  const msg = (id: string, seq: string, content: string, at = '2026-09-12T01:00:00.000Z') => ({ ...s.message(id, content, at), from_user_id: 'ordered-peer', provider_sequence: seq, observed_at: at, timestamp_source: 'observed' as const });
+  s.setInbox([msg('a-new', '2', '不看i3了，改看iX3'), msg('z-old', '1', '我想买宝马i3')]);
+  await pollInbox(s.ctx, s.account);
+  const conv = s.ctx.db.table('conversations').findMany({})[0];
+  assert.equal(conv.memory?.current.model, 'iX3');
+  assert.equal(s.ctx.db.table('conversation_messages').require(conv.memory!.latest_message_id!).provider_message_id, 'a-new');
+  s.setInbox([msg('late-old', '1', '我想买宝马i3', '2026-09-12T01:10:00.000Z')]);
+  await pollInbox(s.ctx, s.account);
+  const current = s.ctx.db.table('conversations').require(conv.id);
+  assert.equal(current.memory?.current.model, 'iX3');
+  assert.equal(s.ctx.db.table('conversation_messages').require(current.memory!.latest_message_id!).provider_message_id, 'a-new');
+});

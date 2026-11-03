@@ -1079,4 +1079,19 @@ CREATE TABLE inbox_poll_health (
 ALTER TABLE inbox_poll_health ADD COLUMN needs_complete_read INTEGER NOT NULL DEFAULT 0 CHECK (needs_complete_read IN (0, 1));
 UPDATE inbox_poll_health SET needs_complete_read = 1 WHERE reason IS NOT NULL;
 ` },
+  { version: 28, name: 'inbox_peer_coverage_and_sequence', sql: `
+ALTER TABLE inbox_poll_health ADD COLUMN peer_scoped INTEGER NOT NULL DEFAULT 0 CHECK (peer_scoped IN (0,1));
+CREATE TABLE inbox_peer_health (
+ account_id TEXT NOT NULL REFERENCES xhs_accounts(id) ON DELETE CASCADE,
+ peer_id TEXT NOT NULL,
+ last_success_at TEXT,
+ needs_complete_read INTEGER NOT NULL DEFAULT 1 CHECK (needs_complete_read IN (0,1)),
+ PRIMARY KEY(account_id,peer_id)
+);
+CREATE TABLE inbox_message_order (
+ message_id TEXT PRIMARY KEY REFERENCES conversation_messages(id) ON DELETE CASCADE,
+ provider_sequence TEXT NOT NULL,
+ observed_at TEXT NOT NULL
+);
+` },
 ];

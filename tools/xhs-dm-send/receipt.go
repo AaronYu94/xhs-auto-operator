@@ -74,7 +74,7 @@ func persistedReceipt(snapshot receiptSnapshot, id, sender, peer, text string) b
 // A second browser has a fresh ephemeral profile and only the same account's cookies.
 // Reading the same message ID there confirms remote persistence, unlike reloading an
 // optimistic row in the submitting page. Never returns a generated receipt.
-func confirmSent(page *rod.Page, before receiptSnapshot, text, sender, recipient string, within time.Duration) (string, bool) {
+func confirmSent(owner *browser.Browser, page *rod.Page, before receiptSnapshot, text, sender, recipient string, within time.Duration) (string, bool) {
 	deadline := time.Now().Add(within)
 	id := ""
 	for time.Now().Before(deadline) {
@@ -90,7 +90,7 @@ func confirmSent(page *rod.Page, before receiptSnapshot, text, sender, recipient
 	if id == "" {
 		return "", false
 	}
-	fresh := browser.NewBrowser(true)
+	fresh := owner.NewSibling(true)
 	defer fresh.Close()
 	verify := fresh.NewPage().Context(page.GetContext())
 	defer verify.Close()

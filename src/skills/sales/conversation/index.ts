@@ -70,7 +70,7 @@ import { applyVoicePronoun, getAccountVoice } from '../../content/account-voice/
 import { defineSkill } from '../../registry.ts';
 import { getActiveAppointment, upsertAppointment, vehicleInterestFor } from '../appointment/index.ts';
 import { qualifyLead } from '../qualification/index.ts';
-import { holdInboxUntilCompleteRead, inboxPollHealth, inboxPollReason, recordInboxPollFailure, recordInboxPollSuccess } from './inbox-health.ts';
+import { recordInboxCoverage, invalidateInboxPeers, holdInboxUntilCompleteRead, inboxPollHealth, inboxPollReason, recordInboxPollFailure, recordInboxPollSuccess } from './inbox-health.ts';
 import { analyzeConversationMessage, contactPhoneCandidates, detectContactInfo, extractSlots } from './nlu.ts';
 
 export const CONVERSATION_AGENT = 'conversation-agent';
@@ -102,6 +102,8 @@ export interface InboundMessageInput {
   username?: string | null;
   content: string;
   received_at?: string;
+  provider_sequence?: string;
+  observed_at?: string;
   provider_message_id?: string | null;
   source: 'provider' | 'manual';
   /** additive: who entered a manual message (default operator:console for manual, agent:conversation-agent for provider) */
@@ -125,6 +127,8 @@ const inboundValidator = v.object({
   username: v.optional(v.nullable(v.string({ max: 200 }))),
   content: v.string({ min: 1, max: 5000 }),
   received_at: v.optional(v.string({ min: 1 })),
+  provider_sequence: v.optional(v.string({ min: 1, max: 19 })),
+  observed_at: v.optional(v.string({ min: 1 })),
   provider_message_id: v.optional(v.nullable(v.string({ min: 1, max: 300 }))),
   source: v.literal(['provider', 'manual'] as const),
   actor: v.optional(v.string({ min: 1, max: 200 })),
@@ -556,6 +560,7 @@ export async function processInboundMessage(ctx: AppContext, rawInput: InboundMe
 
 function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInput): InboundResult {
   const input = inboundValidator(rawInput, 'input');
+  if (input.provider_sequence && (!/^[1-9][0-9]{0,18}$/.test(input.provider_sequence) || BigInt(input.provider_sequence) > 9223372036854775807n || input.source !== 'provider' || !input.provider_message_id)) throw new ValidationError('input.provider_sequence', 'invalid verified sequence');
   const content = input.content.trim();
   if (!content) throw new ValidationError('input.content', 'expected non-empty text');
   const account = requireAccount(ctx, input.account_id);
@@ -572,7 +577,14 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
 
   if (providerMessageId) {
     const dup = findInboundDuplicate(ctx, account.id, providerMessageId, input.platform_user_id);
-    if (dup) return duplicateResult(ctx, dup);
+    if (dup) {
+      if (input.provider_sequence) {
+        const order = ctx.db.get<{ provider_sequence: string }>('SELECT provider_sequence FROM inbox_message_order WHERE message_id=?', dup.id);
+        if (order && order.provider_sequence !== input.provider_sequence) throw new ValidationError('input.provider_sequence', 'message sequence changed');
+        ctx.db.run('INSERT OR IGNORE INTO inbox_message_order(message_id,provider_sequence,observed_at) VALUES (?,?,?)', dup.id, input.provider_sequence, toIso(input.observed_at, 'input.observed_at') ?? receivedAt);
+      }
+      return duplicateResult(ctx, dup);
+    }
   }
   const managed = managedAccountFor(ctx, account.group_id, input.platform_user_id);
   if (managed)
@@ -670,6 +682,7 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
         engine: 'rules',
         created_at: receivedAt,
       });
+      if (input.provider_sequence) ctx.db.run('INSERT INTO inbox_message_order(message_id,provider_sequence,observed_at) VALUES (?,?,?)', message.id, input.provider_sequence, toIso(input.observed_at, 'input.observed_at') ?? receivedAt);
       conversation = conversations.update(conversation.id, {
         last_message_at: later(conversation.last_message_at, receivedAt),
       });
@@ -767,7 +780,7 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
     // evidence that an absent WeChat field was changed. Cleared fields retain their provenance.
     if (!provenance && !lead.contact[field]) continue;
     const currentAt = provenance?.source === 'operator' ? provenance.recorded_at : provenance?.provided_at ?? lead.contact.provided_at;
-    if (contact[field] && currentAt && Date.parse(currentAt) > Date.parse(receivedAt)) {
+    if (contact[field] && ((remembered.stale && provenance?.source === 'conversation') || (currentAt && Date.parse(currentAt) > Date.parse(receivedAt)))) {
       delete contact[field];
       actions.push(`contact_stale_ignored:${field}`);
     }
@@ -1026,7 +1039,10 @@ export async function pollInbox(ctx: AppContext, accountId: string, options: { r
     return { status: health.status, processed: 0, reason: inboxPollReason(health.reason), deferred: true };
   }
   const run = pollInboxBatch(ctx, account).catch((): InboxPollResult => {
-    recordInboxPollFailure(ctx, accountId, 'UNAVAILABLE', 'read_failed');
+    ctx.db.tx(() => {
+      recordInboxPollFailure(ctx, accountId, 'UNAVAILABLE', 'read_failed');
+      invalidateInboxPeers(ctx, accountId);
+    });
     return { status: 'UNAVAILABLE', processed: 0, reason: inboxPollReason('read_failed') };
   }).then(async result => {
     if (result.status === 'AVAILABLE' && ctx.automaticMessaging?.enabled) await dispatchAutomaticMessages(ctx, accountId);
@@ -1047,12 +1063,21 @@ async function pollInboxBatch(ctx: AppContext, account: XhsAccount): Promise<Inb
   const res = await ctx.xhs.listInboundMessages(account.id, since);
   if (!res.ok) {
     const reason = res.failure_kind === 'session_challenge' ? 'challenge' : res.status === 'REQUIRES_AUTH' ? 'requires_auth' : 'read_failed';
-    recordInboxPollFailure(ctx, account.id, res.status, reason);
+    ctx.db.tx(() => {
+      recordInboxPollFailure(ctx, account.id, res.status, reason);
+      if (res.coverage && reason === 'read_failed') recordInboxCoverage(ctx, account.id, res.coverage);
+      else invalidateInboxPeers(ctx, account.id);
+    });
     return { status: res.status, processed: 0, reason: inboxPollReason(reason) };
   }
-  const messages = [...res.data].sort((a, b) => Date.parse(a.sent_at) - Date.parse(b.sent_at));
+  const messages = [...res.data].sort((a, b) => {
+    if (a.from_user_id !== b.from_user_id) return a.from_user_id.localeCompare(b.from_user_id);
+    if (a.provider_sequence && b.provider_sequence) return BigInt(a.provider_sequence) < BigInt(b.provider_sequence) ? -1 : BigInt(a.provider_sequence) > BigInt(b.provider_sequence) ? 1 : 0;
+    return Date.parse(a.sent_at) - Date.parse(b.sent_at);
+  });
   let processed = 0;
   let failures = 0;
+  const failedPeers = new Set<string>();
   let completedAt = checkpoint?.last_message_at ?? null;
   for (const m of messages) {
     try {
@@ -1066,6 +1091,8 @@ async function pollInboxBatch(ctx: AppContext, account: XhsAccount): Promise<Inb
         username: m.from_nickname,
         content: m.content,
         received_at: m.sent_at,
+        provider_sequence: m.provider_sequence,
+        observed_at: m.observed_at,
         provider_message_id: m.provider_message_id,
         source: 'provider',
       }));
@@ -1074,11 +1101,13 @@ async function pollInboxBatch(ctx: AppContext, account: XhsAccount): Promise<Inb
       completedAt = completedAt ? later(completedAt, at) : at;
     } catch {
       failures++;
+      failedPeers.add(m.from_user_id);
     }
   }
   ctx.db.tx(() => {
     if (failures > 0) {
       recordInboxPollFailure(ctx, account.id, 'UNAVAILABLE', 'ingest_failed');
+      if (!res.coverage) invalidateInboxPeers(ctx, account.id);
     } else {
       if (completedAt) {
         ctx.db.run(`INSERT INTO inbox_poll_checkpoints(account_id,last_message_at,updated_at) VALUES (?,?,?)
@@ -1088,6 +1117,7 @@ async function pollInboxBatch(ctx: AppContext, account: XhsAccount): Promise<Inb
       }
       recordInboxPollSuccess(ctx, account.id);
     }
+    if (res.coverage) recordInboxCoverage(ctx, account.id, res.coverage, failedPeers);
     ctx.audit.event({
       actor: AGENT_ACTOR,
       action: 'inbox.polled',
@@ -1096,7 +1126,7 @@ async function pollInboxBatch(ctx: AppContext, account: XhsAccount): Promise<Inb
       details: { fetched: messages.length, processed, failures },
     });
   });
-  if (failures > 0) return { status: 'UNAVAILABLE', processed, reason: inboxPollReason('ingest_failed') };
+  if (failures > 0 && !res.coverage) return { status: 'UNAVAILABLE', processed, reason: inboxPollReason('ingest_failed') };
   return { status: 'AVAILABLE', processed, reason: `处理${processed}条新私信` };
 }
 
@@ -1262,6 +1292,8 @@ const skillInput = v.object({
   username: v.optional(v.nullable(v.string({ max: 200 }))),
   content: v.optional(v.string({ min: 1, max: 5000 })),
   received_at: v.optional(v.string({ min: 1 })),
+  provider_sequence: v.optional(v.string({ min: 1, max: 19 })),
+  observed_at: v.optional(v.string({ min: 1 })),
   provider_message_id: v.optional(v.nullable(v.string({ min: 1 }))),
   source: v.optional(v.literal(['provider', 'manual'] as const)),
   message_id: v.optional(v.string({ min: 1 })),
@@ -1285,6 +1317,8 @@ export const skill = defineSkill<ConversationSkillInput, unknown>({
           username: input.username ?? null,
           content: requireText(input.content, 'content'),
           received_at: input.received_at,
+          provider_sequence: input.provider_sequence,
+          observed_at: input.observed_at,
           provider_message_id: input.provider_message_id ?? null,
           source: input.source ?? 'manual',
           actor: input.actor,

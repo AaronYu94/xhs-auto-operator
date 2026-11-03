@@ -60,7 +60,7 @@ export interface CreateRuntimeOptions {
 
 const CLOSE_WAIT_MS = 10_000;
 
-/** Only this internal account's contacted customers in its dealer belong to the reader scope. */
+/** Contacted customers and currently assigned pending first touches in this account's dealer. */
 export function resolveKnownInboxPeers(db: Db, internalAccountId: string): string[] {
   return db.all<{ platform_user_id: string }>(`
     SELECT DISTINCT l.platform_user_id
@@ -69,6 +69,8 @@ export function resolveKnownInboxPeers(db: Db, internalAccountId: string): strin
     WHERE a.id = ? AND (
       EXISTS (SELECT 1 FROM outreach o WHERE o.account_id = a.id AND o.lead_id = l.id AND o.status IN ('SENT', 'SENT_MANUALLY'))
       OR EXISTS (SELECT 1 FROM conversations c WHERE c.account_id = a.id AND c.lead_id = l.id)
+      OR EXISTS (SELECT 1 FROM outreach o JOIN lead_assignments la ON la.lead_id=o.lead_id AND la.account_id=o.account_id AND la.active=1
+        WHERE o.account_id=a.id AND o.lead_id=l.id AND o.status IN ('DRAFT','READY_FOR_REVIEW','APPROVED'))
     )
     ORDER BY l.platform_user_id
   `, internalAccountId).map((row) => row.platform_user_id);

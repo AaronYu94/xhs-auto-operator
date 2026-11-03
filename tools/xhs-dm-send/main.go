@@ -97,7 +97,7 @@ func main() {
 	os.Exit(code)
 }
 
-func run(ctx context.Context, b interface{ NewPage() *rod.Page }, profileURL, senderUID, text string, dryRun bool, shotDir string) (code int) {
+func run(ctx context.Context, b *browser.Browser, profileURL, senderUID, text string, dryRun bool, shotDir string) (code int) {
 	defer func() {
 		if r := recover(); r != nil {
 			// A panic after the send button was clicked leaves the outcome unknown: say so, never guess.
@@ -230,7 +230,7 @@ func run(ctx context.Context, b interface{ NewPage() *rod.Page }, profileURL, se
 	time.Sleep(2 * time.Second)
 	shot("4-sent")
 
-	if id, ok := confirmSent(page, before, text, senderUID, userIDOf(profileURL), 30*time.Second); ok {
+	if id, ok := confirmSent(b, page, before, text, senderUID, userIDOf(profileURL), 30*time.Second); ok {
 		fmt.Printf("SEND_OK: %s\n", id)
 		return 0
 	}

@@ -240,6 +240,7 @@ func run(timeout time.Duration, qrPath string) (code int) {
 	store := cookies.NewLoadCookie(path)
 	b := browser.NewBrowser(false, browser.WithFingerprintSeed(configs.ResolveFingerprintSeed(store)))
 	defer b.Close()
+	store = b.SessionStore()
 	defer func() {
 		if r := recover(); r != nil {
 			logrus.Errorf("LOGIN_FAILED: %v", r)

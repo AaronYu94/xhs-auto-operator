@@ -34,7 +34,10 @@ export function rememberInbound(ctx: AppContext, conversation: Conversation, mes
   const latest = memory.latest_message_at ?? ctx.db.get<{ at: string | null }>(
     "SELECT MAX(created_at) AS at FROM conversation_messages WHERE conversation_id=? AND direction='inbound' AND id<>?", conversation.id, message.id,
   )?.at;
-  if (latest && Date.parse(message.created_at) < Date.parse(latest)) {
+  const order = ctx.db.get<{ provider_sequence: string }>('SELECT provider_sequence FROM inbox_message_order WHERE message_id=?', message.id);
+  const latestOrder = memory.latest_message_id ? ctx.db.get<{ provider_sequence: string }>('SELECT provider_sequence FROM inbox_message_order WHERE message_id=?', memory.latest_message_id) : undefined;
+  const stale = order && latestOrder ? BigInt(order.provider_sequence) < BigInt(latestOrder.provider_sequence) : latest && Date.parse(message.created_at) < Date.parse(latest);
+  if (stale) {
     const historical = questionsIn(message.content);
     for (const question of historical) memory.questions.push({
       id: newId('q'), message_id: message.id, ...question, context: current,

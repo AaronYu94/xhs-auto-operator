@@ -1,3 +1,4 @@
+import type { XhsInboxCoverage } from '../../../providers/xhs/types.ts';
 import type { AppContext } from '../../../app/context.ts';
 import type { CapabilityStatus, InboxPollFailure, InboxPollHealth } from '../../../core/types.ts';
 
@@ -5,7 +6,7 @@ const INITIAL_BACKOFF_MS = 60_000;
 const MAX_BACKOFF_MS = 15 * 60_000;
 
 export function inboxPollHealth(ctx: AppContext, accountId: string): InboxPollHealth | undefined {
-  return ctx.db.get<InboxPollHealth>('SELECT * FROM inbox_poll_health WHERE account_id = ?', accountId);
+  return ctx.db.get<InboxPollHealth>('SELECT account_id,status,consecutive_failures,next_attempt_at,last_success_at,reason,needs_complete_read FROM inbox_poll_health WHERE account_id = ?', accountId);
 }
 
 export function inboxPollReason(reason: InboxPollFailure | null): string {
@@ -54,4 +55,32 @@ export function recordInboxPollSuccess(ctx: AppContext, accountId: string): void
 export function resumeInboxAfterLogin(ctx: AppContext, accountId: string): void {
   ctx.db.run(`UPDATE inbox_poll_health SET status = 'UNAVAILABLE', consecutive_failures = 0,
     next_attempt_at = NULL, reason = 'awaiting_read' WHERE account_id = ? AND reason IN ('requires_auth','challenge')`, accountId);
+}
+
+/** Scoped readers must prove each recipient independently; five minutes is the maximum send freshness. */
+export function inboxPeerHoldReason(ctx: AppContext, accountId: string, peerId: string): string | null {
+  const health = inboxPollHealth(ctx, accountId);
+  const scoped = ctx.db.get<{ peer_scoped: number }>('SELECT peer_scoped FROM inbox_poll_health WHERE account_id=?', accountId)?.peer_scoped;
+  if (!scoped && ctx.xhs.mode !== 'live') return inboxPollHoldReason(health);
+  if (health?.needs_complete_read || health?.reason === 'requires_auth' || health?.reason === 'challenge') return inboxPollHoldReason(health);
+  const peer = ctx.db.get<{ last_success_at: string | null; needs_complete_read: number }>('SELECT * FROM inbox_peer_health WHERE account_id=? AND peer_id=?', accountId, peerId);
+  if (!peer || peer.needs_complete_read || !peer.last_success_at || ctx.clock.now().getTime() - Date.parse(peer.last_success_at) > 300_000) return '等待完整读取该客户的私信后继续跟进';
+  return null;
+}
+
+export function recordInboxCoverage(ctx: AppContext, accountId: string, coverage: XhsInboxCoverage, failedIngestion: Set<string> = new Set()): void {
+  ctx.db.run('UPDATE inbox_poll_health SET peer_scoped=1, needs_complete_read=0 WHERE account_id=?', accountId);
+  const checked = new Set(coverage.checked_peer_ids);
+  const failed = new Set([...coverage.failed_peer_ids, ...failedIngestion]);
+  // Receive time is bounded by the helper's actual completion time, never refreshed by cached replay.
+  const at = new Date(Math.min(Date.parse(coverage.checked_at), ctx.clock.now().getTime())).toISOString();
+  for (const peer of coverage.requested_peer_ids) {
+    ctx.db.run('INSERT OR IGNORE INTO inbox_peer_health(account_id,peer_id) VALUES (?,?)', accountId, peer);
+    if (failed.has(peer)) ctx.db.run('UPDATE inbox_peer_health SET needs_complete_read=1 WHERE account_id=? AND peer_id=?', accountId, peer);
+    else if (checked.has(peer)) ctx.db.run('UPDATE inbox_peer_health SET needs_complete_read=0,last_success_at=? WHERE account_id=? AND peer_id=?', at, accountId, peer);
+  }
+}
+
+export function invalidateInboxPeers(ctx: AppContext, accountId: string): void {
+  ctx.db.run('UPDATE inbox_peer_health SET needs_complete_read=1 WHERE account_id=?', accountId);
 }

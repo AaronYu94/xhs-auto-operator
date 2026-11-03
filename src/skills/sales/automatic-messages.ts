@@ -8,7 +8,7 @@ import { isAccountOperable } from '../operations/account-health/index.ts';
 import { isSuppressed } from '../operations/crm/index.ts';
 import { checkReply, replyDeliveryEvidence, sendAutomaticReply } from './conversation/index.ts';
 import { requireFreshReply } from './conversation/grounding.ts';
-import { inboxPollHealth, inboxPollHoldReason } from './conversation/inbox-health.ts';
+import { inboxPeerHoldReason } from './conversation/inbox-health.ts';
 import { getConversationMemory } from './conversation/memory.ts';
 import { runSendGuards } from './outreach/guards.ts';
 import { sendAutomaticOutreach } from './outreach/index.ts';
@@ -98,7 +98,7 @@ export function automaticMessageEligibility(ctx: AppContext, item: AutomaticMess
     const check = checkReply(ctx, lead.dealer_id, row.content, row.fact_refs);
     if (!check.passed) return result('handed_off', check.issues.join('；'));
   }
-  const inboxHold = inboxPollHoldReason(inboxPollHealth(ctx, accountId));
+  const inboxHold = inboxPeerHoldReason(ctx, accountId, lead.platform_user_id);
   if (inboxHold) return result('waiting', inboxHold);
   const rate = automaticRateReason(ctx, accountId);
   if (rate) return result('waiting', rate);

@@ -5,6 +5,7 @@ import { silentLogger } from '../../../src/core/logger.ts';
 import { loadConfig } from '../../../src/app/config.ts';
 import { SimulationXhsProvider } from '../../../src/providers/xhs/simulation.ts';
 import type { XhsProvider } from '../../../src/providers/xhs/types.ts';
+import { inboxPeerHoldReason } from '../../../src/skills/sales/conversation/inbox-health.ts';
 import { automaticMessageEligibility, dispatchAutomaticMessages, initializeAutomaticMessaging } from '../../../src/skills/sales/automatic-messages.ts';
 import { pollInbox, processInboundMessage, sendAutomaticReply } from '../../../src/skills/sales/conversation/index.ts';
 import { prepareOutreach, sendAutomaticOutreach } from '../../../src/skills/sales/outreach/index.ts';
@@ -557,4 +558,38 @@ it('holds a committed reply after interruption between inbound messages until co
     w.ctx.db.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it('a healthy peer read cannot release another peer hold across restart', async () => {
+  const w = setup();
+  seedSignalLead(w, { user: 'peer-a', owner: WANG });
+  seedSignalLead(w, { user: 'peer-b', owner: WANG });
+  const a = await inbound(w, 'peer-a', '35L现在什么价？', true);
+  const b = await inbound(w, 'peer-b', '35L现在什么价？', true);
+  wrap(w, { mode: 'live' });
+  assert.equal(automaticMessageEligibility(w.ctx, { kind: 'reply', id: a.reply_draft!.id }).status, 'waiting', 'live recipients require coverage even before their first poll');
+  wrap(w, { listInboundMessages: async () => ({ ok: false, status: 'UNAVAILABLE', reason: 'peer failed', coverage: {
+    requested_peer_ids: ['peer-a','peer-b'], checked_peer_ids: [], failed_peer_ids: ['peer-a'], checked_at: w.ctx.clock.iso(),
+  } }) });
+  await pollInbox(w.ctx, w.accountId);
+  wrap(w, { listInboundMessages: async () => ({ ok: true, data: [], coverage: {
+    requested_peer_ids: ['peer-a','peer-b'], checked_peer_ids: ['peer-b'], failed_peer_ids: [], checked_at: w.ctx.clock.iso(),
+  } }) });
+  await pollInbox(w.ctx, w.accountId);
+  assert.equal(w.ctx.db.table('conversation_messages').require(a.reply_draft!.id).status, 'draft');
+  assert.equal(w.ctx.db.table('conversation_messages').require(b.reply_draft!.id).status, 'sent');
+  const restarted = createAppContext({ db: w.ctx.db, clock: w.ctx.clock, xhs: w.ctx.xhs, automaticMessaging: w.ctx.automaticMessaging });
+  assert.equal(automaticMessageEligibility(restarted, { kind: 'reply', id: a.reply_draft!.id }).status, 'waiting');
+  assert.ok(inboxPeerHoldReason(restarted, w.accountId, 'new-peer'));
+  assert.equal(inboxPeerHoldReason(restarted, w.accountId, 'peer-b'), null);
+  w.ctx.clock.advance({ minutes: 6 });
+  assert.ok(inboxPeerHoldReason(restarted, w.accountId, 'peer-b'));
+  wrap(w, { listInboundMessages: async () => ({ ok: false, status: 'REQUIRES_AUTH', reason: 'auth expired' }) });
+  await pollInbox(w.ctx, w.accountId);
+  wrap(w, { listInboundMessages: async () => ({ ok: true, data: [], coverage: {
+    requested_peer_ids: ['peer-a','peer-b'], checked_peer_ids: ['peer-b'], failed_peer_ids: [], checked_at: w.ctx.clock.iso(),
+  } }) });
+  await pollInbox(w.ctx, w.accountId);
+  assert.ok(inboxPeerHoldReason(restarted, w.accountId, 'peer-a'));
+  assert.equal(inboxPeerHoldReason(restarted, w.accountId, 'peer-b'), null);
 });

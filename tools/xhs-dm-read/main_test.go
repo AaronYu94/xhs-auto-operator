@@ -13,7 +13,7 @@ const own = "687f3220000000001d00a4e4"
 const peer = "5a5ad21f4eacab4fe4b19852"
 
 func fixture() (cache, snapshot) {
-	return cache{Version: 2, AccountID: "acc_test", SenderUID: own, Messages: []message{}}, snapshot{Own: []string{own}, Peer: peer, Nickname: "peer", Header: "peer", Messages: []domMessage{{"m1", "hello", "incoming"}, {"m2", "sent", "outgoing"}}}
+	return cache{Version: 3, AccountID: "acc_test", SenderUID: own, Messages: []message{}}, snapshot{Own: []string{own}, Peer: peer, Nickname: "peer", Header: "peer", Messages: []domMessage{{"m1", "hello", "incoming"}, {"m2", "sent", "outgoing"}}}
 }
 func TestObservationReplayAndIsolation(t *testing.T) {
 	c, s := fixture()
@@ -95,7 +95,7 @@ func TestRotationBoundsAndRestart(t *testing.T) {
 	for i := 0; i < 23; i++ {
 		peers = append(peers, fmt.Sprintf("%024x", i+1))
 	}
-	c := cache{Version: 2, AccountID: "acc_test", SenderUID: own, Messages: []message{}}
+	c := cache{Version: 3, AccountID: "acc_test", SenderUID: own, Messages: []message{}}
 	path := filepath.Join(t.TempDir(), "cache.json")
 	seen := map[string]bool{}
 	for call := 0; call < 23; call++ {
@@ -255,7 +255,23 @@ func TestLegacyUnverifiedCacheRequiresFreshProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := loadCache(path, "acc_test", own)
-	if err != nil || got.Version != 2 || got.NextPeer != peer || len(got.Messages) != 0 {
+	if err != nil || got.Version != 3 || got.NextPeer != peer || len(got.Messages) != 0 {
 		t.Fatal("unverified v1 data survived upgrade", err)
+	}
+}
+
+func TestVerifiedStoreOrderOverridesLexicalIDs(t *testing.T) {
+	c, s := fixture()
+	seen := map[string]domMessage{"z-old": {"z-old", "old", "incoming"}, "a-new": {"a-new", "new", "incoming"}}
+	h := historySnapshot{Complete: true, StartStoreID: 0, MaxStoreID: 2, Messages: map[string]historyMessage{
+		"z-old": {ID: "z-old", SenderID: peer, ReceiverID: own, StoreID: 1, ContentType: 1, Content: "old"},
+		"a-new": {ID: "a-new", SenderID: peer, ReceiverID: own, StoreID: 2, ContentType: 1, Content: "new"},
+	}}
+	if ok, e := promoteHistory(&c, s, seen, h, peer, time.Now().UTC()); !ok || e != nil {
+		t.Fatal(ok, e)
+	}
+	got := replay(c, time.Time{}, []string{peer})
+	if got[0].ID != "z-old" || got[1].ID != "a-new" {
+		t.Fatal("verified chronology lost", got)
 	}
 }

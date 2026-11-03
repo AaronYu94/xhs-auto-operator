@@ -7,6 +7,7 @@ out="${2:?usage: build-dm-helpers.sh <xiaohongshu-mcp-source> <output-directory>
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 src="$(cd "$src" && pwd)"
 [[ -f "$src/go.mod" && -f "$src/go.sum" ]] || { echo 'Upstream go.mod/go.sum required' >&2; exit 1; }
+[[ -f "$src/browser/owned.go" ]] || { echo 'Shared operation ownership required; use scripts/build-connector-runtime.sh first' >&2; exit 1; }
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 build="$(mktemp -d)"
