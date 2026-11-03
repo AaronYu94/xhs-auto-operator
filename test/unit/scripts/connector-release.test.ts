@@ -43,6 +43,21 @@ function fixture() {
   return { dir, repo, runtime };
 }
 
+test('both release readiness requests allow the server capability probe to finish', () => {
+  const server = readFileSync(join(root, 'src/server/app.ts'), 'utf8');
+  const probe = server.match(/^const READY_PROBE_TIMEOUT_MS = ([0-9_]+);$/m);
+  assert.ok(probe, 'find the server readiness deadline');
+  const probeMs = Number(probe[1].replaceAll('_', ''));
+  const release = readFileSync(join(root, 'deploy/server/release.sh'), 'utf8');
+  const checks = release.split('\n').filter(line => /\bcurl\b.*http:\/\/127\.0\.0\.1:8080\/readyz\b/.test(line));
+  assert.equal(checks.length, 2, 'check the retry probe and the final report');
+  for (const check of checks) {
+    const maxTime = check.match(/\s(?:-m|--max-time)\s+(\d+(?:\.\d+)?)\b/);
+    assert.ok(maxTime, 'each request has a bounded curl deadline');
+    assert.ok(Number(maxTime[1]) * 1_000 > probeMs, 'curl must outlast the server readiness deadline');
+  }
+});
+
 test('the runtime gate rejects incomplete, altered or app-incompatible artifact sets', () => {
   const { dir, repo, runtime } = fixture();
   const verify = () => spawnSync(process.execPath, [join(repo, 'scripts/verify-connector-runtime.mjs'), runtime], { encoding: 'utf8' });

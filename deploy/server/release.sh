@@ -217,9 +217,10 @@ for unit in "${producers[@]:1}"; do
   systemctl is-active --quiet "$unit" || die "$unit did not start"
 done
 systemctl start xhs-operator.service
+# /readyz can spend eight seconds on its provider capability probe.
 for _ in $(seq 1 30); do
-  if curl --noproxy "*" -fsS -m 3 http://127.0.0.1:8080/readyz >/dev/null 2>&1; then break; fi
+  if curl --noproxy "*" -fsS -m 12 http://127.0.0.1:8080/readyz >/dev/null 2>&1; then break; fi
   sleep 1
 done
-curl --noproxy "*" -fsS -m 3 http://127.0.0.1:8080/readyz; echo
+curl --noproxy "*" -fsS -m 12 http://127.0.0.1:8080/readyz; echo
 echo "Release active. Rollback files: $backup"
