@@ -1,4 +1,5 @@
 import type { AppContext } from '../../app/context.ts';
+import type { Banner } from '../render.ts';
 import type { Dealer } from '../../core/types.ts';
 import type { RequestContext, Reply } from '../http.ts';
 import { inboxPollHealth, inboxPollHoldReason } from '../../skills/sales/conversation/inbox-health.ts';
@@ -56,10 +57,10 @@ export function contactResultsPage(env: PageEnv, rc: RequestContext, dealer: Dea
     return message ? [[account.id, { reason: health?.reason, message }] as const] : [];
   }));
   const accountUrl = (id: string) => href('/accounts', { dealer: dealer.id }) + '#account-' + encodeURIComponent(id);
-  const recovery = [...inboxProblems].filter(([id]) => !accountId || id === accountId).map(([id, health]) => {
+  const recovery: Banner[] = [...inboxProblems].filter(([id]) => !accountId || id === accountId).map(([id, health]) => {
     const action = health.reason === 'requires_auth' ? '前往扫码登录' : health.reason === 'challenge' ? '前往安全验证' : '查看账号';
-    return `<p><strong>${esc(accountsById.get(id)?.nickname)}</strong> · ${esc(health.message)}。 <a href="${esc(accountUrl(id))}">${action}</a></p>`;
-  }).join('');
+    return { key: health.reason === 'requires_auth' ? 'account-login:' + id : undefined, placement: 'connection', tone: 'amber', html: `<strong>${esc(accountsById.get(id)?.nickname)}</strong><span>${esc(health.message)}。</span><a class="link" href="${esc(accountUrl(id))}">${action}</a>` };
+  });
   const followingAccount = new Map(queue.filter(message => message.bucket === 'following' && message.account_id)
     .map(message => [message.lead_id, message.account_id]));
 
@@ -90,10 +91,9 @@ export function contactResultsPage(env: PageEnv, rc: RequestContext, dealer: Dea
   const tabs = [['contact', '已留资'], ['following', '待自动跟进'], ['needs_human', '需要处理'], ['all', '全部客户']].map(([f,label]) => `<a href="${esc(url({ filter: f, page: undefined, delivery: undefined }))}" ${filter === f ? 'aria-current="page"' : ''}>${label}<span>${all.filter(r => matches(r, f)).length}</span></a>`).join('');
   const body = `<section class="contact-results" data-dealer="${esc(dealer.id)}"><header class="cr-heading"><div><h2>获客结果</h2><p>批量接手已留资客户，对话过程按需查看。</p></div><a class="link" href="${esc(href('/conversations', { dealer: dealer.id, view: 'mentions' }))}">查看互动通知</a></header><nav class="cr-tabs" aria-label="获客结果筛选">${tabs}</nav>
     ${invalid ? '<p role="alert">所选账号或搜索任务不属于当前门店。</p>' : ''}
-    ${recovery ? `<section class="small" aria-label="账号私信恢复">${recovery}</section>` : ''}
     <form method="get" action="/conversations" class="cr-filters"><input type="hidden" name="dealer" value="${esc(dealer.id)}"><input type="hidden" name="filter" value="${filter}">${runId ? `<input type="hidden" name="workflow_run_id" value="${esc(runId)}">` : ''}<input name="q" aria-label="搜索获客结果" placeholder="客户、手机、微信、车型或销售" value="${esc(q)}"><select name="account_id" aria-label="联系账号"><option value="">全部账号</option>${accounts.map(a => `<option value="${esc(a.id)}"${a.id === accountId ? ' selected' : ''}>${esc(a.nickname)}</option>`).join('')}</select><select name="delivery" aria-label="接手状态"><option value="">全部接手状态</option><option value="pending"${status === 'pending' ? ' selected' : ''}>待接手</option><option value="accepted"${status === 'accepted' ? ' selected' : ''}>已接手</option></select><button class="btn btn-ghost" type="submit">筛选</button><a href="${esc(href('/conversations', { dealer: dealer.id, filter }))}">重置</a></form>
     <div class="cr-batch"><span data-contact-count role="status">已选 0 位</span><input aria-label="销售姓名" placeholder="销售姓名" maxlength="80" data-contact-salesperson><button class="btn btn-ghost" data-contact-action="assign" disabled>分配销售</button><button class="btn btn-primary" data-contact-action="accept" disabled>标记已接手</button><button class="btn btn-ghost" data-contact-action="export" disabled>导出所选</button><button class="btn btn-ghost" data-contact-action="reopen" disabled>退回待接手</button></div><p class="cr-feedback" role="status" aria-live="polite"></p>
     ${rows.length ? `<table class="cr-table"><thead><tr><th><input type="checkbox" aria-label="选择本页已留资客户" data-contact-all></th><th>客户</th><th>联系方式</th><th>当前需求</th><th>来源任务</th><th>销售接手</th><th><span class="sr-only">对话摘要</span></th></tr></thead>${rowHtml}</table>` : `<div class="cr-empty"><h3>${q || status || accountId || runId ? '没有符合筛选条件的客户' : filter === 'contact' ? '还没有客户留下联系方式' : '暂无客户'}</h3><p>${filter === 'contact' ? '客户留下微信或手机后会出现在这里，你可以批量分配给销售。' : '系统会按实际跟进结果更新此列表。'}</p><a href="${esc(href('/conversations', { dealer: dealer.id, filter: q || status || accountId || runId ? filter : 'following' }))}">${q || status || accountId || runId ? '清除筛选' : '查看自动跟进'}</a></div>`}
     <footer class="cr-pagination"><span>共 ${filtered.length} 位 · 第 ${page}/${pages} 页 · 每页 50 位</span>${page > 1 ? `<a href="${esc(url({ page: String(page - 1) }))}">上一页</a>` : ''}${page < pages ? `<a href="${esc(url({ page: String(page + 1) }))}">下一页</a>` : ''}</footer></section>`;
-  return renderPage(env, rc, { title: '获客结果', h1: '获客结果', active: 'conversations', dealer, dealers, subtitle: dealer.name, body });
+  return renderPage(env, rc, { title: '获客结果', h1: '获客结果', active: 'conversations', extraBanners: recovery, dealer, dealers, subtitle: dealer.name, body });
 }

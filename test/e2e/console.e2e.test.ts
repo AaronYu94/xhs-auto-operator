@@ -302,7 +302,10 @@ describe('console e2e (simulation provider, real runtime)', { timeout: 240_000 }
       const overview = await page(c, `/operations?dealer=${dealerId}`);
       assert.match(overview, /还没有小红书账号/);
       assert.doesNotMatch(overview, /宝马|BMW|杭州/);
-      assert.match(await page(c, `/leads?dealer=${dealerId}`), /设置未完成/);
+      const setupNotice = await page(c, `/leads?dealer=${dealerId}`);
+      assert.match(setupNotice, /connection-indicator/);
+      assert.match(setupNotice, /添加第一个账号/);
+      assert.doesNotMatch(setupNotice, /设置未完成|banner-amber/);
       const setup = await page(c, `/setup?dealer=${dealerId}`);
       assert.match(setup, /已录入 1 条配置资料/);
       assert.match(setup, /打开车型资料/);

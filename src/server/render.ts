@@ -477,6 +477,8 @@ export type TabKey = (typeof TABS)[number]['key'];
 // Navigation groups live in nav-model.ts, shared with the React workspace.
 
 export interface Banner {
+  /** Same underlying account issue across general and page-specific notices. */
+  key?: string;
   placement?: 'connection';
   tone: 'amber' | 'red' | 'violet' | 'green';
   /** trusted HTML */
@@ -589,7 +591,7 @@ export function layout(i: LayoutInput): string {
   const initial = Array.from(i.operator || '运')[0] ?? '运';
   const banners = i.banners.filter(b => b.placement !== 'connection').map((b) => `<div class="banner banner-${b.tone}">${b.html}</div>`).join('');
   const connectionNotices = i.banners.filter(b => b.placement === 'connection');
-  const connectionIndicator = connectionNotices.length ? `<details class="connection-indicator"><summary aria-label="账号连接需要关注" title="账号连接需要关注"><span aria-hidden="true"></span></summary><div class="connection-popover"><strong>账号连接</strong>${connectionNotices.map(b => `<p>${b.html}</p>`).join('')}</div></details>` : '';
+  const connectionIndicator = connectionNotices.length ? `<details class="connection-indicator"><summary class="connection-trigger" aria-label="连接待处理，查看详情" title="查看连接提醒"><span class="connection-dot" aria-hidden="true"></span><span class="connection-label">连接待处理</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><div class="connection-popover"><header><strong>连接状态</strong><span>${connectionNotices.length} 项待处理</span></header><div class="connection-notices">${connectionNotices.map(b => `<div class="connection-notice">${b.html}</div>`).join('')}</div></div></details>` : '';
   const operatorLink = i.authEnabled
     ? `<a class="operator" href="/logout" title="操作人：${esc(i.operator)} · 点击退出">${navIcon('accounts')}</a>`
     : `<a class="operator" href="/login" title="操作人：${esc(i.operator)} · 点击设置操作人">${navIcon('accounts')}</a>`;

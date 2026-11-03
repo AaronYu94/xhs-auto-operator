@@ -206,3 +206,7 @@ Use the shared (12px) screenshot shell consistently for workspace, draft, lead t
 - Don't restore video-first or dark-gallery composition as the current review direction.
 
 The existing `/tmp/steer-cinematic-detector.json` is one historical comparison against the app-only record, predating this screenshot-led review. Public font, type size, radius and palette differences are intentional within this route only. Superseded findings are not tokens. No detector rerun, browser check or deployment is claimed by this documentation pass.
+
+### Connection notices
+
+Account and service connection issues use the shared topbar disclosure: a neutral “连接待处理” control, one small amber dot, and a closed-by-default panel with concise reasons and direct recovery actions. Do not repeat setup or inbox warnings as full-width content banners. Deduplicate only the same account login issue; preserve independent service failures and transient inbox states. Mobile panels sit below the complete topbar and stay within the viewport.

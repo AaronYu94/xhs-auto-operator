@@ -111,7 +111,7 @@ export function honestBanners(env: PageEnv, dealer: Dealer | null, active: TabKe
   }
   if (dealer && ctx.xhs.mode === 'live' && out.length === 0) {
     const needsLogin = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealer.id, removed_at: null, status: 'active' }).filter(account => account.auth_state === 'requires_auth' && isRecentCheck(account.auth_checked_at, ctx.clock.now().getTime()));
-    if (needsLogin.length) out.push({ tone: 'amber', html: `${needsLogin.length} 个账号需要重新登录。<a class="link" href="${esc(href('/accounts', dealerParam))}">扫码登录 →</a>` });
+    for (const account of needsLogin) out.push({ key: 'account-login:' + account.id, tone: 'amber', html: `<b>${esc(account.nickname)}</b><span>需要重新登录。</span><a class="link" href="${esc(href('/accounts', dealerParam) + '#account-' + encodeURIComponent(account.id))}">扫码登录</a>` });
   }
   if (ctx.xhs.mode !== 'simulation') out.forEach(banner => { banner.placement = 'connection'; });
   // The password warning is real but not actionable by a salesperson, and it is not news on every page: it belongs
@@ -186,6 +186,12 @@ export function agentStatus(ctx: AppContext, dealerId: string | null): AgentStat
 
 export function renderPage(env: PageEnv, rc: RequestContext, p: PageInput): Reply {
   const pageName = p.h1 === '获客结果' ? '获客结果' : (rc.path === '/setup' && !p.dealer) ? undefined : NAV_GROUPS.flatMap(group => group.items).find(item => item.path === rc.path && !item.hash)?.label;
+  const contextual = p.extraBanners ?? [];
+  const baseNotices = honestBanners(env, p.dealer, p.active);
+  // Merge only the same account issue; research and other accounts remain independently visible.
+  const notices = baseNotices.filter(n => !n.key || !contextual.some(c => c.key === n.key));
+  const allNotices = [...notices, ...contextual];
+  if (!allNotices.some(n => n.key?.startsWith('account-login:'))) allNotices.push(...setupBanners(env, p));
   return {
     html: layout({
       title: pageName ?? p.title,
@@ -197,7 +203,7 @@ export function renderPage(env: PageEnv, rc: RequestContext, p: PageInput): Repl
       provider: { name: env.runtime.ctx.xhs.name, mode: env.runtime.ctx.xhs.mode },
       exceptions: p.exceptions ?? pendingCount(env.runtime.ctx, p.dealer?.id ?? null),
       navCounts: navCounts(env.runtime.ctx, p.dealer?.id ?? null),
-      banners: [...honestBanners(env, p.dealer, p.active), ...setupBanners(env, p), ...(p.extraBanners ?? [])],
+      banners: allNotices,
       theme: themeFromRequest(rc),
       railCollapsed: railFromRequest(rc),
       agent: agentStatus(env.runtime.ctx, p.dealer?.id ?? null),
@@ -209,7 +215,7 @@ export function renderPage(env: PageEnv, rc: RequestContext, p: PageInput): Repl
   };
 }
 
-/** Every page except 设置 / 总览 (which show the steps themselves) says plainly when the store cannot run yet. */
+/** Initial setup guidance uses the same quiet header entry as connection recovery. */
 function setupBanners(env: PageEnv, p: PageInput): Banner[] {
   if (!p.dealer || p.active === 'setup' || p.active === 'overview') return [];
   const status = getSetupStatus(env.runtime.ctx, p.dealer.id);
@@ -219,7 +225,8 @@ function setupBanners(env: PageEnv, p: PageInput): Banner[] {
   return [
     {
       tone: 'amber',
-      html: `<b>设置未完成</b>：${esc(status.blocker ?? '')} <a class="link" href="${esc(href('/setup', { dealer: p.dealer.id }))}">查看设置步骤 →</a>`,
+      placement: 'connection',
+      html: `<b>${status.accounts_active ? '连接小红书账号' : '添加第一个账号'}</b><span>${status.accounts_active ? '扫码登录后可下达目标和运行任务。已有客户资料不受影响。' : '添加并连接门店账号，即可开始寻客。'}</span><a class="link" href="${esc(href('/accounts', { dealer: p.dealer.id }))}">${status.accounts_active ? '前往连接' : '添加账号'}</a>`,
     },
   ];
 }
