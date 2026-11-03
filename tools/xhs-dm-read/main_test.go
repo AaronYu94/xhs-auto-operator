@@ -320,3 +320,51 @@ func TestReaderFailureScopeRequiresFreshAccountAndPeerProof(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundedBatchSeparatesFailedCheckedAndUnattemptedPeers(t *testing.T) {
+	state, _ := fixture()
+	targets := []string{"111111111111111111111111", "222222222222222222222222", "333333333333333333333333", "444444444444444444444444"}
+	path := filepath.Join(t.TempDir(), "cache.json")
+	at := time.Date(2026, 11, 3, 3, 0, 0, 0, time.UTC)
+	calls := 0
+	scan := func(uid string) (string, string, failureScope) {
+		calls++
+		at = at.Add(time.Second)
+		if uid == targets[0] {
+			return "unavailable", "peer history unavailable", failurePeer
+		}
+		return "ok", "", ""
+	}
+	status, _, _, proof := pollBatch(&state, targets, time.Time{}, path, 3, scan, func() time.Time { return at })
+	if status != "ok" || calls != 3 || state.NextPeer != targets[3] || proof.Discovery != "known_peers_only" ||
+		!reflect.DeepEqual(proof.Failed, targets[:1]) || !reflect.DeepEqual(proof.Checked, targets[1:3]) ||
+		proof.PeerCheckedAt[targets[1]] != "2026-11-03T03:00:02.000Z" || proof.PeerCheckedAt[targets[3]] != "" {
+		t.Fatal("mixed batch overstated coverage or did not advance fairly", proof)
+	}
+	status, _, _, proof = pollBatch(&state, targets, time.Time{}, path, 3, func(uid string) (string, string, failureScope) {
+		if uid == targets[3] {
+			return "ok", "", ""
+		}
+		return "unavailable", "lost sender identity", failureAccount
+	}, func() time.Time { return at })
+	if status != "unavailable" || proof != nil {
+		t.Fatal("account failure leaked stale coverage")
+	}
+}
+
+func TestVerifiedEmptyHistoryStillRequiresBoundIdleConversation(t *testing.T) {
+	c, s := fixture()
+	h := historySnapshot{Complete: true, Messages: map[string]historyMessage{}}
+	s.Messages = nil
+	if ok, _ := promoteHistory(&c, s, nil, h, peer, time.Now()); ok {
+		t.Fatal("unrendered empty conversation promoted")
+	}
+	s.Top = true
+	if ok, err := promoteHistory(&c, s, nil, h, peer, time.Now()); err != nil || !ok {
+		t.Fatal("verified empty conversation held", err)
+	}
+	s.Header = "another peer"
+	if ok, _ := promoteHistory(&c, s, nil, h, peer, time.Now()); ok {
+		t.Fatal("mismatched peer accepted")
+	}
+}

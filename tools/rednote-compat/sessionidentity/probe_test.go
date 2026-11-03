@@ -1,4 +1,4 @@
-package main
+package sessionidentity
 
 import (
 	"context"
@@ -14,17 +14,17 @@ const testIdentityData = `{"userId":"` + testIdentityUID + `","userBasicInfo":{"
 
 func TestIdentityOriginAndUID(t *testing.T) {
 	for _, link := range []string{testIdentityLink, testIdentityLink + "/?tab=note"} {
-		uid, err := identityUID(link, testIdentityOrigin)
+		uid, err := UID(link, testIdentityOrigin)
 		if err != nil || uid != testIdentityUID {
 			t.Fatalf("%s: %s %v", link, uid, err)
 		}
 	}
 	for _, link := range []string{"", "https://evil.test/user/profile/" + testIdentityUID, "https://www.rednote.com/user/profile/" + testIdentityUID, "http://www.xiaohongshu.com/user/profile/" + testIdentityUID, "https://u@www.xiaohongshu.com/user/profile/" + testIdentityUID, testIdentityLink + "/other", "https://www.xiaohongshu.com/user/profile/123"} {
-		if _, err := identityUID(link, testIdentityOrigin); err == nil {
+		if _, err := UID(link, testIdentityOrigin); err == nil {
 			t.Fatalf("accepted %s", link)
 		}
 	}
-	if _, err := identityUID("https://evil.test/user/profile/"+testIdentityUID, "https://evil.test/"); err == nil {
+	if _, err := UID("https://evil.test/user/profile/"+testIdentityUID, "https://evil.test/"); err == nil {
 		t.Fatal("accepted foreign origin")
 	}
 }
@@ -38,7 +38,7 @@ func TestIdentityPrefersCurrentStateAndWaitsForHydration(t *testing.T) {
 		}
 		return nil
 	}, func(script string, args ...any) (string, error) {
-		if script == identityLinkScript {
+		if script == LinkScript {
 			return testIdentityLink, nil
 		}
 		if len(args) != 2 || args[0] != testIdentityLink || args[1] != true {
@@ -64,7 +64,7 @@ func TestIdentityFallsBackOnlyAfterBoundedCurrentStateWait(t *testing.T) {
 		}
 		return nil
 	}, func(script string, args ...any) (string, error) {
-		if script == identityLinkScript {
+		if script == LinkScript {
 			return testIdentityLink, nil
 		}
 		if args[1] == true {
@@ -83,7 +83,7 @@ func TestIdentityRejectsConflictsWithoutFallback(t *testing.T) {
 	for _, raw := range []string{`{"identityError":"guest or mismatch"}`, `{"userId":"other"}`, `null`, `invalid`} {
 		navigations := 0
 		_, err := readMyIdentity(context.Background(), testIdentityOrigin, func(string) error { navigations++; return nil }, func(script string, args ...any) (string, error) {
-			if script == identityLinkScript {
+			if script == LinkScript {
 				return testIdentityLink, nil
 			}
 			return raw, nil
@@ -98,7 +98,7 @@ func TestIdentityUnavailableIsBoundedAndCancellationStopsFallback(t *testing.T) 
 	for _, canceled := range []bool{false, true} {
 		navigations, reads, waits := 0, 0, 0
 		_, err := readMyIdentity(context.Background(), testIdentityOrigin, func(string) error { navigations++; return nil }, func(script string, args ...any) (string, error) {
-			if script == identityLinkScript {
+			if script == LinkScript {
 				return testIdentityLink, nil
 			}
 			if script == identityFailureScript {
@@ -129,7 +129,7 @@ func TestIdentityUnavailableIsBoundedAndCancellationStopsFallback(t *testing.T) 
 func TestIdentityDoesNotReuseDisappearedNavigation(t *testing.T) {
 	calls, navigations := 0, 0
 	_, err := readMyIdentity(context.Background(), testIdentityOrigin, func(string) error { navigations++; return nil }, func(script string, args ...any) (string, error) {
-		if script == identityLinkScript {
+		if script == LinkScript {
 			calls++
 			if calls == 1 {
 				return testIdentityLink, nil
@@ -172,5 +172,29 @@ func TestIdentityRouteShapeRedactsUnknownAndIdentitySegments(t *testing.T) {
 		if got := identityRouteShape(input); got != want {
 			t.Fatalf("got %s want %s", got, want)
 		}
+	}
+}
+
+func TestClassifiesOnlyPositiveIdentityFailureEvidence(t *testing.T) {
+	good := identityFailureSnapshot{ReadyState: "complete", Origin: "https://www.xiaohongshu.com", PathKind: "explore", RouteShape: "/explore"}
+	for _, tc := range []struct {
+		name   string
+		change func(*identityFailureSnapshot)
+		want   State
+	}{
+		{"missing DOM", func(s *identityFailureSnapshot) {}, Unknown},
+		{"loaded login", func(s *identityFailureSnapshot) { s.LoginVisible = true }, LoggedOut},
+		{"visible challenge", func(s *identityFailureSnapshot) { s.ChallengeVisible = true }, Challenge},
+		{"still loading", func(s *identityFailureSnapshot) { s.LoginVisible = true; s.ReadyState = "loading" }, Unknown},
+		{"conflicting authenticated evidence", func(s *identityFailureSnapshot) { s.LoginVisible = true; s.OwnLinks = 1 }, Unknown},
+		{"untrusted route", func(s *identityFailureSnapshot) { s.LoginVisible = true; s.Origin = "other" }, Unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := good
+			tc.change(&s)
+			if got := classify(s, good.Origin); got != tc.want {
+				t.Fatalf("got %s want %s", got, tc.want)
+			}
+		})
 	}
 }

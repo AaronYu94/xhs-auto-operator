@@ -13,13 +13,16 @@ function save(ctx: AppContext, key: string, state: string, attempts: number, del
 function due(ctx: AppContext, key: string): boolean { const job = maintenanceJob(ctx, key); return !job || job.next_at <= ctx.clock.iso(); }
 export async function checkNextAccount(ctx: AppContext): Promise<void> {
   if (!ctx.xhs.auth || ctx.xhs.mode !== 'live') return;
-  for (const account of ctx.db.table('xhs_accounts').findMany({ status: 'active', removed_at: null })) {
+  const accounts = ctx.db.table('xhs_accounts').findMany({ status: 'active', removed_at: null })
+    .map(account => ({ account, previous: maintenanceJob(ctx, 'auth:' + account.id) }))
+    .sort((a, b) => (a.previous?.updated_at ?? '').localeCompare(b.previous?.updated_at ?? '') || a.account.id.localeCompare(b.account.id));
+  for (const { account, previous } of accounts) {
     const key = 'auth:' + account.id;
     if (!due(ctx, key)) continue;
     if (account.auth_checked_at && ctx.clock.now().getTime() - Date.parse(account.auth_checked_at) < 5 * 60_000) continue;
     const login = loginWindowStatus(ctx, account.id);
     if (login && login.state === 'running') continue;
-    const attempt = (maintenanceJob(ctx, key)?.attempts ?? 0) + 1;
+    const attempt = (previous?.attempts ?? 0) + 1;
     save(ctx, key, 'running', attempt, 60_000, '正在自动检查账号连接');
     try {
       const result = await syncAccountAuth(ctx, account.id);

@@ -10,8 +10,11 @@ import (
 
 type Browser struct {
 	*headless_browser.Browser
-	lease *accountlock.Lease
-	once  sync.Once
+	lease          *accountlock.Lease
+	once           sync.Once
+	refreshBinding cookies.Binding
+	initialJar     []byte
+	seed           int
 }
 
 func acquireOperation() *accountlock.Lease {
@@ -35,6 +38,7 @@ func (b *Browser) Close() {
 				b.lease.Poison()
 			}
 		}()
+		b.refreshSession()
 		b.Browser.Close()
 		clean = true
 		if err := b.lease.Release(); err != nil {
@@ -46,6 +50,18 @@ func (b *Browser) Close() {
 // A receipt verifier is a child of the SAME operation. All its browsers must
 // close before ownership can pass to MCP, another helper, or credential changes.
 func (b *Browser) NewSibling(headless bool) *Browser {
+	jar, err := b.cookieJar("mainland")
+	if err != nil {
+		panic("account receipt verifier session unavailable")
+	}
 	b.lease.Retain()
-	return newOwnedBrowser(headless, b.lease)
+	return newOwnedBrowser(headless, b.lease, WithoutSessionRefresh(), WithFingerprintSeed(b.seed), MainlandOnly(), func(c *browserConfig) { c.transientJar = jar })
+}
+
+// Replace a checked but unusable login browser with a clean candidate under
+// the same lease. Closing the old process cannot release account ownership.
+func (b *Browser) NewLoginCandidate() *Browser {
+	b.lease.Retain()
+	b.Close()
+	return newOwnedBrowser(false, b.lease, WithoutSessionRefresh(), WithFingerprintSeed(b.seed), func(c *browserConfig) { c.transientJar = []byte("[]") })
 }

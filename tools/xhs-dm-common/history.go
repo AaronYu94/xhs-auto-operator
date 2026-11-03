@@ -80,12 +80,17 @@ func StartHistoryMonitor(page *rod.Page, own string, peers []string) (*historyMo
 		return nil, e
 	}
 	pending := map[proto.NetworkRequestID]string{}
+	cached := map[proto.NetworkRequestID]bool{}
 	wait := p.EachEvent(func(e *proto.NetworkResponseReceived) {
 		endpoint := historyEndpoint(e.Response.URL)
-		if endpoint != "" && e.Response.Status == 200 {
+		if endpoint != "" && e.Response.Status == 200 && !e.Response.FromDiskCache && !e.Response.FromServiceWorker && !e.Response.FromPrefetchCache && !cached[e.RequestID] {
 			pending[e.RequestID] = endpoint
 		}
+	}, func(e *proto.NetworkRequestServedFromCache) {
+		cached[e.RequestID] = true
+		delete(pending, e.RequestID)
 	}, func(e *proto.NetworkLoadingFinished) {
+		delete(cached, e.RequestID)
 		endpoint, ok := pending[e.RequestID]
 		if !ok {
 			return
@@ -103,7 +108,7 @@ func StartHistoryMonitor(page *rod.Page, own string, peers []string) (*historyMo
 			}
 		}
 		m.observe(endpoint, raw)
-	}, func(e *proto.NetworkLoadingFailed) { delete(pending, e.RequestID) })
+	}, func(e *proto.NetworkLoadingFailed) { delete(pending, e.RequestID); delete(cached, e.RequestID) })
 	go func() { defer close(m.done); wait() }()
 	return m, nil
 }
@@ -236,7 +241,17 @@ func (m *historyMonitor) Snapshot(peer string) historySnapshot {
 	for id, msg := range p.messages {
 		out.Messages[id] = msg
 	}
-	if !p.rangeKnown || p.invalid || p.max <= 0 || p.start >= p.max {
+	if !p.rangeKnown || p.invalid {
+		return out
+	}
+	// A successful chats response with an explicit own/peer row and the
+	// canonical zero/zero range proves a new empty thread. Missing rows and
+	// zero-length nonzero ranges cannot prove it. Callers must also bind the UI.
+	if p.max == 0 && p.start == 0 {
+		out.Complete = len(p.stores) == 0
+		return out
+	}
+	if p.start >= p.max {
 		return out
 	}
 	// No inference from range_blank_end_store_id. Every integer must be present.

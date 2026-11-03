@@ -109,9 +109,10 @@ case "$CMD" in
     ;;
   build-login-helper)
     src="${XHS_MCP_SRC:-}"
-    [[ -n "$src" && -f "$src/go.mod" ]] || die "set XHS_MCP_SRC to the xiaohongshu-mcp source checkout the instances were built from"
+    [[ -n "$src" && -f "$src/go.mod" ]] || die "set XHS_MCP_SRC to the prepared runtime source the instances were built from"
     command -v go >/dev/null 2>&1 || die "Go is required to build the login helper"
     src="$(cd "$src" && pwd)"
+    [[ -f "$src/browser/session.go" ]] || die "prepare and build all connector components with scripts/build-connector-runtime.sh first"
     mkdir -p "$(dirname "$LOGIN_HELPER")"
     out="$(cd "$(dirname "$LOGIN_HELPER")" && pwd)/$(basename "$LOGIN_HELPER")"
     build="$(mktemp -d)"
@@ -134,7 +135,9 @@ case "$CMD" in
     [[ -d "$dir" ]] || die "no instance $name in $DATA_DIR (start it first: $0 start …)"
     echo "Opening a login window for $name: scan the QR code in that window with this account's own Xiaohongshu app,"
     echo "and leave the window open until it closes itself."
-    env -u XHS_PROXY -u XHS_FP_SEED COOKIES_PATH="$(cd "$dir" && pwd)/cookies.json" "$LOGIN_HELPER" -timeout "${XHS_LOGIN_TIMEOUT:-300}"
+    expected=()
+    if [[ "$name" =~ ^[a-f0-9]{24}$ ]]; then expected=(-expected-uid "$name"); fi
+    env -u XHS_PROXY -u XHS_FP_SEED COOKIES_PATH="$(cd "$dir" && pwd)/cookies.json" "$LOGIN_HELPER" -timeout "${XHS_LOGIN_TIMEOUT:-300}" "${expected[@]}"
     echo "Done. The running instance uses the new session on its next call; check it in the console (账号 → 检测登录状态)."
     ;;
   *)

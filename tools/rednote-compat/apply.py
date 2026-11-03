@@ -20,7 +20,7 @@ def edit(name, old, new):
     path.write_text(text.replace(old, new, 1))
 
 shutil.copyfile(here / 'identity.go', root / 'identity.go')
-shutil.copyfile(here / 'identity_test.go', root / 'identity_test.go')
+shutil.copytree(here / 'sessionidentity', root / 'sessionidentity')
 shutil.copyfile(here / 'site.go', root / 'xiaohongshu/site.go')
 shutil.copyfile(here / 'site_test.go', root / 'xiaohongshu/site_test.go')
 if dual:

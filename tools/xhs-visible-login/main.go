@@ -4,8 +4,7 @@
 // instance never sees the scan). Upstream's cmd/login opens a visible window but waits on one page element with
 // MustElement, which panics ("Session with given id not found") when the page target changes after the scan, before
 // the cookies are saved. This helper uses the same browser binary and fingerprint seed as the instance (it is built
-// against the local xiaohongshu-mcp source), watches cookies at the browser level, saves them once web_session changes
-// and only reports success after a fresh page sees the logged-in session.
+// against the local xiaohongshu-mcp source), watches cookies at the browser level and publishes them only after a fresh page verifies the expected account.
 //
 // Usage: COOKIES_PATH=<instance dir>/cookies.json xhs-visible-login [-timeout 300] [-qr <path>]
 // With -qr the helper also copies the login QR code shown in its window to <path> (PNG, rewritten whenever the page
@@ -21,7 +20,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"flag"
-	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -32,7 +30,6 @@ import (
 	"github.com/go-rod/rod/lib/proto"
 	"github.com/sirupsen/logrus"
 	"github.com/xpzouying/xiaohongshu-mcp/browser"
-	"github.com/xpzouying/xiaohongshu-mcp/configs"
 	"github.com/xpzouying/xiaohongshu-mcp/cookies"
 )
 
@@ -44,8 +41,7 @@ func rednoteEnabled() bool {
 	if continuedSite != "" {
 		return continuedSite == "rednote"
 	}
-	b, err := os.ReadFile(cookies.GetCookiesFilePath() + ".site")
-	return err == nil && strings.TrimSpace(string(b)) == "rednote"
+	return cookies.AccountSite(cookies.GetCookiesFilePath()) == "rednote"
 }
 
 func loginURL() string {
@@ -111,35 +107,17 @@ func isMainlandURL(raw string) bool {
 	return err == nil && u.Scheme == "https" && u.Hostname() == "www.xiaohongshu.com"
 }
 
-// loggedIn checks the session on a fresh page; upstream's check uses Must* calls, so panics count as "not logged in".
-func loggedIn(b interface{ NewPage() *rod.Page }) (ok bool, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			ok, err = false, fmt.Errorf("login check failed: %v", r)
-		}
-	}()
-	page := b.NewPage()
-	defer page.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	page = page.Context(ctx)
-	// Select the actual origin explicitly. Adapter sidecars are committed only
-	// after this check, so they may still describe the previous site.
-	expected := "mainland"
+func selectedSite() string {
 	if rednoteEnabled() {
-		expected = "rednote"
+		return "rednote"
 	}
-	if err := page.Navigate(loginURL()); err != nil {
-		return false, err
-	}
-	for i := 0; i < 10; i++ {
-		link, err := page.Eval(ownProfileScript)
-		if err == nil && link.Value.String() != "" && trustedSite(link.Value.String()) == expected {
-			return true, nil
-		}
-		time.Sleep(time.Second)
-	}
-	return false, nil
+	return "mainland"
+}
+
+func verifyLogin(b *browser.Browser, expected string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	return b.PublishSession(ctx, expected, selectedSite())
 }
 
 // qrScript finds the QR code the page currently asks for: the identity check Xiaohongshu shows after the scan of a
@@ -230,17 +208,16 @@ func hasSavedSession(store cookies.Cookier) bool {
 	return json.Unmarshal(data, &values) == nil && len(values) > 0
 }
 
-func run(timeout time.Duration, qrPath string) (code int) {
+func run(timeout time.Duration, qrPath, expected string) (code int) {
 	if qrPath != "" {
 		_ = os.Remove(qrPath)
 		_ = os.Remove(qrPath + ".stage")
 		_ = os.Remove(qrPath + ".progress")
 	}
 	path := cookies.GetCookiesFilePath()
-	store := cookies.NewLoadCookie(path)
-	b := browser.NewBrowser(false, browser.WithFingerprintSeed(configs.ResolveFingerprintSeed(store)))
+	b := browser.NewBrowser(false, browser.WithoutSessionRefresh(), browser.WithAccountFingerprint())
 	defer b.Close()
-	store = b.SessionStore()
+	store := b.SessionStore()
 	defer func() {
 		if r := recover(); r != nil {
 			logrus.Errorf("LOGIN_FAILED: %v", r)
@@ -249,10 +226,12 @@ func run(timeout time.Duration, qrPath string) (code int) {
 	}()
 
 	if hasSavedSession(store) {
-		if ok, _ := loggedIn(b); ok {
+		if (expected != "" || store.Binding().UID != "") && verifyLogin(b, expected) == nil {
 			logrus.Info("LOGIN_OK: already logged in")
 			return 0
 		}
+		b = b.NewLoginCandidate()
+		defer b.Close()
 	}
 
 	page := b.NewPage()
@@ -326,36 +305,12 @@ func run(timeout time.Duration, qrPath string) (code int) {
 			continue
 		}
 		seen = cur
-		// Fresh-page identity readiness below replaces a fixed post-login sleep.
-		if latest, err := rb.GetCookies(); err == nil {
-			cks = latest
-		}
-		data, err := json.Marshal(cks)
-		if err != nil {
-			logrus.Errorf("LOGIN_FAILED: encode cookies: %v", err)
-			return 1
-		}
-		if err := store.SaveCookies(data); err != nil {
-			logrus.Errorf("LOGIN_FAILED: save cookies to %s: %v", path, err)
-			return 1
-		}
-		_ = os.Chmod(path, 0o600) // the file is a live session
-		if ok, err := loggedIn(b); ok {
-			site := "mainland"
-			if rednoteEnabled() {
-				site = "rednote"
-			}
-			if err := os.WriteFile(path+".site.tmp", []byte(site), 0600); err != nil {
-				return 1
-			}
-			if err := os.Rename(path+".site.tmp", path+".site"); err != nil {
-				return 1
-			}
-			logrus.Infof("LOGIN_OK: logged in; %d cookies saved to %s", len(cks), path)
+		if err := verifyLogin(b, expected); err == nil {
+			logrus.Info("LOGIN_OK: verified account session published")
 			return 0
-		} else {
-			logrus.Warnf("session cookie changed but the login is not confirmed yet (%v); still waiting", err)
 		}
+		logrus.Warn("candidate session could not be verified for this account; saved session unchanged")
+
 	}
 	logrus.Errorf("LOGIN_TIMEOUT: no confirmed login within %s", timeout)
 	return 2
@@ -364,6 +319,7 @@ func run(timeout time.Duration, qrPath string) (code int) {
 func main() {
 	timeoutSec := flag.Int("timeout", 300, "seconds to wait for the QR scan")
 	qrPath := flag.String("qr", "", "also copy the login QR code shown in the window to this PNG file")
+	expected := flag.String("expected-uid", "", "platform UID of the assigned account when known")
 	flag.Parse()
-	os.Exit(run(time.Duration(*timeoutSec)*time.Second, *qrPath))
+	os.Exit(run(time.Duration(*timeoutSec)*time.Second, *qrPath, *expected))
 }

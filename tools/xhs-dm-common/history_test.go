@@ -61,9 +61,9 @@ func TestHistoryDelayedGapAndForeignScope(t *testing.T) {
 }
 func TestHistoryFailsClosedAndConcurrentSnapshots(t *testing.T) {
 	m := newHistoryMonitor(historyTestOwn, []string{historyTestPeer})
-	historyTestRange(m, historyTestOwn, historyTestPeer, 0, 0)
+	m.observe("/api/im/web/v3/chats", historyTestEnvelope(map[string]any{"chats": []any{}}))
 	if m.Snapshot(historyTestPeer).Complete {
-		t.Fatal("zero range interpreted as empty")
+		t.Fatal("absent range interpreted as empty")
 	}
 	historyTestRange(m, historyTestOwn, historyTestPeer, 0, 2)
 	var wg sync.WaitGroup
@@ -107,5 +107,22 @@ func TestHistoryErrorResponseAndBlankRangeCannotFillGap(t *testing.T) {
 	snap := m.Snapshot(historyTestPeer)
 	if snap.Complete || len(snap.Messages) != 1 {
 		t.Fatal("blank range inferred or service sender dropped")
+	}
+}
+
+func TestExplicitEmptyRangeRequiresExactConversationAndNoRecords(t *testing.T) {
+	own := "111111111111111111111111"
+	peer := "222222222222222222222222"
+	m := newHistoryMonitor(own, []string{peer})
+	if m.Snapshot(peer).Complete {
+		t.Fatal("absence is not evidence of empty history")
+	}
+	m.observe("/api/im/web/v3/chats", historyTestEnvelope(map[string]any{"chats": []any{map[string]any{"user_id": "333333333333333333333333", "chat_user_id": peer, "start_store_id": 0, "max_store_id": 0}}}))
+	if m.Snapshot(peer).Complete {
+		t.Fatal("wrong account supplied empty history")
+	}
+	m.observe("/api/im/web/v3/chats", historyTestEnvelope(map[string]any{"chats": []any{map[string]any{"user_id": own, "chat_user_id": peer, "start_store_id": 0, "max_store_id": 0}}}))
+	if !m.Snapshot(peer).Complete {
+		t.Fatal("explicit empty history rejected")
 	}
 }

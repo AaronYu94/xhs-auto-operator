@@ -11,6 +11,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -59,7 +60,7 @@ func Acquire(ctx context.Context, session string) (*Lease, error) {
 			}
 			token := hex.EncodeToString(nonce)
 			host, _ := os.Hostname()
-			raw, _ := json.Marshal(map[string]any{"version": 1, "lease_id": token, "pid": os.Getpid(), "host": host, "acquired_at": time.Now().UTC().Format(time.RFC3339Nano)})
+			raw, _ := json.Marshal(ownerMetadata(token, host))
 			f, e := os.OpenFile(filepath.Join(path, "owner.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 			if e != nil {
 				return nil, e
@@ -86,6 +87,24 @@ func Acquire(ctx context.Context, session string) (*Lease, error) {
 		case <-timer.C:
 		}
 	}
+}
+
+func ownerMetadata(token, host string) map[string]any {
+	owner := map[string]any{"version": 2, "lease_id": token, "pid": os.Getpid(), "host": host, "acquired_at": time.Now().UTC().Format(time.RFC3339Nano)}
+	// Only the unified Linux cgroup and boot identity can be used by the
+	// managed-service recovery command. Other environments remain fail closed.
+	boot, bootErr := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	groups, groupsErr := os.ReadFile("/proc/self/cgroup")
+	if bootErr == nil && groupsErr == nil {
+		for _, line := range strings.Split(string(groups), "\n") {
+			if group, ok := strings.CutPrefix(line, "0::"); ok && strings.HasPrefix(group, "/") {
+				owner["boot_id"] = strings.TrimSpace(string(boot))
+				owner["cgroup"] = group
+				break
+			}
+		}
+	}
+	return owner
 }
 func (l *Lease) ValidFor(session string) bool {
 	if l == nil {

@@ -73,3 +73,8 @@ See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks 
 For an inbox awaiting login or a safety challenge, account sync uses fresh own-identity evidence. A verified
 same-account login makes the next inbox poll due while preserving the checkpoint. An explicit logout pauses
 automatic inbox work for the affected sales account.
+
+Visible login passes the previously verified platform UID when it is known. The helper only publishes
+the new cookie snapshot after the fresh page verifies that UID at the selected site. Failed or interrupted
+verification leaves the previous snapshot in place. Only explicit logout or challenge evidence changes an
+unknown browser state into a phone action.

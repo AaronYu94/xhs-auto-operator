@@ -14,9 +14,11 @@ type receiptMessage struct {
 	Outgoing bool   `json:"outgoing"`
 }
 type receiptSnapshot struct {
-	Sender   string           `json:"sender"`
-	Peer     string           `json:"peer"`
-	Messages []receiptMessage `json:"messages"`
+	Sender      string           `json:"sender"`
+	Peer        string           `json:"peer"`
+	HeaderBound bool             `json:"header_bound"`
+	IdleHistory bool             `json:"idle_history"`
+	Messages    []receiptMessage `json:"messages"`
 }
 
 // Snapshot only rendered DOM: no private stores, optimistic state, or generated IDs.
@@ -24,7 +26,11 @@ func readReceiptSnapshot(page *rod.Page) (receiptSnapshot, error) {
 	result, err := page.Eval(`() => {
  const own=[...document.querySelectorAll('a[href*="/user/profile/"]')].filter(a=>a.innerText.trim()==='我').map(a=>a.getAttribute('href').split('/').pop());
  const active=[...document.querySelectorAll('.xhs-im-conv-item--active[data-conv-kind="c2c"]')];
- return JSON.stringify({sender:own.length&&new Set(own).size===1?own[0]:'',peer:active.length===1?active[0].getAttribute('data-conv-id'):'',messages:[...document.querySelectorAll('.xhs-im-chat-window .chat-item[data-content-type="1"]')].map(e=>({id:e.getAttribute('data-message-id')||'',text:e.querySelector('.xhs-im-bubble__text')?.textContent||'',outgoing:!!e.querySelector('.chat-item__content--right .chat-item__bubble--me')}))});
+ const windows=document.querySelectorAll('.xhs-im-chat-window'),win=windows.length===1?windows[0]:null;
+ const nick=active.length===1?active[0].querySelector('.xhs-im-conv-item__name')?.textContent?.trim():'';
+ const header=win?.querySelector('.xhs-im-chat-window__header-name')?.textContent?.trim();
+ const idle=!!win?.querySelector('.xhs-im-msg-list-wrap')&&![...win.querySelectorAll('[class*="loading"],[aria-busy="true"]')].some(e=>e.getClientRects().length>0);
+ return JSON.stringify({sender:location.origin==='https://www.xiaohongshu.com'&&own.length&&new Set(own).size===1?own[0]:'',peer:active.length===1?active[0].getAttribute('data-conv-id'):'',header_bound:!!nick&&nick===header,idle_history:idle,messages:[...document.querySelectorAll('.xhs-im-chat-window .chat-item[data-content-type="1"]')].map(e=>({id:e.getAttribute('data-message-id')||'',text:e.querySelector('.xhs-im-bubble__text')?.textContent||'',outgoing:!!e.querySelector('.chat-item__content--right .chat-item__bubble--me')}))});
  }`)
 	if err != nil {
 		return receiptSnapshot{}, err
@@ -118,7 +124,7 @@ func validatedBaseline(page *rod.Page, monitor *historyMonitor, sender, peer str
 			return before, errors.New("account or recipient identity changed")
 		}
 		history := monitor.Snapshot(peer)
-		if history.Complete {
+		if history.Complete && (history.MaxStoreID > 0 || before.HeaderBound && before.IdleHistory && len(before.Messages) == 0) {
 			return mergeServerBaseline(before, history), nil
 		}
 		if page.GetContext().Err() != nil {

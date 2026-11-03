@@ -1,6 +1,6 @@
 // Read-only inbox transport: DOM text, with normal browser response metadata
 // proving history coverage. Opening a conversation can mark it read.
-// Never accesses framework stores, sends messages, or persists session cookies.
+// Never accesses message framework stores or sends messages. Session refresh is separately identity verified.
 package main
 
 import (
@@ -20,7 +20,6 @@ import (
 	"github.com/go-rod/rod"
 	"github.com/sirupsen/logrus"
 	"github.com/xpzouying/xiaohongshu-mcp/browser"
-	"github.com/xpzouying/xiaohongshu-mcp/configs"
 	"github.com/xpzouying/xiaohongshu-mcp/cookies"
 )
 
@@ -45,10 +44,12 @@ type result struct {
 	Coverage  *coverage `json:"coverage,omitempty"`
 }
 type coverage struct {
-	Requested []string `json:"requested_peer_ids"`
-	Checked   []string `json:"checked_peer_ids"`
-	Failed    []string `json:"failed_peer_ids"`
-	CheckedAt string   `json:"checked_at"`
+	Requested     []string          `json:"requested_peer_ids"`
+	Checked       []string          `json:"checked_peer_ids"`
+	Failed        []string          `json:"failed_peer_ids"`
+	CheckedAt     string            `json:"checked_at"`
+	Discovery     string            `json:"discovery"`
+	PeerCheckedAt map[string]string `json:"peer_checked_at,omitempty"`
 }
 type cache struct {
 	NextPeer  string    `json:"next_peer,omitempty"`
@@ -62,6 +63,7 @@ type snapshot struct {
 	Login                  bool
 	Own                    []string
 	Peer, Nickname, Header string
+	RoutePeer              string
 	Messages               []domMessage
 	Top                    bool
 	Busy                   bool
@@ -126,13 +128,8 @@ func main() {
 		return
 	}
 	cookiePath := cookies.GetCookiesFilePath()
-	if _, err = os.Stat(cookiePath); err != nil {
-		out.Status = "requires_auth"
-		out.Reason = "session file unavailable"
-		return
-	}
 	cpath := filepath.Join(filepath.Dir(cookiePath), ".dm-inbox-observed.json")
-	b := browser.NewBrowser(*headless, browser.WithFingerprintSeed(configs.ResolveFingerprintSeed(cookies.NewLoadCookie(cookiePath))))
+	b := browser.NewBrowser(*headless, browser.MainlandOnly(), browser.WithAccountFingerprint())
 	defer b.Close()
 	state, err := loadCache(cpath, *account, *sender)
 	if err != nil {
@@ -151,7 +148,7 @@ func main() {
 			return
 		}
 		s, e := readSnapshot(page)
-		if e == nil && s.Login {
+		if e == nil && s.Login && len(s.Own) == 0 {
 			out.Status = "requires_auth"
 			out.Reason = "login required"
 			return
@@ -168,10 +165,14 @@ func main() {
 			return
 		}
 	}
-	batch := selectBatch(targets, state.NextPeer, 1)
-	var scope failureScope
-	out.Status, out.Reason, out.Messages, scope = pollScoped(&state, targets, since, cpath, func(peer string) (string, string, failureScope) { return scanPeer(ctx, page, &state, peer) })
-	out.Coverage = coverageForPoll(out.Status, scope, targets, batch, time.Now().UTC())
+	const maxPeersPerRead = 3
+	out.Status, out.Reason, out.Messages, out.Coverage = pollBatch(&state, targets, since, cpath, maxPeersPerRead,
+		func(peer string) (string, string, failureScope) {
+			if ctx.Err() != nil {
+				return "unavailable", "inbox read deadline reached", failureAccount
+			}
+			return scanPeer(ctx, page, &state, peer)
+		}, time.Now)
 }
 
 type failureScope string
@@ -194,24 +195,51 @@ func coverageForPoll(status string, scope failureScope, targets, batch []string,
 	return out
 }
 
-// One peer per call permits healthy contacts to produce successful envelopes
-// even when another contact permanently fails. Cached observations for every
-// configured peer are replayed after each successful scan.
-func pollScoped(state *cache, targets []string, since time.Time, cpath string, scan func(string) (string, string, failureScope)) (string, string, []message, failureScope) {
-	batch := selectBatch(targets, state.NextPeer, 1)
+// Persist the fair cursor and all verified observations before returning coverage.
+// A peer-local failure cannot block another selected peer. An account-wide
+// failure discards current freshness but still keeps durable observations.
+func pollBatch(state *cache, targets []string, since time.Time, cpath string, limit int, scan func(string) (string, string, failureScope), now func() time.Time) (string, string, []message, *coverage) {
+	batch := selectBatch(targets, state.NextPeer, limit)
 	if len(batch) == 0 {
-		return "unavailable", "known-contact peer scope required", nil, failureAccount
+		return "unavailable", "known-contact peer scope required", nil, nil
 	}
-	peer := batch[0]
-	status, reason, scope := scan(peer)
-	advancePeer(state, targets, peer)
-	if err := saveCache(cpath, *state); err != nil {
-		return "unavailable", "observation/rotation cache write failed", nil, failureAccount
+	out := &coverage{Requested: targets, Checked: []string{}, Failed: []string{}, Discovery: "known_peers_only", PeerCheckedAt: map[string]string{}}
+	reason := "incomplete peer history"
+	for _, peer := range batch {
+		status, detail, scope := scan(peer)
+		advancePeer(state, targets, peer)
+		if err := saveCache(cpath, *state); err != nil {
+			return "unavailable", "observation/rotation cache write failed", nil, nil
+		}
+		at := now().UTC().Format("2006-01-02T15:04:05.000Z")
+		out.CheckedAt = at
+		if status == "ok" {
+			out.Checked = append(out.Checked, peer)
+			out.PeerCheckedAt[peer] = at
+			continue
+		}
+		if scope != failurePeer || status == "requires_auth" {
+			return status, detail, nil, nil
+		}
+		out.Failed = append(out.Failed, peer)
+		reason = detail
 	}
-	if status != "ok" {
-		return status, reason, nil, scope
+	if len(out.Checked) == 0 {
+		return "unavailable", reason, nil, out
 	}
-	return "ok", "", replay(*state, since, targets), ""
+	return "ok", "", replay(*state, since, targets), out
+}
+
+// Kept for existing unit checks of the one-peer rotation boundary.
+func pollScoped(state *cache, targets []string, since time.Time, cpath string, scan func(string) (string, string, failureScope)) (string, string, []message, failureScope) {
+	status, reason, messages, coverage := pollBatch(state, targets, since, cpath, 1, scan, time.Now)
+	if status == "ok" {
+		return status, reason, messages, ""
+	}
+	if coverage != nil {
+		return status, reason, nil, failurePeer
+	}
+	return status, reason, nil, failureAccount
 }
 
 // A failed peer advances rotation too, so it cannot permanently starve later peers.
@@ -248,13 +276,20 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (s
 			reason = "could not read inbox DOM"
 			return
 		}
-		if s.Login {
+		if s.Login && len(s.Own) == 0 {
 			status = "requires_auth"
 			reason = "login required"
 			return
 		}
 		if e = validateSnapshotIdentity(state, s, peer); e != nil {
 			reason = e.Error()
+			if len(s.Own) > 0 && !ownIdentity(state, s) {
+				return // positive conflicting account evidence
+			}
+			if pause(ctx, 500*time.Millisecond) {
+				continue
+			}
+			scope = historyFailureScope(state, peer, func() (snapshot, error) { return readSnapshot(page.Context(parentCtx).Timeout(2 * time.Second)) })
 			return
 		}
 		for _, msg := range s.Messages {
@@ -275,7 +310,7 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (s
 			status = "ok"
 			return
 		}
-		_, e = page.Eval(`() => { const el=document.querySelector('.xhs-im-msg-list-wrap'); if(!el) throw Error('no history'); el.scrollTop=0; el.dispatchEvent(new Event('scroll')); }`)
+		_, e = page.Eval(`() => { const el=document.querySelector('.xhs-im-msg-list-wrap'); if(el) { el.scrollTop=0; el.dispatchEvent(new Event('scroll')); } }`)
 		if e != nil {
 			reason = "conversation DOM transport failed"
 			return
@@ -291,15 +326,18 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (s
 	return
 }
 
-// Only a fresh, successful DOM read binding this account and selected thread can
-// classify missing history as peer-local. Transport, login and identity errors
-// are account-wide; an old pre-timeout snapshot is not continuing-session proof.
+// A fresh account observation and the selected thread, or a trusted exact
+// openUid route with no conflicting thread, localizes a failed attempt. The
+// route alone is never enough to verify a thread or promote observations.
 func historyFailureScope(state *cache, peer string, read func() (snapshot, error)) failureScope {
 	s, err := read()
-	if err != nil || s.Login || validateSnapshotIdentity(state, s, peer) != nil {
+	if err != nil || s.Login || !ownIdentity(state, s) {
 		return failureAccount
 	}
-	return failurePeer
+	if validateSnapshotIdentity(state, s, peer) == nil || (s.Peer == "" && s.RoutePeer == peer) {
+		return failurePeer
+	}
+	return failureAccount
 }
 
 // Promotion time is the durable first verified observation, never an earlier
@@ -308,7 +346,7 @@ func promoteHistory(state *cache, s snapshot, seen map[string]domMessage, h hist
 	if err := validateSnapshotIdentity(state, s, peer); err != nil {
 		return false, err
 	}
-	if s.Busy || !historyDOMComplete(h, seen, peer, state.SenderUID) {
+	if s.Busy || (h.MaxStoreID == 0 && !s.Top) || !historyDOMComplete(h, seen, peer, state.SenderUID) {
 		return false, nil
 	}
 	s.Messages = nil
@@ -420,8 +458,10 @@ func pause(ctx context.Context, d time.Duration) bool {
 const snapshotJS = `() => {
  const q=s=>document.querySelector(s), text=e=>(e?.textContent||'').trim();
  const visible=e=>!!e && e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0;
- const row=q('.xhs-im-conv-item--active[data-conv-kind="c2c"]');
- const win=q('.xhs-im-chat-window');
+ const active=document.querySelectorAll('.xhs-im-conv-item--active[data-conv-kind="c2c"]');
+ const row=active.length===1?active[0]:null;
+ const windows=document.querySelectorAll('.xhs-im-chat-window');
+ const win=windows.length===1?windows[0]:null;
  const nick=text(row?.querySelector('.xhs-im-conv-item__name'));
  const header=win?.querySelector('.xhs-im-chat-window__header-avatar');
  const list=win?.querySelector('.xhs-im-msg-list-wrap');
@@ -434,7 +474,8 @@ const snapshotJS = `() => {
   const peerAvatar=!!avatar && !!header && !!header.getAttribute('src') && avatar.getAttribute('src')===header.getAttribute('src') && nick!=='' && avatar.getAttribute('alt')!=='我的头像';
   return {ID:el.getAttribute('data-message-id')||'',Content:el.querySelector('.xhs-im-bubble__text')?.textContent||'',Direction:right&&mine?'outgoing':verifiedIncoming&&!right&&!mine&&peerAvatar?'incoming':'unknown'};
  });
- return JSON.stringify({Login:[...document.querySelectorAll('.login-container,[class*="login-modal"],.qrcode-img,[class*="login-box"]')].some(visible),Own:[...document.querySelectorAll('a[href^="/user/profile/"]')].filter(a=>text(a)==='我').map(a=>a.getAttribute('href').split('?')[0].split('/').pop()),Peer:row?.getAttribute('data-conv-id')||'',Nickname:nick,Header:text(win?.querySelector('.xhs-im-chat-window__header-name')),Messages:messages,Top:!!list&&list.scrollTop<=1,Busy:!!win&&[...win.querySelectorAll('[class*="loading"],[aria-busy="true"]')].some(visible)});
+ const trusted=location.origin==='https://www.xiaohongshu.com',chat=trusted&&location.pathname==='/chat';
+ return JSON.stringify({Login:chat&&document.readyState==='complete'&&visible(q('.login-container'))&&!visible(q('.captcha-modal-content'))&&!visible(q('.access-wrapper,.error-wrapper,.not-found-wrapper,.blocked-wrapper')),Own:trusted?[...document.querySelectorAll('a[href^="/user/profile/"]')].filter(a=>text(a)==='我').map(a=>new URL(a.href).pathname.replace(/\/$/,'').split('/').pop()):[],RoutePeer:chat&&active.length===0?new URLSearchParams(location.search).get('openUid')||'':'',Peer:row?.getAttribute('data-conv-id')||'',Nickname:nick,Header:text(win?.querySelector('.xhs-im-chat-window__header-name')),Messages:messages,Top:!!list&&list.scrollTop<=1,Busy:!!win&&[...win.querySelectorAll('[class*="loading"],[aria-busy="true"]')].some(visible)});
 }`
 
 func readSnapshot(p *rod.Page) (snapshot, error) {
@@ -446,14 +487,20 @@ func readSnapshot(p *rod.Page) (snapshot, error) {
 	e = json.Unmarshal([]byte(r.Value.Str()), &s)
 	return s, e
 }
-func validateSnapshotIdentity(c *cache, s snapshot, peer string) error {
+func ownIdentity(c *cache, s snapshot) bool {
 	if len(s.Own) == 0 {
-		return errors.New("logged-in identity unavailable")
+		return false
 	}
 	for _, own := range s.Own {
 		if own != c.SenderUID {
-			return errors.New("logged-in identity mismatch")
+			return false
 		}
+	}
+	return true
+}
+func validateSnapshotIdentity(c *cache, s snapshot, peer string) error {
+	if !ownIdentity(c, s) {
+		return errors.New("logged-in identity unavailable or mismatched")
 	}
 	if s.Peer != peer || s.Nickname == "" || s.Header != s.Nickname {
 		return errors.New("active peer identity not confirmed")

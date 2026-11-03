@@ -19,8 +19,8 @@ go build -o /absolute/path/to/rednote-readonly .
 
 Build the visible helper through `scripts/xhs-mcp-fleet.sh build-login-helper`.
 An account opts in with a sibling file `cookies.json.site` containing `rednote`.
-The helper opens Rednote directly, verifies the signed-in own-profile link,
-saves the original cookies with mode 0600, and checks a fresh page. It does not
+The helper opens Rednote directly and verifies the signed-in own UID on a fresh page before atomically
+publishing the cookies, UID and site with mode 0600. The sidecar is only the initial site selection. It does not
 guess the session cookie name or translate cookie domains. Mainland sessions
 without the sidecar retain their existing behavior.
 
@@ -46,7 +46,7 @@ MCP operations and its optional DM helper for these endpoints.
 ## Same-session continuation
 
 `apply.py /isolated/source --dual` keeps mainland tools/routes and checks the
-actual-site sidecar on every invocation. On Rednote, only status, lightweight own identity, own profile
+actual verified site on every invocation. It falls back to the sidecar for older snapshots. On Rednote, only status, lightweight own identity, own profile
 and cookie cleanup MCP tools are allowed; REST permits only the two read routes.
 Existing mainland account processes must not be replaced as part of this rollout.
 

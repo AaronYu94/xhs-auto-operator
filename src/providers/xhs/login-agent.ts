@@ -6,7 +6,7 @@
  * deploy/systemd/xhs-login-agent.service) runs as the instances' user, opens the visible login window under a virtual
  * display and takes requests through a spool directory both users share:
  *
- *   console → `<instance>.request`   empty; its presence is the request (the agent never reads what the console wrote)
+ *   console → `<instance>.request`   empty for initial binding, or the expected 24-hex platform UID
  *   agent   → renames it to `<instance>.running`, runs the helper with `-qr <instance>.qr.png`, then writes
  *             `<instance>.result` ({ok, detail}) and removes `.running`
  *
@@ -14,9 +14,10 @@
  * logs in by scanning it in the console: nobody needs to see the server's screen. Windows are only opened for instance
  * directories that already exist, at most MAX_WINDOWS at a time (each is a full browser).
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, closeSync, constants, existsSync, fstatSync, linkSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { INSTANCE_NAME_RE, readLoginSite, runVisibleLoginHelper, type VisibleLoginOutcome, type VisibleLoginRunner } from './visible-login.ts';
+import { INSTANCE_NAME_RE, readVerifiedLoginSite, runVisibleLoginHelper, type VisibleLoginOutcome, type VisibleLoginRunner } from './visible-login.ts';
 
 export const MAX_WINDOWS = 2;
 /** How long the console waits for the agent to pick a request up before saying it is not running. */
@@ -57,6 +58,7 @@ export interface AgentLoginRequest {
   spoolDir: string;
   instance: string;
   timeoutMs: number;
+  expectedPlatformUserId?: string;
   pickupMs?: number;
   pollMs?: number;
   /** injectable for tests */
@@ -65,18 +67,42 @@ export interface AgentLoginRequest {
 
 export type AgentLoginRunner = (req: AgentLoginRequest) => Promise<VisibleLoginOutcome>;
 
+function expectedLoginAccount(path: string): string | undefined {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || (stat.size !== 0 && stat.size !== 24)) throw new Error('invalid login request');
+    if (stat.size === 0) return undefined;
+    const raw = Buffer.alloc(25);
+    const n = readSync(fd, raw, 0, raw.length, 0);
+    const uid = raw.subarray(0, n).toString('utf8');
+    if (n !== 24 || !/^[a-f0-9]{24}$/.test(uid)) throw new Error('invalid login request');
+    return uid;
+  } finally { closeSync(fd); }
+}
+
 /** Ask the agent for a login window and wait for its result; never throws. */
 export const requestAgentLogin: AgentLoginRunner = async (req) => {
+  if (!INSTANCE_NAME_RE.test(req.instance) || (req.expectedPlatformUserId !== undefined && !/^[a-f0-9]{24}$/.test(req.expectedPlatformUserId))) return { ok: false, detail: 'invalid login request' };
   const sleep = req.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const pollMs = req.pollMs ?? 1000;
   const base = join(req.spoolDir, req.instance);
   removeQuietly(base + RESULT);
   // A window already open for this instance (e.g. requested before the console restarted) is waited on, not doubled.
   if (!existsSync(base + RUNNING)) {
+    const candidate = join(req.spoolDir, `.${req.instance}.${randomUUID()}.tmp`);
     try {
-      writeFileSync(base + REQUEST, '', { flag: 'w' });
+      // Publish only after the expected UID is completely written. An empty
+      // file is a distinct request for a genuinely unbound slot.
+      writeFileSync(candidate, req.expectedPlatformUserId ?? '', { flag: 'wx' });
+      // The agent owns the restricted spool but runs under a different
+      // primary group; the operator service's 0077 umask is otherwise too strict.
+      chmodSync(candidate, 0o644);
+      linkSync(candidate, base + REQUEST);
     } catch (err) {
-      return { ok: false, detail: `could not reach the login agent (${req.spoolDir}): ${(err as Error).message}` };
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') return { ok: false, detail: `could not reach the login agent (${req.spoolDir}): ${(err as Error).message}` };
+    } finally {
+      removeQuietly(candidate);
     }
   }
   const started = Date.now();
@@ -156,13 +182,19 @@ export async function runLoginAgent(opts: LoginAgentOptions): Promise<void> {
     const dir = join(opts.dataDir, instance);
     const job = (async () => {
       let outcome: VisibleLoginOutcome;
-      if (!existsSync(dir)) {
+      let expectedPlatformUserId: string | undefined;
+      let valid = true;
+      try { expectedPlatformUserId = expectedLoginAccount(base + RUNNING); } catch { valid = false; }
+      if (!valid) {
+        outcome = { ok: false, detail: 'invalid login request' };
+      } else if (!existsSync(dir)) {
         outcome = { ok: false, detail: `no state directory for instance ${instance}` };
       } else {
         for (const sub of ['config', 'tmp']) mkdirSync(join(dir, sub), { recursive: true, mode: 0o700 });
         log(`login window for ${instance}`);
         outcome = await run({
           signal: controller.signal,
+          expectedPlatformUserId,
           helperPath: opts.helperPath,
           cookiesPath: join(dir, 'cookies.json'),
           timeoutMs: opts.timeoutMs,
@@ -171,7 +203,7 @@ export async function runLoginAgent(opts: LoginAgentOptions): Promise<void> {
           env: { ...opts.env, HOME: dir, XDG_CONFIG_HOME: join(dir, 'config'), TMPDIR: join(dir, 'tmp') },
         }).catch((err: unknown) => ({ ok: false, detail: `login helper failed: ${(err as Error)?.message ?? String(err)}` }));
         if (outcome.ok) {
-          const site = readLoginSite(join(dir, 'cookies.json.site'));
+          const site = readVerifiedLoginSite(join(dir, 'cookies.json'));
           if (!site && existsSync(join(dir, 'cookies.json.continuation'))) outcome={ok:false,detail:'verified login site missing'};
           if (site) {
             try { writeFileSync(base+'.site.tmp',site,{mode:0o640});renameSync(base+'.site.tmp',base+'.site'); }

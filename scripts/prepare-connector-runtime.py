@@ -11,20 +11,48 @@ def edit(path, old, new, count=1):
     p.write_text(text.replace(old, new))
 shutil.copytree(root/'tools/connector-runtime/accountlock',src/'accountlock',dirs_exist_ok=True)
 shutil.copy(root/'tools/connector-runtime/browser/owned.go',src/'browser/owned.go')
-shutil.copy(root/'tools/connector-runtime/cookies/owned_test.go',src/'cookies/owned_test.go')
+for item in (root/'tools/connector-runtime/cookies').glob('*.go'):
+    shutil.copy(item, src/'cookies'/item.name)
+for item in (root/'tools/connector-runtime/browser').glob('session*.go'):
+    shutil.copy(item, src/'browser'/item.name)
 edit('browser/browser.go','func NewBrowser(headless bool, options ...Option) *headless_browser.Browser {', '''func NewBrowser(headless bool, options ...Option) *Browser {
  return newOwnedBrowser(headless, acquireOperation(), options...)
 }
 func newOwnedBrowser(headless bool, lease *accountlock.Lease, options ...Option) *Browser {''')
 edit('browser/browser.go','"fmt"','"fmt"\n "github.com/xpzouying/xiaohongshu-mcp/accountlock"')
 edit('browser/browser.go','cookies.NewLoadCookie(cookiePath)','cookies.NewLoadCookie(cookiePath, lease)')
-edit('browser/browser.go','return headless_browser.New(opts...)','return &Browser{Browser: headless_browser.New(opts...), lease: lease}')
+edit('browser/browser.go','return headless_browser.New(opts...)','return openOwned(opts, lease, cookieLoader, cfg)')
+edit('browser/browser.go','proxy string\n}', 'proxy string\n skipRefresh bool\n mainlandOnly bool\n candidateSeed bool\n transientJar []byte\n}')
+edit('browser/browser.go','\n\t// 只用内置浏览器', '''
+ if cfg.mainlandOnly && cookies.AccountSite(cookies.GetCookiesFilePath())!="mainland" {
+  if err:=lease.Release();err!=nil{panic(err)}
+  panic("Rednote session supports own-profile reads only")
+ }
+ if cfg.candidateSeed {cfg.fingerprintSeed=cookies.AccountFingerprint(cookies.GetCookiesFilePath(),configs.NewCandidateSeed)}
+\t// 只用内置浏览器''')
+edit('browser/browser.go','"fmt"', '"fmt"\n "github.com/xpzouying/xiaohongshu-mcp/configs"')
+with (src/'configs/seed.go').open('a') as f:
+    f.write('''
+// NewCandidateSeed is used by the account browser before verified publication.
+func NewCandidateSeed() int { return newSeed() }
+''')
+edit('browser/browser.go','if data, err := cookieLoader.LoadCookies(); err == nil {','if len(cfg.transientJar)>0 { opts=append(opts,headless_browser.WithCookies(string(cfg.transientJar))) } else if data, err := cookieLoader.LoadCookies(); err == nil {')
+edit('xiaohongshu/site.go','b, err := os.ReadFile(cookies.GetCookiesFilePath() + ".site")\n\treturn err == nil && strings.TrimSpace(string(b)) == "rednote"', 'return cookies.AccountSite(cookies.GetCookiesFilePath()) == "rednote"')
+edit('xiaohongshu/site.go','\t"os"\n','')
 # Session writes during login carry the precise owner capability. Other writes
 # (including seed initialization and deletion) acquire the same bounded lock.
 edit('cookies/cookies.go','"encoding/json"','"encoding/json"\n "context"\n "github.com/xpzouying/xiaohongshu-mcp/accountlock"')
 edit('cookies/cookies.go','path string\n}', 'path string\n lease *accountlock.Lease\n}')
 edit('cookies/cookies.go','func NewLoadCookie(path string) Cookier {','func NewLoadCookie(path string, leases ...*accountlock.Lease) Cookier {')
 edit('cookies/cookies.go','return &localCookie{\n\t\tpath: path,\n\t}', 'c := &localCookie{path:path}\n if len(leases)>0 {c.lease=leases[0]}\n return c')
+edit('cookies/cookies.go','Version int', 'UID string `json:"verified_uid,omitempty"`\n Site string `json:"verified_site,omitempty"`\n Version int')
+edit('cookies/cookies.go','type Cookier interface {','type Cookier interface {\n Binding() Binding\n SaveVerified([]byte, Binding, ...int) error')
+edit('cookies/cookies.go','return c.write(data, c.LoadSeed())','if c.Binding().Site != "" {return errors.New("managed session requires verified publication")};return c.write(data, c.LoadSeed(), Binding{})')
+edit('cookies/cookies.go','return c.write(cks, seed)','return c.write(cks, seed, c.Binding())')
+edit('cookies/cookies.go','write(cks []byte, seed int)', 'write(cks []byte, seed int, binding Binding)')
+edit('cookies/cookies.go','Version: 2,','Version: 2, UID: binding.UID, Site: binding.Site,')
+edit('cookies/cookies.go','return os.WriteFile(c.path, data, 0644)','return writeAtomic(c.path, data, os.Rename)')
+edit('cookies/cookies.go','if _, err := os.Stat(c.path); os.IsNotExist(err) {\n\t\t// 文件不存在，返回 nil（认为已经删除）\n\t\treturn nil\n\t}\n\treturn os.Remove(c.path)','return c.deleteSession()')
 for signature in ['func (c *localCookie) SaveCookies(data []byte) error {','func (c *localCookie) SaveSeed(seed int) error {','func (c *localCookie) DeleteCookies() error {']:
     edit('cookies/cookies.go',signature,signature+'\n release,err:=c.acquireWrite();if err!=nil{return err};defer release()')
 with (src/'cookies/cookies.go').open('a') as f:
@@ -37,11 +65,56 @@ func (c *localCookie) acquireWrite() (func(),error) {
 }
 ''')
 edit('service.go','"github.com/xpzouying/headless_browser"','')
-edit('service.go','func newBrowser() *headless_browser.Browser {','func newBrowser() *browser.Browser {')
+edit('service.go','func newBrowser() *headless_browser.Browser {','''func newBrowser() *browser.Browser { return openServiceBrowser(browser.MainlandOnly()) }
+func openServiceBrowser(options ...browser.Option) *browser.Browser {''')
+edit('service.go','return browser.NewBrowser(configs.IsHeadless(),\n\t\tbrowser.WithFingerprintSeed(configs.FingerprintSeed()),\n\t\tbrowser.WithProxy(configs.Proxy()),\n\t)', '''return browser.NewBrowser(configs.IsHeadless(),append(options,
+ browser.WithAccountFingerprint(),browser.WithProxy(configs.Proxy()))...)''')
+edit('service.go','func withBrowserPage(fn func(*rod.Page) error) error {\n\tb := newBrowser()', 'func withBrowserPage(fn func(*rod.Page) error) error {\n b := openServiceBrowser()')
+edit('identity.go','b := newBrowser()', 'b := openServiceBrowser()')
+edit('identity.go','page := b.NewPage()\n\tdefer page.Close()\n\treturn sessionidentity.Read(ctx, page, xiaohongshu.SiteURL("https://www.xiaohongshu.com/explore"))', 'return b.ReadIdentity(ctx, expectedUID, cookies.AccountSite(cookies.GetCookiesFilePath()))')
+edit('identity.go','"github.com/xpzouying/xiaohongshu-mcp/xiaohongshu"', '"github.com/xpzouying/xiaohongshu-mcp/cookies"')
+edit('main.go','\tconfigs.SetFingerprintSeed(configs.ResolveFingerprintSeed(\n\t\tcookies.NewLoadCookie(cookies.GetCookiesFilePath())))\n','')
+edit('main.go','\t// 入口层解析出 seed 和代理，经 configs 透传给浏览器工厂。\n\t// seed 取值：环境变量 > 会话文件 > 新生成并写回，保证同一账号每次启动一致。','\t// Browser factories read the account fingerprint under operation ownership.')
+edit('main.go','\t"github.com/xpzouying/xiaohongshu-mcp/cookies"\n','')
+import re
 for path in ['service.go','cmd/login/main.go']:
-    edit(path,'saveCookies(page)', 'saveCookies(page, b)')
-    edit(path,'func saveCookies(page *rod.Page) error {','func saveCookies(page *rod.Page, b *browser.Browser) error {')
-    edit(path,'return cookieLoader.SaveCookies(data)','_ = cookieLoader\n return b.SessionStore().SaveCookies(data)')
+    edit(path,'saveCookies(page)', 'saveCookies(b)')
+    p=src/path
+    text=p.read_text()
+    text,n=re.subn(r'func saveCookies\(page \*rod.Page\) error \{.*?\n\}',
+        'func saveCookies(b *browser.Browser) error {\n ctx,cancel:=context.WithTimeout(context.Background(),35*time.Second);defer cancel()\n return b.PublishSession(ctx, "", cookies.AccountSite(cookies.GetCookiesFilePath()))\n}', text, flags=re.S)
+    if n != 1:
+        raise SystemExit(f'Unsupported session publisher: {path}')
+    if path=='cmd/login/main.go':
+        text=text.replace('"flag"', '"flag"\n "time"')
+        text=text.replace('\tstore := cookies.NewLoadCookie(cookies.GetCookiesFilePath())\n','')
+        text=text.replace('browser.WithFingerprintSeed(configs.ResolveFingerprintSeed(store)),','browser.WithAccountFingerprint(), browser.WithoutSessionRefresh(),')
+    for imp in ['encoding/json','github.com/go-rod/rod']:
+        if text.count(imp)==1:
+            symbol=('json' if imp=='encoding/json' else 'rod')+'.'
+            if symbol not in text:
+                text=text.replace(f'\t"{imp}"\n','')
+    p.write_text(text)
 
 edit('service.go','s.waitScanInBackground(loginAction, page, deferFunc, timeout)','s.waitScanInBackground(loginAction, page, b, deferFunc, timeout)')
 edit('service.go','loginAction *xiaohongshu.LoginAction, page *rod.Page, closeBrowser func()', 'loginAction *xiaohongshu.LoginAction, page *rod.Page, b *browser.Browser, closeBrowser func()')
+
+# Legacy status and dedicated identity share the same positive/unknown evidence.
+p=src/'service.go'
+text=p.read_text()
+a=text.index('func (s *XiaohongshuService) CheckLoginStatus(')
+b=text.index('// GetLoginQrcode',a)
+text=text[:a]+'''func (s *XiaohongshuService) CheckLoginStatus(ctx context.Context) (*LoginStatusResponse, error) {
+ data,err:=s.GetMyIdentity(ctx,"")
+ if err!=nil {
+  if sessionidentity.FailureState(err)==sessionidentity.LoggedOut {return &LoginStatusResponse{},nil}
+  return nil,err
+ }
+ uid,_:=data["userId"].(string)
+ info,_:=data["userBasicInfo"].(map[string]any)
+ name,_:=info["nickname"].(string)
+ return &LoginStatusResponse{IsLoggedIn:true,Username:name,UserID:uid},nil
+}
+
+'''+text[b:]
+p.write_text(text.replace('"context"', '"context"\n "github.com/xpzouying/xiaohongshu-mcp/sessionidentity"',1))

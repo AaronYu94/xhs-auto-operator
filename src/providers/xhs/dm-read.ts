@@ -35,11 +35,20 @@ export function parseReaderOutput(output: string, exitCode: number | null, accou
   if (r.version !== 1 || !id(accountId) || r.account_id !== accountId || !/^[a-f0-9]{24}$/.test(senderPlatformUserId) || r.sender_user_id !== senderPlatformUserId) return failed('Inbox reader protocol or account identity mismatch');
   const coverage = r.coverage as XhsInboxCoverage | undefined;
   if (coverage && (!Array.isArray(coverage.requested_peer_ids) || !Array.isArray(coverage.checked_peer_ids) || !Array.isArray(coverage.failed_peer_ids)
+    || (coverage.discovery !== undefined && coverage.discovery !== 'known_peers_only')
     || !timestamp(coverage.checked_at) || [...coverage.requested_peer_ids, ...coverage.checked_peer_ids, ...coverage.failed_peer_ids].some(p => !/^[a-f0-9]{24}$/.test(p))
     || new Set(coverage.requested_peer_ids).size !== coverage.requested_peer_ids.length
     || new Set([...coverage.checked_peer_ids, ...coverage.failed_peer_ids]).size !== coverage.checked_peer_ids.length + coverage.failed_peer_ids.length
     || [...coverage.checked_peer_ids, ...coverage.failed_peer_ids].some(p => !coverage.requested_peer_ids.includes(p))
     || (r.status !== 'ok' && coverage.checked_peer_ids.length > 0))) return failed('Inbox reader returned invalid coverage');
+  if (coverage?.peer_checked_at !== undefined) {
+    const times = coverage.peer_checked_at;
+    if (!times || typeof times !== 'object' || Array.isArray(times)
+      || Object.keys(times).length !== coverage.checked_peer_ids.length
+      || coverage.checked_peer_ids.some(peer => !Object.hasOwn(times, peer) || !timestamp(times[peer]) || Date.parse(times[peer]) > Date.parse(coverage.checked_at))) {
+      return failed('Inbox reader returned invalid peer completion times');
+    }
+  }
   if (r.status === 'requires_auth' || r.status === 'unavailable') {
     if (typeof r.reason !== 'string' || !r.reason.trim() || 'messages' in r) return failed('Inbox reader returned an invalid failure');
     return { ok: false, status: r.status === 'requires_auth' ? 'REQUIRES_AUTH' : 'UNAVAILABLE', reason: r.reason.slice(0, 300), ...(coverage ? { coverage } : {}) };

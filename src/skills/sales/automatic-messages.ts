@@ -115,20 +115,22 @@ export function requireAutomaticMessage(ctx: AppContext, item: AutomaticMessage)
 }
 
 /** One bounded snapshot, sequential submissions, durable reservations provide overlap/restart exclusion. */
-export async function dispatchAutomaticMessages(ctx: AppContext, accountId: string, limit = 10): Promise<Array<AutomaticMessage & AutomaticEligibility>> {
+export async function dispatchAutomaticMessages(ctx: AppContext, accountId: string, limit = 10, checkedPeers?: string[]): Promise<Array<AutomaticMessage & AutomaticEligibility>> {
   if (!ctx.automaticMessaging?.enabled) return [];
+  if (checkedPeers?.length === 0) return [];
   initializeAutomaticMessaging(ctx);
   const bound = Math.max(1, Math.min(25, Math.floor(limit) || 10));
   const scanLimit = 250;
   type ScanCursor = { created_at: string; kind: 'outreach' | 'reply'; id: string };
-  const checkpoint = ctx.db.get<{ details: string }>("SELECT details FROM audit_events WHERE action='automatic.scan_checkpoint' AND entity_type='xhs_account' AND entity_id=? ORDER BY rowid DESC LIMIT 1", accountId);
+  const checkpoint = checkedPeers ? undefined : ctx.db.get<{ details: string }>("SELECT details FROM audit_events WHERE action='automatic.scan_checkpoint' AND entity_type='xhs_account' AND entity_id=? ORDER BY rowid DESC LIMIT 1", accountId);
   const cursor = checkpoint ? (JSON.parse(checkpoint.details) as { cursor: ScanCursor | null }).cursor : null;
-  const rows = ctx.db.all<ScanCursor>(`WITH candidates AS (SELECT id,'outreach' AS kind,created_at FROM outreach WHERE account_id=? AND status IN ('DRAFT','READY_FOR_REVIEW','APPROVED') AND created_at>?
-    UNION ALL SELECT m.id,'reply' AS kind,m.created_at FROM conversation_messages m JOIN conversations c ON c.id=m.conversation_id WHERE c.account_id=? AND m.direction='outbound' AND m.status='draft' AND m.created_at>?
+  const rows = ctx.db.all<ScanCursor>(`WITH candidates AS (SELECT o.id,'outreach' AS kind,o.created_at,l.platform_user_id FROM outreach o JOIN leads l ON l.id=o.lead_id WHERE o.account_id=? AND o.status IN ('DRAFT','READY_FOR_REVIEW','APPROVED') AND o.created_at>?
+    UNION ALL SELECT m.id,'reply' AS kind,m.created_at,l.platform_user_id FROM conversation_messages m JOIN conversations c ON c.id=m.conversation_id JOIN leads l ON l.id=c.lead_id WHERE c.account_id=? AND m.direction='outbound' AND m.status='draft' AND m.created_at>?
     AND json_extract(m.grounding,'$.source_message_id')=json_extract(c.memory,'$.latest_message_id')
     AND json_extract(m.grounding,'$.memory_version')=json_extract(c.memory,'$.version')
     ) SELECT id,kind,created_at FROM candidates WHERE (? IS NULL OR (created_at,kind,id)>(?,?,?))
-    ORDER BY created_at,kind,id LIMIT ?`, accountId, ctx.automaticMessaging.cutover_at!, accountId, ctx.automaticMessaging.cutover_at!, cursor?.id ?? null, cursor?.created_at ?? '', cursor?.kind ?? '', cursor?.id ?? '', scanLimit);
+    AND (? IS NULL OR platform_user_id IN (SELECT value FROM json_each(?)))
+    ORDER BY created_at,kind,id LIMIT ?`, accountId, ctx.automaticMessaging.cutover_at!, accountId, ctx.automaticMessaging.cutover_at!, cursor?.id ?? null, cursor?.created_at ?? '', cursor?.kind ?? '', cursor?.id ?? '', checkedPeers ? 1 : null, checkedPeers ? JSON.stringify(checkedPeers) : null, scanLimit);
   // Ineligible rows do not consume delivery slots within this page.
   const inspected = rows.map(item => ({ item, state: automaticMessageEligibility(ctx, item) }));
   const eligible = inspected.filter(({ state }) => ['eligible', 'unavailable'].includes(state.status));
@@ -136,7 +138,7 @@ export async function dispatchAutomaticMessages(ctx: AppContext, accountId: stri
   // Keep unselected eligible work next in line; otherwise advance even across a completely held page.
   // Progress is durable before side effects, and wraps at the snapshot end rather than the fixed prefix.
   const nextCursor = eligible.length > bound ? ready.at(-1)!.item : rows.length === scanLimit ? rows.at(-1)! : null;
-  if (rows.length || cursor) ctx.audit.event({ actor: AUTOMATIC_ACTOR, action: 'automatic.scan_checkpoint', entity_type: 'xhs_account', entity_id: accountId,
+  if (!checkedPeers && (rows.length || cursor)) ctx.audit.event({ actor: AUTOMATIC_ACTOR, action: 'automatic.scan_checkpoint', entity_type: 'xhs_account', entity_id: accountId,
     details: { cutover_at: ctx.automaticMessaging.cutover_at, cursor: nextCursor } });
   const results: Array<AutomaticMessage & AutomaticEligibility> = inspected.filter(({ state }) => !['eligible', 'unavailable'].includes(state.status)).slice(0, bound).map(({ item, state }) => ({ ...item, ...state }));
   for (const { item } of ready) {

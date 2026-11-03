@@ -46,7 +46,7 @@ import type {
   XhsVisibleLoginJob,
 } from './types.ts';
 import { buildReport } from './unavailable.ts';
-import { DEFAULT_VISIBLE_LOGIN_TIMEOUT_MS, INSTANCE_NAME_RE, readLoginQr, readLoginProgress, readLoginSite, runVisibleLoginHelper, type VisibleLoginRunner } from './visible-login.ts';
+import { DEFAULT_VISIBLE_LOGIN_TIMEOUT_MS, INSTANCE_NAME_RE, readLoginQr, readLoginProgress, readLoginSite, readVerifiedLoginSite, runVisibleLoginHelper, type VisibleLoginRunner } from './visible-login.ts';
 import { agentQrPath, requestAgentLogin, requestAgentCancel, type AgentLoginRunner } from './login-agent.ts';
 import { DEFAULT_DM_SEND_TIMEOUT_MS, DM_SEND_UNKNOWN_MARK, runDmSendHelper, type DmSendRunner } from './dm-send.ts';
 import {
@@ -185,6 +185,8 @@ export interface McpProviderOptions {
   probePort?: PortProbe;
   /** internal account id → platform account id (bootstrap passes a DB lookup); default identity */
   resolveAccount?: (internalAccountId: string) => string | null;
+  /** The last verified own UID, which may differ from the routing label. */
+  resolveAccountUid?: (internalAccountId: string) => string | null;
   /**
    * Endpoint of an account that has no env-configured instance (bootstrap passes a lookup of
    * xhs_accounts.mcp_endpoint_url plus the default bearer token). Env endpoints always win.
@@ -776,6 +778,7 @@ export class McpXhsProvider implements XhsProvider {
   private readonly visibleCompletions = new Map<string, Promise<void>>();
   private readonly visibleJobs = new Map<string, XhsVisibleLoginJob>();
   private readonly resolveAccount: (internalAccountId: string) => string | null;
+  private readonly resolveAccountUid: (internalAccountId: string) => string | null;
   private readonly resolveEndpoint: ((accountId: string) => McpEndpointConfig | null) | null;
   /** normalized env account endpoint URL → platform account id */
   private readonly envOwners = new Map<string, string>();
@@ -808,6 +811,7 @@ export class McpXhsProvider implements XhsProvider {
     const options: McpProviderOptions = typeof fetchOrOptions === 'function' ? { fetchImpl: fetchOrOptions } : (fetchOrOptions ?? {});
     this.fetchImpl = options.fetchImpl;
     this.resolveAccount = options.resolveAccount ?? ((id) => id);
+    this.resolveAccountUid = options.resolveAccountUid ?? (() => null);
     this.resolveEndpoint = options.resolveEndpoint ?? null;
     this.runVisibleLogin = options.runVisibleLogin ?? runVisibleLoginHelper;
     this.runAgentLogin = options.runAgentLogin ?? requestAgentLogin;
@@ -933,7 +937,7 @@ export class McpXhsProvider implements XhsProvider {
           const tools = await this.tools(ep);
           const unverified = dmToolNames(tools);
           dmIdentity = unverified.length > 0 ? fail('REQUIRES_REVIEW', this.dmReviewReason(unverified))
-            : await this.runOnLane(ep.lane, () => this.dmSessionIdentity(ep, tools, this.resolveAccount(accountId)));
+            : await this.runOnLane(ep.lane, () => this.dmSessionIdentity(ep, tools, this.expectedUid(accountId) ?? this.resolveAccount(accountId)));
         } catch (err) { dmIdentity = this.toFailure(ep, err); }
       }
       states[cap] = !dmIdentity.ok ? { status: dmIdentity.status, reason: dmIdentity.reason }
@@ -1234,19 +1238,20 @@ export class McpXhsProvider implements XhsProvider {
     const tools = await this.tools(ep).catch(() => []);
     return this.runOnLane(ep.lane, async () => {
       try {
-        const sender = await this.dmSessionIdentity(ep, tools, platformAccount);
+        const sender = await this.dmSessionIdentity(ep, tools, this.expectedUid(accountId) ?? platformAccount);
         if (!sender.ok) return sender;
         const peers = this.resolveInboxPeers(accountId);
         if (!Array.isArray(peers) || peers.some((uid) => !/^[a-f0-9]{24}$/.test(uid))) return fail('UNAVAILABLE', 'Invalid known-customer inbox scope');
         const peerPlatformUserIds = [...new Set(peers)];
-        if (!peerPlatformUserIds.length) return { ok: true, data: [], coverage: { requested_peer_ids: [], checked_peer_ids: [], failed_peer_ids: [], checked_at: this.clock.iso() } };
+        if (!peerPlatformUserIds.length) return { ok: true, data: [], coverage: { discovery: 'known_peers_only', requested_peer_ids: [], checked_peer_ids: [], failed_peer_ids: [], checked_at: this.clock.iso() } };
         const outcome = await this.runDmRead({ peerPlatformUserIds, senderPlatformUserId: sender.data, helperPath: cfg.helper_path, cookiesPath: join(cfg.data_dir, ready, 'cookies.json'), accountId: platformAccount, since, timeoutMs: cfg.timeout_ms ?? DEFAULT_DM_READ_TIMEOUT_MS });
         if (outcome.coverage && (outcome.coverage.requested_peer_ids.length !== peerPlatformUserIds.length || outcome.coverage.requested_peer_ids.some(p => !peerPlatformUserIds.includes(p)))) return fail('UNAVAILABLE', 'Inbox reader coverage scope mismatch');
-        if (!outcome.ok) return { ...fail(outcome.status, outcome.reason), coverage: outcome.coverage };
+        const coverage = outcome.coverage ? { ...outcome.coverage, discovery: 'known_peers_only' as const } : undefined;
+        if (!outcome.ok) return { ...fail(outcome.status, outcome.reason), coverage };
         if (outcome.senderPlatformUserId !== sender.data || outcome.messages.some((message) => message.account_id !== platformAccount || !peerPlatformUserIds.includes(message.from_user_id))) return fail('UNAVAILABLE', 'Inbox reader account identity or customer scope mismatch');
-        if (!outcome.coverage) return fail('UNAVAILABLE', 'Inbox reader lacks verified peer coverage');
+        if (!coverage?.checked_peer_ids.length) return fail('UNAVAILABLE', 'Inbox reader lacks verified peer coverage');
         // The helper validates platform identity; the provider API uses the caller’s internal account id.
-        return { ok: true, data: outcome.messages.map((message) => ({ ...message, account_id: accountId })), coverage: outcome.coverage };
+        return { ok: true, data: outcome.messages.map((message) => ({ ...message, account_id: accountId })), coverage };
       } catch (err) { return this.toFailure(ep, err); }
     });
   }
@@ -1275,7 +1280,7 @@ export class McpXhsProvider implements XhsProvider {
     const tools = await this.tools(ep).catch(() => []);
     const outcome = await this.runOnLane(ep.lane, async () => {
       try {
-        const sender = await this.dmSessionIdentity(ep, tools, this.resolveAccount(accountId));
+        const sender = await this.dmSessionIdentity(ep, tools, this.expectedUid(accountId) ?? this.resolveAccount(accountId));
         if (!sender.ok) return sender;
         return await this.runDmSend({
           senderPlatformUserId: sender.data,
@@ -1307,11 +1312,13 @@ export class McpXhsProvider implements XhsProvider {
     if (tool === 'get_my_profile') {
       if (!tools.some((item) => item.name === 'check_login_status')) return fail('UNAVAILABLE', 'DM transport requires check_login_status for legacy profiles');
       const login = await ep.client.callTool('check_login_status', {});
-      if (login.isError || !parseLoginStatusText(login.text).logged_in) return fail('REQUIRES_AUTH', 'DM transport requires a fresh authenticated session');
+      if (!parseLoginStatusText(login.text).logged_in) return /^(?:❌\s*)?未登录(?:\s|$)/.test(login.text.trim())
+        ? fail('REQUIRES_AUTH', 'DM transport requires a fresh authenticated session')
+        : fail('UNAVAILABLE', 'DM transport could not verify the session', true);
     }
     let payload: ReturnType<typeof parseToolJson>;
     try {
-      const response = await ep.client.callTool(tool, tool === 'get_my_profile' ? { tab: 'note' } : {});
+      const response = await ep.client.callTool(tool, tool === 'get_my_profile' ? { tab: 'note' } : identityArgs(tools, configuredAccount));
       payload = parseToolJson(response.text);
     } catch (err) {
       if (tool === 'get_my_identity') return dedicatedIdentityFailure(err);
@@ -1335,7 +1342,12 @@ export class McpXhsProvider implements XhsProvider {
     const entry=Object.entries(this.cfg.instance_pool ?? {}).find(([,ep])=>normalizeEndpointUrl(ep.url)===normalizeEndpointUrl(url));
     if(!entry)return null;
     const cfg=this.cfg.visible_login;
-    return cfg?.agent_dir ? readLoginSite(join(cfg.agent_dir,entry[0]+'.site')) : cfg?.data_dir ? readLoginSite(join(cfg.data_dir,entry[0],'cookies.json.site')) : null;
+    return cfg?.agent_dir ? readLoginSite(join(cfg.agent_dir,entry[0]+'.site')) : cfg?.data_dir ? readVerifiedLoginSite(join(cfg.data_dir,entry[0],'cookies.json')) : null;
+  }
+
+  private expectedUid(accountId: string): string | null {
+    const uid = this.resolveAccountUid(accountId) ?? this.resolveAccount(accountId);
+    return uid && /^[a-f0-9]{24}$/.test(uid) ? uid : null;
   }
 
   private isRednoteEndpoint(url: string): boolean {
@@ -1406,7 +1418,7 @@ export class McpXhsProvider implements XhsProvider {
       if(!tools.some(t=>t.name===tool))return this.authStatus(accountId,true);
       let payload: ReturnType<typeof parseToolJson>;
       try {
-        payload = parseToolJson(await this.call(ep, tool, full ? { tab: 'note' } : {}, 'read'));
+        payload = parseToolJson(await this.call(ep, tool, full ? { tab: 'note' } : identityArgs(tools, this.expectedUid(accountId)), 'read'));
       } catch (err) {
         if (!full) return dedicatedIdentityFailure(err);
         throw err;
@@ -1639,6 +1651,8 @@ export class McpXhsProvider implements XhsProvider {
     const running = this.visibleJobs.get(instance);
     if (running?.state === 'running') return { ok: true, data: this.jobView(running) };
     const timeoutMs = cfg.timeout_ms ?? DEFAULT_VISIBLE_LOGIN_TIMEOUT_MS;
+    const expectedPlatformUserId = accountId ? this.expectedUid(accountId) ?? undefined : undefined;
+    const expected = expectedPlatformUserId ? { expectedPlatformUserId } : {};
     const controller = new AbortController();
     this.visibleControllers.set(instance, controller);
     let qrPath: string;
@@ -1647,7 +1661,7 @@ export class McpXhsProvider implements XhsProvider {
       // The agent checks the instance directory itself: this process may not even be allowed to see it.
       const spoolDir = cfg.agent_dir;
       qrPath = agentQrPath(spoolDir, instance);
-      window = () => this.runAgentLogin({ spoolDir, instance, timeoutMs });
+      window = () => this.runAgentLogin({ spoolDir, instance, timeoutMs, ...expected });
     } else {
       const helperPath = cfg.helper_path!;
       try {
@@ -1660,7 +1674,7 @@ export class McpXhsProvider implements XhsProvider {
         return fail('UNAVAILABLE', `no state directory ${instanceDir} for instance ${instance}; start the instance with scripts/xhs-mcp-fleet.sh first`);
       }
       qrPath = join(instanceDir, 'login-qr.png');
-      window = () => this.runVisibleLogin({ signal: controller.signal, helperPath, cookiesPath: join(instanceDir, 'cookies.json'), timeoutMs, qrPath });
+      window = () => this.runVisibleLogin({ signal: controller.signal, helperPath, cookiesPath: join(instanceDir, 'cookies.json'), timeoutMs, qrPath, ...expected });
     }
     const nowMs = this.clock.now().getTime();
     const job: XhsVisibleLoginJob = {
@@ -1953,14 +1967,21 @@ export class McpXhsProvider implements XhsProvider {
       const res = await this.callTool(ep, 'check_login_status', {});
       const parsed = parseLoginStatusText(res.text);
       const detail = res.text.trim().slice(0, 160);
+      if (parsed.logged_in ? !/^(?:✅\s*)?已登录(?:\s|$)/.test(detail) : !/^(?:❌\s*)?未登录(?:\s|$)/.test(detail)) {
+        this.loginCache.delete(ep.key);
+        return { state: 'unknown', username: null, detail: 'login evidence unavailable', live: true };
+      }
       this.rememberLogin(ep, parsed.logged_in ? 'logged_in' : 'logged_out', parsed.username, detail);
       return { state: parsed.logged_in ? 'logged_in' : 'logged_out', username: parsed.username, detail, live: true };
     } catch (err) {
-      if (err instanceof McpError && err.kind === 'tool' && LOGIN_REQUIRED_RE.test(err.message)) {
+      if (err instanceof McpError && err.kind === 'tool' && /^(?:❌\s*)?未登录(?:\s|$)/.test(err.message.trim())) {
         this.rememberLogin(ep, 'logged_out', null, err.message.slice(0, 160));
         return { state: 'logged_out', username: null, detail: err.message.slice(0, 160), live: true };
       }
       this.loginCache.delete(ep.key);
+      if (err instanceof McpError && err.kind === 'tool' && err.message.startsWith('检查登录状态失败: ')) {
+        return dedicatedIdentityFailure(new McpError('tool', err.message.slice('检查登录状态失败: '.length), { method: 'tools/call' }));
+      }
       return this.toFailure(ep, err);
     }
   }
@@ -2143,10 +2164,16 @@ export class McpXhsProvider implements XhsProvider {
   }
 }
 
+function identityArgs(tools: McpToolInfo[], expected: string | null): Record<string, string> {
+  const properties = obj(tools.find(t => t.name === 'get_my_identity')?.inputSchema?.properties);
+  return expected && /^[a-f0-9]{24}$/.test(expected) && Object.hasOwn(properties, 'expected_uid') ? { expected_uid: expected } : {};
+}
+
 /** Only a failed dedicated own-identity tool can supply this diagnostic. */
 function dedicatedIdentityFailure(err: unknown): ProviderFailure {
   const unavailable = fail('UNAVAILABLE', '暂时无法核实小红书账号身份', true);
   if (!(err instanceof McpError) || err.kind !== 'tool' || err.method !== 'tools/call' || err.message.length > 4096) return unavailable;
+  if (err.message === 'verified login is for a different account' || err.message === 'configured account does not match the saved session') return fail('REQUIRES_AUTH', '当前登录身份与该账号不符');
   const match = /^(?:signed-in own-profile identity unavailable|account basic identity unavailable) \(diagnostic=(\{[^\r\n]+\})\)$/.exec(err.message);
   if (!match) return unavailable;
   let diagnostic: Record<string, unknown>;
@@ -2154,7 +2181,8 @@ function dedicatedIdentityFailure(err: unknown): ProviderFailure {
   const snapshot = obj(diagnostic.snapshot);
   if (diagnostic.snapshotError !== undefined || snapshot.readyState !== 'complete'
       || (snapshot.origin !== 'https://www.xiaohongshu.com' && snapshot.origin !== 'https://www.rednote.com')
-      || snapshot.pathKind !== 'explore' || (snapshot.routeShape !== '/' && snapshot.routeShape !== '/explore')
+      || !(snapshot.pathKind === 'explore' && (snapshot.routeShape === '/' || snapshot.routeShape === '/explore')
+        || snapshot.pathKind === 'other' && (snapshot.routeShape === '/login' || snapshot.routeShape === '/website-login'))
       || snapshot.ownLinks !== 0 || snapshot.uniqueOwnUIDs !== 0 || snapshot.foreignLinks !== 0
       || snapshot.invalidLinks !== 0 || snapshot.errorVisible !== false) return unavailable;
   if (snapshot.loginVisible === true && snapshot.challengeVisible === false) {

@@ -264,11 +264,12 @@ object, with expected platform `account_id` and either `status:ok,messages:XhsIn
 `status:requires_auth|unavailable,reason`. IDs, account identity, timestamps, duplicate IDs and output size
 are validated; malformed or incomplete output is never treated as an empty inbox. The provider validates
 platform account identity, then maps message account IDs to its internal caller ID before ingestion.
-The Go reader implements this contract for explicitly scoped, already-contacted customers. It reads verified
-incoming DOM messages and observes normal browser history responses to establish range completion; it never
-issues private API requests or uses framework stores. Quiet DOM alone is not completion. Known peers come
-from sent/manual outreach and existing same-account, same-dealer conversations, not the entire stranger inbox.
-Each call scans one peer with a durable rotation cursor and 15-second per-peer deadline. Validated
+The Go reader implements this contract for explicitly scoped customers. It reads verified incoming DOM messages
+and observes normal browser history responses to establish range completion. It never issues private API requests
+or uses message framework stores. Quiet DOM alone is not completion. Known peers include sent/manual outreach,
+current same-account conversations, and pending outreach with a current same-account assignment. It cannot prove
+full conversation-list or stranger-folder discovery. Each call scans up to three peers with a durable rotation
+cursor and 15-second per-peer deadline. Validated
 messages receive durable first-observation timestamps (`timestamp_source:observed`); replay includes cached
 observations across all scoped peers so rotation cannot discard unreturned messages. Deleted ranges or gaps
 without verified coverage fail closed.
@@ -1455,13 +1456,16 @@ Migration25 adds `lead_contact_deliveries` keyed by lead, with salesperson displ
 
 This contract supersedes account-wide completion for the scoped live inbox reader. The existing
 `listInboundMessages(accountId,since)` call remains; its `XhsInboxResult` success/failure may carry
-`coverage: XhsInboxCoverage { requested_peer_ids, checked_peer_ids, failed_peer_ids, checked_at }`.
+`coverage: XhsInboxCoverage { discovery?, requested_peer_ids, checked_peer_ids, failed_peer_ids, checked_at, peer_checked_at? }`.
 The live MCP provider requires success coverage and validates the exact requested UID set. The
-helper continues one-peer rotation (including advancing failed peers); cached replay of other
-peers is evidence ingestion only and never marks those peers checked. Unix-agent transport retains
-coverage. Failed reads carry peer coverage only for a verified thread-local failure; browser panics,
-transport/identity/session errors and cache write failures omit coverage and invalidate the account.
-A history timeout is local only after a fresh bounded DOM read proves the same account and thread. Simulation/none providers without coverage retain account-batch semantics. Live recipients require
+helper attempts up to three peers per call, advancing the cursor even on a failure. Cached replay of other
+peers is evidence ingestion only and never marks those peers checked. Both transports retain coverage and the
+live MCP provider labels it `discovery: known_peers_only`, including an empty configured scope. The checked
+peers have separate completion timestamps. Browser panics, unknown identity, session errors and cache write
+failures omit coverage and invalidate the account. A missing history failure can be local after a fresh DOM read
+binds the account and attempted thread. The trusted exact thread-opening route localizes a failure when no thread
+is active, but cannot confirm history. The background scheduler has at most two accounts in flight, gives due
+accounts least-recently-started priority, and keeps same-account work serialized. Simulation/none providers without coverage retain account-batch semantics. Live recipients require
 peer coverage even before their first poll (including legacy database rows).
 
 `inbox_poll_health.peer_scoped` records this mode; `inbox_peer_health(account_id,peer_id)` persists
@@ -1470,12 +1474,17 @@ reading and through ingestion. Only checked peers whose ingestion succeeded are 
 peers, failed peers and reads older than five minutes hold automatic delivery. Global unknown reads,
 throws, authentication and challenges invalidate every peer; a read restarting with a preexisting
 in-flight account hold invalidates prior peer freshness before any new result can release it; subsequently checking B cannot release
-A. Partial ingestion keeps the account replay checkpoint while independently allowing healthy peers.
+A. Partial ingestion keeps the account replay checkpoint while independently allowing healthy peers. A live poll
+prioritizes automatic delivery for the checked peers directly, so older unrelated drafts cannot consume their
+freshness window. Cutover, assignment, opt-out, rate and unknown-delivery guards still apply.
 `inboxPeerHoldReason(ctx,accountId,peerId)` is used by automatic eligibility, including its existing
 rechecks after capability awaits. Account health projections do not imply every peer is current.
 `resolveKnownInboxPeers` also includes pending DRAFT/READY_FOR_REVIEW/APPROVED outreach with an active
 assignment to the same account/dealer. A new or empty thread remains held until complete history
-is proven; empty DOM alone is never a successful read. Verified-empty support is a delivery follow-up.
+is proven. The reader and sender accept an empty history only if a fresh successful platform chats response
+explicitly reports zero start/max StoreIDs for the correct sender and peer, there are no contradictory records,
+and the selected account, active peer, header and idle history surface agree. A missing chats row or empty DOM
+never proves empty history. If the platform omits a range for a new thread, it remains held.
 
 `XhsInboundMessage` and `InboundMessageInput` add optional `provider_sequence` (positive decimal
 signed-64-bit platform StoreID, transported as a string) and `observed_at`. The Go reader preserves
@@ -1509,3 +1518,28 @@ is empty, compare the exact lease_id, and then remove the hold; automatic verifi
 follow-up. All binaries sharing an account must use this overlay before activation; mixed old/new
 binaries do not provide this exclusion. Production simulation refusal, sender identity, DNC, ownership,
 unknown-send reconciliation and actual receipt requirements remain binding.
+
+### Verified connector session continuity (2026-11-03)
+
+The visible login helper stages a candidate under the account lease, verifies the signed-in UID on a fresh
+page at the exact approved site, and atomically publishes the private cookie snapshot together with its verified
+UID, site and fingerprint seed. Existing account login requests supply the account's last verified platform UID
+independently from its routing label. An unassigned slot can establish an initial verified binding after a scan;
+the existing account ownership confirmation still governs onboarding. A mismatch, failed check or interruption
+before atomic rename leaves the previous snapshot in place. A legacy session can gain a binding through a fresh
+identity probe that supplies and matches its assigned UID. The old site sidecar is used only when there is no
+verified snapshot. Rednote tool restrictions are rechecked under browser ownership.
+
+Ordinary browser operations compare the account's cookie jar to its initial state. A changed jar can be saved
+only after the same trusted, fresh own-identity evidence matches the bound UID and site under the current lease.
+Explicit logout owns the same lease and atomically clears the jar and UID while preserving site policy. A closed
+browser cannot publish. Missing selectors, timeouts, partial loading and contradictory identity evidence remain
+unknown; only positive, complete and trusted logout or challenge evidence can classify the session. The MCP
+status endpoint and dedicated identity tool use the same Go evidence probe as login verification.
+
+Build a common MCP/login/DM artifact set from the pinned upstream source plus the tracked dual-site patch and
+runtime overlay. The generated SHA256 manifest identifies the exact source and artifacts for every slot. Stale
+leases remain held after an owner exits. `scripts/recover-connector-lease.py <instance> <lease-id>` requires a
+managed systemd v2 cgroup lease record, stops the account and shared producers, verifies the entire cgroups
+are empty, then compares the exact recorded lease again before removal. See the runtime README for operation
+and limits.

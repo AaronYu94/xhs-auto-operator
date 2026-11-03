@@ -48,6 +48,7 @@ import type {
 } from '../../../core/types.ts';
 import { v, type Infer } from '../../../core/validate.ts';
 import { CITY_PROVINCE } from '../../../domain/automotive-lexicon.ts';
+import type { XhsInboxResult } from '../../../providers/xhs/types.ts';
 import type { JuguangLead } from '../../../providers/xhs/juguang-webhook.ts';
 import { assignInboundReceiver, getActiveAssignment } from '../../acquisition/account-assignment/index.ts';
 import { detectIntentRules } from '../../acquisition/intent-detection/nlu.ts';
@@ -1029,6 +1030,7 @@ interface InboxPollResult {
   processed: number;
   reason: string;
   deferred?: true;
+  coverage?: XhsInboxResult['coverage'];
 }
 
 const activeInboxPolls = new WeakMap<AppContext['db'], Map<string, Promise<InboxPollResult>>>();
@@ -1053,7 +1055,9 @@ export async function pollInbox(ctx: AppContext, accountId: string, options: { r
     });
     return { status: 'UNAVAILABLE', processed: 0, reason: inboxPollReason('read_failed') };
   }).then(async result => {
-    if (result.status === 'AVAILABLE' && ctx.automaticMessaging?.enabled) await dispatchAutomaticMessages(ctx, accountId);
+    if (result.status === 'AVAILABLE' && ctx.automaticMessaging?.enabled) {
+      await dispatchAutomaticMessages(ctx, accountId, 10, result.coverage?.checked_peer_ids);
+    }
     return result;
   }).finally(() => polls.delete(accountId));
   polls.set(accountId, run);
@@ -1072,11 +1076,11 @@ async function pollInboxBatch(ctx: AppContext, account: XhsAccount): Promise<Inb
   if (!res.ok) {
     const reason = res.failure_kind === 'session_challenge' ? 'challenge' : res.status === 'REQUIRES_AUTH' ? 'requires_auth' : 'read_failed';
     ctx.db.tx(() => {
-      recordInboxPollFailure(ctx, account.id, res.status, reason);
+      recordInboxPollFailure(ctx, account.id, res.status, reason, Boolean(res.coverage) && reason === 'read_failed');
       if (res.coverage && reason === 'read_failed') recordInboxCoverage(ctx, account.id, res.coverage);
       else invalidateInboxPeers(ctx, account.id);
     });
-    return { status: res.status, processed: 0, reason: inboxPollReason(reason) };
+    return { status: res.status, processed: 0, reason: inboxPollReason(reason), ...(res.coverage ? { coverage: res.coverage } : {}) };
   }
   const messages = [...res.data].sort((a, b) => {
     if (a.from_user_id !== b.from_user_id) return a.from_user_id.localeCompare(b.from_user_id);
@@ -1131,11 +1135,15 @@ async function pollInboxBatch(ctx: AppContext, account: XhsAccount): Promise<Inb
       action: 'inbox.polled',
       entity_type: 'xhs_account',
       entity_id: account.id,
-      details: { fetched: messages.length, processed, failures },
+      details: { fetched: messages.length, processed, failures, ...(res.coverage ? {
+        discovery: res.coverage.discovery, requested_peers: res.coverage.requested_peer_ids.length,
+        checked_peers: res.coverage.checked_peer_ids.length, failed_peers: res.coverage.failed_peer_ids.length,
+      } : {}) },
     });
   });
   if (failures > 0 && !res.coverage) return { status: 'UNAVAILABLE', processed, reason: inboxPollReason('ingest_failed') };
-  return { status: 'AVAILABLE', processed, reason: `处理${processed}条新私信` };
+  const scope = res.coverage?.discovery === 'known_peers_only' ? '（仅已知客户，未核查完整收件箱）' : '';
+  return { status: 'AVAILABLE', processed, reason: `处理${processed}条新私信${scope}`, ...(res.coverage ? { coverage: res.coverage } : {}) };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

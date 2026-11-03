@@ -36,10 +36,10 @@ export function holdInboxUntilCompleteRead(ctx: AppContext, accountId: string): 
   });
 }
 
-export function recordInboxPollFailure(ctx: AppContext, accountId: string, status: Exclude<CapabilityStatus, 'AVAILABLE'>, reason: InboxPollFailure): void {
+export function recordInboxPollFailure(ctx: AppContext, accountId: string, status: Exclude<CapabilityStatus, 'AVAILABLE'>, reason: InboxPollFailure, peerLocal = false): void {
   ctx.db.tx(() => {
     const failures = (inboxPollHealth(ctx, accountId)?.consecutive_failures ?? 0) + 1;
-    const delay = reason === 'requires_auth' || reason === 'challenge'
+    const delay = peerLocal ? INITIAL_BACKOFF_MS : reason === 'requires_auth' || reason === 'challenge'
       ? MAX_BACKOFF_MS : Math.min(MAX_BACKOFF_MS, INITIAL_BACKOFF_MS * 2 ** Math.min(failures - 1, 4));
     const nextAttempt = new Date(ctx.clock.now().getTime() + delay).toISOString();
     ctx.db.run(`INSERT INTO inbox_poll_health (account_id,status,consecutive_failures,next_attempt_at,reason,needs_complete_read)
@@ -78,11 +78,13 @@ export function recordInboxCoverage(ctx: AppContext, accountId: string, coverage
   const checked = new Set(coverage.checked_peer_ids);
   const failed = new Set([...coverage.failed_peer_ids, ...failedIngestion]);
   // Receive time is bounded by the helper's actual completion time, never refreshed by cached replay.
-  const at = new Date(Math.min(Date.parse(coverage.checked_at), ctx.clock.now().getTime())).toISOString();
   for (const peer of coverage.requested_peer_ids) {
     ctx.db.run('INSERT OR IGNORE INTO inbox_peer_health(account_id,peer_id) VALUES (?,?)', accountId, peer);
     if (failed.has(peer)) ctx.db.run('UPDATE inbox_peer_health SET needs_complete_read=1 WHERE account_id=? AND peer_id=?', accountId, peer);
-    else if (checked.has(peer)) ctx.db.run('UPDATE inbox_peer_health SET needs_complete_read=0,last_success_at=? WHERE account_id=? AND peer_id=?', at, accountId, peer);
+    else if (checked.has(peer)) {
+      const at = new Date(Math.min(Date.parse(coverage.peer_checked_at?.[peer] ?? coverage.checked_at), ctx.clock.now().getTime())).toISOString();
+      ctx.db.run('UPDATE inbox_peer_health SET needs_complete_read=0,last_success_at=? WHERE account_id=? AND peer_id=?', at, accountId, peer);
+    }
   }
 }
 

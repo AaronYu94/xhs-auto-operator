@@ -17,6 +17,7 @@ import { recoverWorkerTasks, closeWorkerTasks } from '../operator/workers.ts';
  * - Scheduler: dealer schedules are ensured at start and on every tick (dealers imported later get their daily rhythm).
  */
 import { mkdirSync } from 'node:fs';
+import { createInboxScheduler } from './inbox-scheduler.ts';
 import type { Clock } from '../core/clock.ts';
 import { SystemClock } from '../core/clock.ts';
 import { createLogger, type Logger } from '../core/logger.ts';
@@ -82,13 +83,14 @@ function buildXhsProvider(config: AppConfig, db: Db, clock: Clock): XhsProvider 
     const accountRow = (accountId: string) =>
       db.table('xhs_accounts').get(accountId) ?? db.table('xhs_accounts').findOne({ platform_account_id: accountId });
     const resolveAccount = (internalAccountId: string): string | null => db.table('xhs_accounts').get(internalAccountId)?.platform_account_id ?? db.get<{ platform_account_id: string }>('SELECT platform_account_id FROM account_onboarding WHERE id = ?', internalAccountId)?.platform_account_id ?? null;
+    const resolveAccountUid = (internalAccountId: string): string | null => accountRow(internalAccountId)?.platform_user_id ?? db.get<{ platform_user_id: string }>('SELECT platform_user_id FROM account_onboarding WHERE id = ?', internalAccountId)?.platform_user_id ?? null;
     const token = config.xhs_default_token ?? undefined;
     const resolveEndpoint = (accountId: string): McpEndpointConfig | null => {
       const url = accountRow(accountId)?.mcp_endpoint_url ?? db.get<{ endpoint: string }>('SELECT endpoint FROM account_onboarding WHERE id = ?', accountId)?.endpoint;
       if (!url) return null;
       return token ? { url, token } : { url };
     };
-    const withResolvers: XhsProviderConfig = { ...cfg, resolveAccount: cfg.resolveAccount ?? resolveAccount, resolveEndpoint: cfg.resolveEndpoint ?? resolveEndpoint, resolveInboxPeers: cfg.resolveInboxPeers ?? ((id) => resolveKnownInboxPeers(db, id)) };
+    const withResolvers: XhsProviderConfig = { ...cfg, resolveAccount: cfg.resolveAccount ?? resolveAccount, resolveAccountUid: cfg.resolveAccountUid ?? resolveAccountUid, resolveEndpoint: cfg.resolveEndpoint ?? resolveEndpoint, resolveInboxPeers: cfg.resolveInboxPeers ?? ((id) => resolveKnownInboxPeers(db, id)) };
     return createXhsProvider(clock, withResolvers);
   }
   if (cfg.kind === 'simulation') {
@@ -143,29 +145,25 @@ export async function createRuntime(config: AppConfig, opts: CreateRuntimeOption
 
     // Ingest the full account batch before bounded dispatch; no send occurs inside ingestion transactions.
     let inboxTimer: ReturnType<typeof setInterval> | null = null;
-    let inboxTick: Promise<void> | null = null;
-    const pollKnownCustomers = (): void => {
-      if (closed || inboxTick) return;
-      inboxTick = (async () => {
-        const accounts = ctx.db.table('xhs_accounts').findMany({ status: 'active' });
-        for (const candidate of accounts) {
-          if (closed) break;
-          const account = ctx.db.table('xhs_accounts').get(candidate.id);
-          if (!account || account.status !== 'active' || account.removed_at || !account.duties?.includes('sales')) continue;
-          const accountId = '…' + account.id.slice(-8);
-          try {
-            const result = await pollInbox(ctx, account.id, { respectBackoff: true });
-            if (!result.deferred && result.status !== 'AVAILABLE') log.warn('inbox.poll_status', { account_id: accountId, status: result.status });
-          } catch {
-            log.warn('inbox.poll_failed', { account_id: accountId, status: 'FAILED' });
-          }
-        }
-      })().catch(() => log.warn('inbox.poll_failed', { status: 'FAILED' })).finally(() => { inboxTick = null; });
-    };
+    let inboxScheduler: ReturnType<typeof createInboxScheduler> | null = null;
     const inboxInterval = config.dm_poll_interval_ms ?? (ctx.automaticMessaging?.enabled ? 60_000 : null);
     if ((ctx.automaticMessaging?.enabled || (config.xhs.kind === 'mcp' && config.xhs.mcp.dm_reader)) && inboxInterval !== null && inboxInterval !== undefined) {
       if (!Number.isSafeInteger(inboxInterval) || inboxInterval < 1_000 || inboxInterval > 86_400_000) throw new Error('Invalid inbox polling interval');
-      inboxTimer = setInterval(pollKnownCustomers, inboxInterval);
+      const isEligible = (account: { status: string; removed_at?: string | null; duties?: string[] | null }): boolean =>
+        account.status === 'active' && !account.removed_at && Boolean(account.duties?.includes('sales'));
+      inboxScheduler = createInboxScheduler({
+        list: () => ctx.db.table('xhs_accounts').findMany({ status: 'active' }).filter(isEligible).map(account => account.id),
+        now: () => ctx.clock.now().getTime(),
+        intervalMs: inboxInterval,
+        async poll(id) {
+          const account = ctx.db.table('xhs_accounts').get(id);
+          if (!account || !isEligible(account)) return;
+          const result = await pollInbox(ctx, id, { respectBackoff: true });
+          if (!result.deferred && result.status !== 'AVAILABLE') log.warn('inbox.poll_status', { account_id: '…' + id.slice(-8), status: result.status });
+        },
+        onError: id => log.warn('inbox.poll_failed', { ...(id ? { account_id: '…' + id.slice(-8) } : {}), status: 'FAILED' }),
+      });
+      inboxTimer = setInterval(inboxScheduler.tick, inboxInterval);
       inboxTimer.unref();
     }
 
@@ -235,7 +233,7 @@ export async function createRuntime(config: AppConfig, opts: CreateRuntimeOption
         stopScheduler();
         if (inboxTimer) clearInterval(inboxTimer);
         inboxTimer = null;
-        if (inboxTick) await inboxTick;
+        await inboxScheduler?.close();
         closeCreations(ctx);
         const pending = ticking as Promise<void> | null;
         if (pending) {

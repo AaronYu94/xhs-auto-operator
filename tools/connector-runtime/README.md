@@ -3,13 +3,13 @@
 Build without operating a browser or installing anything:
 
 ```sh
-bash scripts/build-connector-runtime.sh /absolute/upstream-source /absolute/fresh-output
+python3 tools/rednote-compat/apply.py /absolute/clean-upstream-copy --dual
+bash scripts/build-connector-runtime.sh /absolute/clean-upstream-copy /absolute/fresh-output
 ```
 
 Outputs: `xiaohongshu-mcp`, `xhs-dm-send`, `xhs-dm-read`, `xhs-visible-login`, a prepared
 `source/` and `source-manifest.json` containing upstream/prepared/overlay/artifact SHA256 values.
-`GOOS`/`GOARCH` cross-compile the binaries while unit tests run on the build host. The source must
-already contain the deployment's identity/dual-site patches. This overlay preserves them and
+`GOOS`/`GOARCH` cross-compile the binaries while unit tests run on the build host. The source must first receive the tracked identity and dual-site patch. This overlay preserves them and
 refuses unsupported patch anchors. `build-dm-helpers.sh` now requires prepared ownership sources.
 Do not mix these helpers with an old unlocked MCP/login runtime for the same account.
 
@@ -24,30 +24,43 @@ Lock path: the canonical parent of `COOKIES_PATH` plus `.connector-operation.loc
 Directory mode 0700; `owner.json` mode 0600:
 
 ```json
-{"version":1,"lease_id":"128-bit random hex","pid":123,"host":"host","acquired_at":"UTC RFC3339Nano"}
+{"version":2,"lease_id":"128-bit random hex","pid":123,"host":"host","acquired_at":"UTC RFC3339Nano","cgroup":"/system.slice/xhs-dm-agent.service","boot_id":"boot UUID"}
 ```
 
 There are no cookie values, message bodies, browser URLs or credentials in this metadata.
 Normal release compares the original lease_id before removal, preventing an old owner from
 removing a replacement owner's lock.
 
-## Required recovery handoff
+## Verified recovery on the systemd host
 
-No unverified recovery command is supplied. The next delivery stage must implement an explicit
-recovery operation that stops the entire account containment boundary (MCP, login agent/helper,
-DM agent/helper, and all Chromium descendants), verifies it is empty, compares the originally
-observed lease_id, then removes that exact lock and restarts the account. An empty PID lookup or
-client HTTP timeout is insufficient. Recovery should return an actionable safe unavailable state
-when it cannot prove termination, and must not retry an unknown outbound delivery.
+Run `sudo python3 scripts/recover-connector-lease.py <instance> <lease-id>` using the exact
+`lease_id` from the private account `owner.json`. The command stops the console first, then the selected
+MCP unit and both shared agents. It checks each unit uses an undelegated control group, then checks the kernel's
+recursive cgroup v2 `populated` bit or verified removal of the groups, including the recorded owner's group.
+It compares the original metadata again and atomically moves only that lease out of the account's live path.
+Previously active services are restored even if verification fails. Stopping the shared agents briefly interrupts
+other accounts' login/DM work; their account leases and session files are not changed. Inspect unknown outbound
+deliveries and reconcile them through the ordinary audited path before resuming outreach.
 
-Tests use only temporary directories, process children and loopback HTTP. They cover client abort
-while the remote operation continues, exclusion across process boundaries, crash/restart, poisoned
-cleanup, sibling reference ownership, canonical account-directory aliases and credential writes.
-They do not launch a browser or touch an account.
+Use this command only for the documented systemd layout, with every producer contained in the selected MCP
+unit, console or the two shared agents. A version 1, missing, malformed or unmanaged owner record cannot prove
+that boundary. Keep its lease held and investigate the entire host or external runtime before attempting recovery.
+Never remove a lease based on PID absence, client cancellation, process group alone or elapsed time.
 
-The P0 build was checked against `/tmp/xhs-identity-route-diagnostic-4bl44hel/source` (exact slot3
-identity runtime snapshot). The baseline upstream archive is identified by commit prefix `3935492`
-and SHA256 `1aa2d950493adbbd3f5ca6c2aea3a78e78289af0d38ae0efc7b575e94bd2c3e2`.
-Reconstructing that snapshot from the archive plus tracked dual-site/identity overlays belongs to
-the deployment stage; the build manifest records exact accepted inputs rather than claiming the
-snapshot is an unmodified upstream release.
+## Session snapshots
+
+The active cookie file contains the verified UID and site in the same atomic write as the verified cookie jar.
+Older files use the existing site sidecar until verified adoption. Normal browser operations can refresh a bound
+snapshot only after a changed jar passes a fresh own-identity probe for that same UID and site. Logout replaces a
+bound snapshot with an empty jar retaining only site policy and fingerprint seed. No browser profile or other site
+cookie domains are shared. Build and deploy the same four binaries to every connector slot and agent.
+
+If rolling back to a version that reads site only from `cookies.json.site`, stop all connector producers
+first. Restore that marker from the validated `verified_site` metadata for any account that changed sites
+on the new runtime, using an atomic write in the account's private directory. Leave cookie values in place.
+Restore the matching old MCP and helper set together. A site mismatch during rollback must remain held.
+
+The build is verified from upstream prefix `3935492`, archive SHA256
+`1aa2d950493adbbd3f5ca6c2aea3a78e78289af0d38ae0efc7b575e94bd2c3e2`, plus the tracked dual-site patch
+and runtime overlay. Offline tests use temporary files, process children and loopback HTTP; they do not launch
+a browser or touch real accounts.

@@ -111,7 +111,7 @@ WeChat is unambiguous. This helper does not change accepted phone recognition.
 If explicit send capability is unavailable, `reply.send_unavailable` records status, reason, check time and `submitted:false`; approval remains valid and a later explicit send rechecks capability. This event is never a delivery attempt or uncertain delivery. Console copy distinguishes unchecked, login required and temporarily unavailable capability. Unknown/submitting drafts hide copy/paste; a browser request with an unknown outcome freezes all draft delivery controls until refresh.
 
 ## Recoverable inbox ingestion (migration 23)
-`pollInbox` keeps its `{status, processed, reason}` interface. `inbox_poll_checkpoints` stores each account's
+`pollInbox` keeps `{status, processed, reason}` and can return provider coverage for a live scoped read. `inbox_poll_checkpoints` stores each account's
 last fully processed batch watermark. An ingestion failure leaves that watermark unchanged, even if later
 messages succeed. Polls replay five minutes before the saved message timestamp; empty polls never advance to
 wall-clock time. Legacy messages do not imply a successful checkpoint. Providers must return the complete
@@ -217,7 +217,9 @@ Replayed provider IDs remain duplicates. Automatic mode skips the legacy lifetim
 mode retains it, and both modes retain existing handoffs and all substantive ownership, refusal and fact checks.
 
 ## Peer-scoped live reads and sequence (migration 28)
-The live reader's additive coverage identifies the requested, checked and failed peers. Durable
+The live reader's additive coverage identifies the requested, checked and failed peers, with each checked
+peer's completion time. It reports known-peer discovery only. Up to three peers are attempted per call, and
+automatic dispatch immediately considers the checked peers after ingestion. Durable
 `inbox_peer_health` gates each automatic recipient independently, including before the first poll;
 freshness expires after five minutes. Unknown/auth/challenge errors invalidate every peer. Checking
 B never releases A; successful ingestion for B can proceed while A remains held. Simulation retains

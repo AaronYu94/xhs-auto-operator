@@ -31,8 +31,6 @@ import (
 	"github.com/go-rod/rod/lib/proto"
 	"github.com/sirupsen/logrus"
 	"github.com/xpzouying/xiaohongshu-mcp/browser"
-	"github.com/xpzouying/xiaohongshu-mcp/configs"
-	"github.com/xpzouying/xiaohongshu-mcp/cookies"
 	"github.com/xpzouying/xiaohongshu-mcp/humanize"
 )
 
@@ -79,9 +77,7 @@ func command() int {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
-	path := cookies.GetCookiesFilePath()
-	store := cookies.NewLoadCookie(path)
-	b := browser.NewBrowser(*headless, browser.WithFingerprintSeed(configs.ResolveFingerprintSeed(store)))
+	b := browser.NewBrowser(*headless, browser.MainlandOnly(), browser.WithAccountFingerprint())
 	return withBrowserLifetime(b.Close, func() int {
 		if *verifyID != "" {
 			p := b.NewPage().Context(ctx)

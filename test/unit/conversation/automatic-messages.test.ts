@@ -433,6 +433,19 @@ it('advances a durable bounded cursor past over250 excluded/handoff rows to late
   assert.equal(sent(w).length, 1);
 });
 
+it('dispatches a just-checked customer behind more than 250 unrelated candidates', async () => {
+  const w = setup();
+  const unrelated = seedSignalLead(w, { user: 'not-this-poll', owner: WANG });
+  const assignment = w.ctx.db.table('lead_assignments').findOne({ lead_id: unrelated.id, active: true })!;
+  for (let i = 0; i < 260; i++) seedOutreach(w.ctx, { lead_id: unrelated.id, account_id: w.accountId, assignment_id: assignment.id, status: 'READY_FOR_REVIEW', kind: 'follow_up' });
+  w.ctx.clock.advance({ seconds: 1 });
+  seedSignalLead(w, { user: 'checked-this-poll', owner: WANG });
+  const fresh = await inbound(w, 'checked-this-poll', '35L白外红内还有现车吗？', true);
+  await dispatchAutomaticMessages(w.ctx, w.accountId, 10, ['checked-this-poll']);
+  assert.equal(sent(w).length, 1);
+  assert.equal(w.ctx.db.table('conversation_messages').require(fresh.reply_draft!.id).status, 'sent');
+});
+
 it('holds pending automatic replies when a runtime inbox read fails', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const w = setup();

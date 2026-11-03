@@ -90,3 +90,15 @@ test('reader preserves validated peer coverage and decimal sequence without nume
   assert.ok(!failure.ok);
   assert.deepEqual(failure.coverage?.failed_peer_ids, [peer]);
 });
+
+test('known peer batch preserves separate completion times and never claims complete discovery', () => {
+  const second = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const coverage = { discovery: 'known_peers_only', requested_peer_ids: [peer, second], checked_peer_ids: [peer], failed_peer_ids: [second],
+    checked_at: '2026-11-02T12:00:15.000Z', peer_checked_at: { [peer]: message.sent_at } };
+  const envelope = { ...JSON.parse(payload([])), coverage };
+  assert.deepEqual(parseReaderOutput(JSON.stringify(envelope), 0, account, sender).coverage, coverage);
+  for (const change of [{ discovery: 'complete' }, { peer_checked_at: { [second]: message.sent_at } },
+    { peer_checked_at: { [peer]: '2026-11-02T12:00:16.000Z' } }]) {
+    assert.equal(parseReaderOutput(JSON.stringify({ ...envelope, coverage: { ...coverage, ...change } }), 0, account, sender).ok, false);
+  }
+});

@@ -31,12 +31,14 @@ describe('login agent', () => {
     };
     const stop = new AbortController();
     const agent = runLoginAgent({ spoolDir: spool, dataDir: data, helperPath: '/opt/h', timeoutMs: 60_000, wrapper: ['xvfb-run', '-a'], env: { XDG_CACHE_HOME: '/opt/cache' }, pollMs: 5, run, signal: stop.signal });
-    const outcome = await requestAgentLogin({ spoolDir: spool, instance: 'slot1', timeoutMs: 60_000, pollMs: 5 });
+    const expectedPlatformUserId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+    const outcome = await requestAgentLogin({ spoolDir: spool, instance: 'slot1', timeoutMs: 60_000, pollMs: 5, expectedPlatformUserId });
     stop.abort();
     await agent;
     assert.deepEqual(outcome, { ok: true, detail: 'LOGIN_OK: logged in; 18 cookies saved' });
     assert.equal(runs.length, 1);
     assert.equal(runs[0]!.cookiesPath, join(data, 'slot1', 'cookies.json'));
+    assert.equal(runs[0]!.expectedPlatformUserId, expectedPlatformUserId);
     assert.equal(runs[0]!.qrPath, agentQrPath(spool, 'slot1'));
     assert.deepEqual(runs[0]!.wrapper, ['xvfb-run', '-a']);
     assert.deepEqual(runs[0]!.env, { XDG_CACHE_HOME: '/opt/cache', HOME: join(data, 'slot1'), XDG_CONFIG_HOME: join(data, 'slot1', 'config'), TMPDIR: join(data, 'slot1', 'tmp') });

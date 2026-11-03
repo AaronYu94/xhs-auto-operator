@@ -328,5 +328,8 @@ has stopped and verify delivery before an explicitly audited repair permits reco
 sender on the endpoint lane and reads scoped known-customer threads. A failed dedicated `get_my_identity`
 response may identify a login screen or safety challenge from a complete, trusted explore-page snapshot.
 Malformed and conflicting snapshots leave the operation unavailable. Diagnostic payloads are discarded.
-The scheduler uses this read directly and backs off failures per account. See ARCHITECTURE for checkpoint,
+The scheduler uses this read directly and backs off failures per account. Results explicitly report
+`known_peers_only` discovery and the requested, checked, and failed peers. Empty known scope does not establish
+an empty inbox. A scoped success carries individual peer completion timestamps and can dispatch those customers
+without waiting for unrelated drafts. See ARCHITECTURE for checkpoint,
 health, and automatic delivery rules. Manual reply entry and the 聚光 webhook remain available.

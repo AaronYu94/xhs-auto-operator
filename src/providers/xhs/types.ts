@@ -135,10 +135,14 @@ export interface XhsEngagement {
 }
 
 export interface XhsInboxCoverage {
+  /** The live connector cannot prove full inbox or stranger-folder discovery. */
+  discovery?: 'known_peers_only';
   requested_peer_ids: string[];
   checked_peer_ids: string[];
   failed_peer_ids: string[];
   checked_at: string;
+  /** Individual completion times, bounded by the batch completion timestamp. */
+  peer_checked_at?: Record<string, string>;
 }
 export type XhsInboxResult = ProviderResult<XhsInboundMessage[]> & { coverage?: XhsInboxCoverage };
 

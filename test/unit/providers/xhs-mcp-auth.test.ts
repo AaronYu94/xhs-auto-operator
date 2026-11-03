@@ -735,6 +735,8 @@ describe('login window (visible browser)', () => {
       detail: 'LOGIN_OK: logged in; 31 cookies saved to /d/cookies.json',
     });
     assert.equal(parseHelperOutput('time="y" level=error msg="LOGIN_TIMEOUT: no confirmed login within 5m0s"', 2).ok, false);
+    for (const code of [1, null]) assert.equal(parseHelperOutput('LOGIN_OK: candidate ready', code).ok, false);
+    assert.equal(parseHelperOutput('LOGIN_OK: candidate ready\nLOGIN_FAILED: browser cleanup', 0).ok, false);
     const crashed = parseHelperOutput('panic: {-32001 Session with given id not found. }\n', 2);
     assert.equal(crashed.ok, false);
     assert.match(crashed.detail, /exited \(code 2\) without a result: panic/);
@@ -1231,7 +1233,7 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
       cfg: { dm_reader: f.cfg }, resolveInboxPeers: () => [],
       runDmRead: async () => { reads++; throw new Error('must not start'); },
     });
-    assert.deepEqual(await provider.listInboundMessages('xhs-hz-i3', null), { ok: true, data: [], coverage: { requested_peer_ids: [], checked_peer_ids: [], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' } });
+    assert.deepEqual(await provider.listInboundMessages('xhs-hz-i3', null), { ok: true, data: [], coverage: { discovery: 'known_peers_only', requested_peer_ids: [], checked_peer_ids: [], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' } });
     assert.equal(net.count('get_my_profile'), 1);
     server.loggedIn = false;
     const result = await provider.listInboundMessages('xhs-hz-i3', null);
