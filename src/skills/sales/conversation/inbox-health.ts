@@ -16,13 +16,13 @@ export function inboxPollReason(reason: InboxPollFailure | null): string {
     case 'ingest_failed': return '部分私信处理失败，系统会重试';
     case 'awaiting_read': return '账号已验证，等待恢复读取私信';
     case 'read_failed': return '暂时无法读取私信，系统会重试';
-    case null: return '私信读取正常';
+    case null: return '等待下一次读取';
   }
 }
 
 export function inboxPollHoldReason(health: InboxPollHealth | undefined): string | null {
   if (health?.reason) return inboxPollReason(health.reason);
-  return health?.needs_complete_read ? '等待完整读取私信后继续跟进' : null;
+  return health?.needs_complete_read ? '等待读取相关客户私信后继续跟进' : null;
 }
 
 /** Commit before reading so a restart cannot dispatch after only some inbound messages committed. */
@@ -57,9 +57,9 @@ export function recordInboxPollSuccess(ctx: AppContext, accountId: string): void
 }
 
 /** A verified login makes the next tick due. The prior successful message checkpoint remains authoritative. */
-export function resumeInboxAfterLogin(ctx: AppContext, accountId: string): void {
-  ctx.db.run(`UPDATE inbox_poll_health SET status = 'UNAVAILABLE', consecutive_failures = 0,
-    next_attempt_at = NULL, reason = 'awaiting_read' WHERE account_id = ? AND reason IN ('requires_auth','challenge')`, accountId);
+export function resumeInboxAfterLogin(ctx: AppContext, accountId: string): boolean {
+  return Number(ctx.db.run(`UPDATE inbox_poll_health SET status = 'UNAVAILABLE', consecutive_failures = 0,
+    next_attempt_at = NULL, reason = 'awaiting_read' WHERE account_id = ? AND reason IN ('requires_auth','challenge')`, accountId).changes) > 0;
 }
 
 /** Scoped readers must prove each recipient independently; five minutes is the maximum send freshness. */

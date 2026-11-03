@@ -14,6 +14,7 @@ import {
   ACCOUNT_MISMATCH_DETAIL,
   getAccountSessions,
   loginWindowStatus,
+  loginWindowConfirmation,
   setAccountEndpoint,
   skill,
   startAccountInstance,
@@ -36,6 +37,7 @@ interface FakeServer {
   nickname?: string;
   userId?: string | null;
   ownId?: string;
+  dedicated?: boolean;
   down?: boolean;
 }
 
@@ -49,13 +51,15 @@ function fleetNetwork(servers: Record<string, FakeServer>) {
     if (body.id === undefined) return new Response(null, { status: 202 });
     const reply = (result: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }), { status: 200, headers: { 'content-type': 'application/json' } });
     if (body.method === 'initialize') return reply({ protocolVersion: '2025-06-18', capabilities: {} });
-    if (body.method === 'tools/list') return reply({ tools: TOOLS.map((name) => ({ name })) });
+    if (body.method === 'tools/list') return reply({ tools: [...TOOLS, ...(s.dedicated ? ['get_my_identity'] : [])].map((name) => ({ name })) });
     const tool = String(body.params.name);
     calls.push({ url, tool });
     const text = (t: string) => reply({ content: [{ type: 'text', text: t }] });
     switch (tool) {
       case 'check_login_status':
         return text(s.loggedIn ? `✅ 已登录\n用户名: ${s.nickname ?? '账号'}\n\n你可以使用其他功能了。` : '❌ 未登录\n\n请使用 get_login_qrcode 工具获取二维码进行登录。');
+      case 'get_my_identity':
+        return text(JSON.stringify({ userId: s.ownId, userBasicInfo: { nickname: s.nickname ?? '账号' } }));
       case 'get_my_profile': {
         const feeds = s.userId ? [{ id: 'own-1', xsecToken: 't', modelType: 'note', noteCard: { displayTitle: '笔记', user: { userId: s.userId, nickname: s.nickname } } }] : [];
         return text(JSON.stringify({ userId:s.ownId, userBasicInfo: { nickname: s.nickname ?? '', redId: 'red-1' }, interactions: [], feeds }));
@@ -476,5 +480,62 @@ it('a verified re-login makes the inbox due without changing its successful chec
     assert.equal(inboxPollHealth(ctx, ids.wang)?.next_attempt_at, null);
     assert.equal(inboxPollHealth(ctx, ids.wang)?.reason, 'awaiting_read');
     assert.equal(ctx.db.get<{ last_message_at: string }>('SELECT last_message_at FROM inbox_poll_checkpoints WHERE account_id = ?', ids.wang)?.last_message_at, at);
+  } finally { ctx.db.close(); }
+});
+
+it('shares one fresh account observation and does not reuse completed authentication', async () => {
+  const uid = '5a5ad21f4eacab4fe4b19852';
+  const other = '5b56ebe84eacab7450d67e59';
+  const servers = { [URL_OFFICIAL]: { loggedIn: true, ownId: uid, nickname: 'same', dedicated: true } };
+  const { ctx, ids, calls } = liveSetup(servers);
+  try {
+    setAccountEndpoint(ctx, ids.official, URL_OFFICIAL, 'operator:ops');
+    const [a, b] = await Promise.all([syncAccountAuth(ctx, ids.official), syncAccountAuth(ctx, ids.official)]);
+    assert.equal(a, b);
+    assert.equal(a.status, 'AVAILABLE');
+    assert.equal(a.capabilities.capabilities.search_public_content.status, 'AVAILABLE');
+    assert.deepEqual(calls.map(call => call.tool), ['get_my_identity']);
+    servers[URL_OFFICIAL].ownId = other;
+    assert.equal((await syncAccountAuth(ctx, ids.official)).status, 'REQUIRES_AUTH');
+    assert.deepEqual(calls.map(call => call.tool), ['get_my_identity', 'get_my_identity']);
+  } finally { ctx.db.close(); }
+});
+
+it('legacy account inspection uses one login probe and one profile read', async () => {
+  const { ctx, ids, calls } = liveSetup({ [URL_OFFICIAL]: { loggedIn: true, nickname: 'own', userId: 'xhs-legacy' } });
+  try {
+    setAccountEndpoint(ctx, ids.official, URL_OFFICIAL, 'operator:ops');
+    assert.equal((await syncAccountAuth(ctx, ids.official)).status, 'AVAILABLE');
+    assert.deepEqual(calls.map(call => call.tool), ['check_login_status', 'get_my_profile']);
+  } finally { ctx.db.close(); }
+});
+
+it('verifies a finished login window and wakes a held inbox even with no console polling', async () => {
+  const ctx = createTestContext();
+  const accountId = accountIdByPlatformId(loadDealerFixture(ctx), 'xhs-hz-i3');
+  const dir = mkdtempSync(join(tmpdir(), 'xhs-recovery-'));
+  const helper = join(dir, 'helper');
+  writeFileSync(helper, '#!/bin/sh\n', { mode: 0o755 });
+  mkdirSync(join(dir, 'xhs-hz-i3'));
+  const url = 'http://127.0.0.1:18064/mcp';
+  const uid = '5a5ad21f4eacab4fe4b19852';
+  const net = fleetNetwork({ [url]: { loggedIn: true, ownId: uid, dedicated: true } });
+  const wake: string[] = [];
+  ctx.wakeInbox = id => wake.push(id);
+  ctx.db.table('xhs_accounts').update(accountId, { platform_user_id: uid, status: 'active' });
+  recordInboxPollFailure(ctx, accountId, 'REQUIRES_AUTH', 'requires_auth');
+  ctx.xhs = new McpXhsProvider(ctx.clock, {
+    account_endpoints: { 'xhs-hz-i3': { url } }, visible_login: { helper_path: helper, data_dir: dir },
+  }, {
+    fetchImpl: net.fetchImpl, resolveAccount: () => 'xhs-hz-i3',
+    runVisibleLogin: async () => ({ ok: true, detail: 'LOGIN_OK: account verified' }),
+  });
+  try {
+    await startLoginWindow(ctx, accountId, 'operator:ops');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(inboxPollHealth(ctx, accountId)?.reason, 'awaiting_read');
+    assert.deepEqual(wake, [accountId]);
+    assert.equal(loginWindowConfirmation(ctx, accountId, loginWindowStatus(ctx, accountId)), 'verified');
+    assert.deepEqual(net.calls.map(call => call.tool), ['get_my_identity']);
   } finally { ctx.db.close(); }
 });

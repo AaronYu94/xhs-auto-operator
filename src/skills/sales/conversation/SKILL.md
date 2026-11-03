@@ -228,3 +228,8 @@ legacy account-batch behavior. The replay checkpoint remains the observation wat
 per peer by StoreID, memory compares persisted sequence for late recovery, and duplicate replay may
 attach newly verified sequence evidence without repeating business effects. See ARCHITECTURE.md's
 migration 28 contract for the transport, lock and first-touch limitations.
+
+
+The account and conversation pages disclose historical per-customer successful reads and the earliest retry
+allowed by the account backoff. The account scope is known customers only. A previous successful timestamp is
+not current freshness or evidence that the full inbox, including unknown customers, was read.

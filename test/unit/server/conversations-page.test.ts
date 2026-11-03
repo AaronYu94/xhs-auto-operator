@@ -10,6 +10,7 @@ import { conversationsPage, conversationDetailPage } from '../../../src/server/p
 import { userIdFromProfileLink } from '../../../src/server/api/sales.ts';
 import type { PageEnv } from '../../../src/server/pages/shell.ts';
 import type { RequestContext } from '../../../src/server/http.ts';
+import { recordInboxPollFailure } from '../../../src/skills/sales/conversation/inbox-health.ts';
 import { assignLead } from '../../../src/skills/acquisition/account-assignment/index.ts';
 import { createTestContext, type TestContext } from '../../helpers/context.ts';
 import { dealerIdByKey, loadDealerFixture, seedLead, seedOutreach, seedAppointment, seedAssignment } from '../../helpers/fixtures.ts';
@@ -612,4 +613,18 @@ it('provider reply details show customer DM evidence and WeChat follow-up withou
     assert.match(manualHeader, /人工录入/, 'manual replies must not be presented as verified platform reads');
     assert.doesNotMatch(manualHeader, /客户私信/);
   } finally { ctx.db.close(); }
+});
+
+it('shows only the selected customer read evidence and omits automatic retry for a login hold', () => {
+  const ctx = createTestContext();
+  const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+  Object.defineProperty(ctx.xhs, 'mode', { value: 'live' });
+  const thread = seedContacted(ctx, dealerId, 'test-peer', '你好');
+  recordInboxPollFailure(ctx, thread.accountId, 'REQUIRES_AUTH', 'requires_auth');
+  ctx.db.run('INSERT INTO inbox_peer_health(account_id,peer_id,last_success_at) VALUES (?,?,?)', thread.accountId, 'other-peer-private', ctx.clock.iso());
+  const html = renderThread(ctx, thread.conversationId);
+  const disclosure = html.match(/<details class="cv-context"><summary>私信读取<span>该客户<\/span><\/summary>(.*?)<\/details>/)?.[1] ?? '';
+  assert.match(disclosure, /该客户尚无成功读取记录.*需要重新扫码登录/);
+  assert.doesNotMatch(disclosure, /other-peer-private|最早可重试|REQUIRES_AUTH/);
+  ctx.db.close();
 });

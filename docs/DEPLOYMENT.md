@@ -134,33 +134,64 @@ For hosts that cannot pull from Docker Hub (e.g. mainland China cloud servers). 
 alias that logs in as root:
 
 ```bash
-scripts/deploy.sh setup   <ssh-host>   # once: pinned xiaohongshu-mcp + Chromium + Node 24, users, secrets, systemd units
-scripts/deploy.sh release <ssh-host>   # every release: upload source, npm run build on the server, DB backup, restart
-XHS_MCP_SRC=<xiaohongshu-mcp checkout> scripts/deploy.sh login-helper <ssh-host>   # once (needs Go here): login windows
+scripts/deploy.sh setup <ssh-host>  # first install only: provision the host, leave the services stopped
+XHS_RUNTIME_DIR=/absolute/fresh-output scripts/deploy.sh release <ssh-host>
 ```
 
-- `deploy/server/setup.sh` is idempotent. It installs Node.js 24 from the Aliyun mirror (sha256 checked against
-  nodejs.org), the xiaohongshu-mcp release binary (pinned sha256; github.com or a download proxy) and its bundled Chromium
-  (pinned sha256) read-only under `/opt/xhs-mcp`, adds 4 GB swap, and creates the service users `xhs` (app) and
-  `xhsmcp` (instances).
-- Instances: `xhs-mcp@research` on `127.0.0.1:18060` and `xhs-mcp@slot1…slotN` on `18061…` (`MCP_SLOTS`, default 5),
-  each with its own session in `/var/lib/xhs-mcp/<instance>`. `XHS_MCP_ACCOUNTS` stays empty and `XHS_MCP_POOL` lists the
-  slots: 账号 → 准备登录环境 binds an account to a slot no account has ever used (a removed account's slot is never
-  handed out again, its directory may still hold that session).
-- Logging in needs no one at the server: Xiaohongshu rejects QR logins scanned from a headless browser, so
-  `xhs-login-agent.service` (user `xhsmcp`) opens a real browser window under a virtual display (`xvfb-run`) and the
-  console's 扫码登录 dialog shows the QR code that window displays — including the second code Xiaohongshu asks for the
-  first time an account logs in from the server (「请通过验证 … 扫码验证身份」). The console only drops a request into
-  `/var/lib/xhs-login` (`xhsmcp:xhs`, 2770) and reads the QR code and result back; it never writes a session itself.
-  The window helper is built from source (`scripts/deploy.sh login-helper`, against the `MCP_VERSION` setup.sh pins);
-  until it is installed the agent does not start and 扫码登录 says it cannot prepare a QR code.
-- `xhs-operator.service` listens on `127.0.0.1:8080` only; database `/var/lib/xhs-operator/xhs-operator.db`, backups
-  (14 newest) in `/var/lib/xhs-operator/backups` before every release.
-- Secrets are generated once into `/etc/xhs-operator/app.env` and `mcp.env` and never printed. Read the console password
-  on the server: `grep CONSOLE_PASSWORD /etc/xhs-operator/app.env`.
-- Open the console through a tunnel: `ssh -N -L 8080:127.0.0.1:8080 <ssh-host>` → http://localhost:8080. Only port 22
-  needs to be reachable, restricted to your own address.
-- Logs: `journalctl -u xhs-operator -f`, `journalctl -u xhs-mcp@slot1 -f`, `journalctl -u xhs-login-agent -f`.
+Build the artifact set locally from a clean tracked app checkout and a fresh copy of the pinned upstream source.
+[The runtime build instructions](../tools/connector-runtime/README.md) give its commit prefix and archive checksum.
+Apply the tracked dual-site patch before building:
+
+```bash
+python3 tools/rednote-compat/apply.py /absolute/upstream-copy --dual
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 scripts/build-connector-runtime.sh /absolute/upstream-copy /absolute/fresh-output
+node scripts/verify-connector-runtime.mjs /absolute/fresh-output
+```
+
+The builder runs native Go tests and compiles the MCP server, visible login, DM reader and DM sender from the same
+prepared runtime. The release checks their hashes, target architecture and exact tracked runtime source set both
+before upload and on the server. Use all four artifacts and `source-manifest.json` from that one output directory.
+The old standalone `login-helper` deployment command has been retired. The server needs Node and Chromium; the Go
+toolchain stays on the build host. Upload uses committed `HEAD` and omits local design/planning files and state.
+For separately staged source and artifacts, run the same release script on the server:
+
+```bash
+XHS_RELEASE_STAGE=/opt/xhs-operator/incoming/<source-stage> \
+XHS_RUNTIME_DIR=/opt/xhs-operator/staged-runtime/<runtime-stage> \
+bash /opt/xhs-operator/incoming/<source-stage>/deploy/server/release.sh
+```
+
+Setup installs the pinned Chromium build and Node 24, creates the users `xhs` and `xhsmcp`, and enables the console,
+login agent, research instance and the selected slots (`MCP_SLOTS`, default 5). Each instance has its own session in
+`/var/lib/xhs-mcp/<instance>` and loopback address (`research` at port 18060 and slots at 18061 onward).
+Do not rerun setup on a provisioned host. The release preserves per-instance environment files, cookies, site
+markers and systemd drop-ins. Existing enabled or active login and DM agents restart with the new app; releases
+leave an unconfigured DM agent disabled.
+
+The release builds the staged app before downtime, then stops the console, both configured agents and the MCP
+instances. It checks the kernel's cgroup v2 population bit and remaining `xhsmcp` processes before activation.
+It stops on uncertain cleanup or a durable account lease; use the [containment-based lease recovery procedure](../tools/connector-runtime/README.md#verified-recovery-on-the-systemd-host),
+never delete the lease by hand on PID evidence alone. All effective MCP executable paths point to the same immutable
+version under `/opt/xhs-mcp/releases`; existing service override paths and arguments stay in place. The release
+checks effective paths, live MCP executable hashes and the local `/readyz` endpoint. Also verify the public health
+endpoint and login/DM agent service status for the deployment. Wait for any login window to finish before a release.
+
+The release prints a rollback directory containing the prior app, original binary paths and targets, service unit
+files, restart list and the location of the SQLite backup. To roll back, stop and drain the same services, then
+restore only the listed paths from this directory (including symlinks; a listed path with no saved file did not
+exist). Reload systemd and start the saved MCP and agent units before the console. If going back to a runtime that
+uses only a site sidecar, follow the runtime rollback instructions for accounts that changed sites. Leave unknown
+DM outcomes and credentials in place. Keep the current DB by default; restore a SQLite backup only to recover a
+failed migration and after verifying it would not discard later business writes. Keep the rollback directory until
+the release is accepted.
+
+The console listens on `127.0.0.1:8080`. The DB lives at `/var/lib/xhs-operator/xhs-operator.db`, with recent backups
+under `/var/lib/xhs-operator/backups`. To reach the console privately, use
+`ssh -N -L 8080:127.0.0.1:8080 <ssh-host>`. The login agent uses a virtual display so operators can scan the
+account's QR code in the console, including a second code if Xiaohongshu asks for device verification. Its spool is
+`/var/lib/xhs-login`; the console never writes an account's cookie snapshot. Check logs with
+`journalctl -u xhs-operator`, `journalctl -u xhs-mcp@slot1`, `journalctl -u xhs-login-agent` or
+`journalctl -u xhs-dm-agent`.
 
 ## 3b. Desktop app for store staff (HTTPS on the server IP)
 

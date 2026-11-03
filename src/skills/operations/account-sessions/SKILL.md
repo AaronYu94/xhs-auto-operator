@@ -78,3 +78,9 @@ Visible login passes the previously verified platform UID when it is known. The 
 the new cookie snapshot after the fresh page verifies that UID at the selected site. Failed or interrupted
 verification leaves the previous snapshot in place. Only explicit logout or challenge evidence changes an
 unknown browser state into a phone action.
+
+
+Account sync shares one in-flight check per account. On the prepared MCP runtime it uses fresh own-session
+identity to project both account status and capabilities, preserving any existing full profile. A successful
+visible login helper triggers an independent fresh verification against the assigned account. After verification
+the existing bounded inbox scheduler wakes for that account if reading was held for login or challenge.

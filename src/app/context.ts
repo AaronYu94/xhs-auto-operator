@@ -18,6 +18,8 @@ import { SkillRegistry } from '../skills/registry.ts';
  */
 export interface AppContext {
   db: Db;
+  /** Nudge the existing inbox scheduler after the assigned session is verified. */
+  wakeInbox?: (accountId: string) => void;
   /** Fixed activation epoch; absent/disabled preserves explicit human review. */
   automaticMessaging?: { enabled: boolean; cutover_at: string | null };
   contentImages?: ContentImages;

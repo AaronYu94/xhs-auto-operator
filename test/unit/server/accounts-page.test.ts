@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { McpXhsProvider } from '../../../src/providers/xhs/mcp-provider.ts';
+import { recordInboxPollFailure } from '../../../src/skills/sales/conversation/inbox-health.ts';
 import { startAccountInstance } from '../../../src/skills/operations/account-sessions/index.ts';
 import { accountsPage } from '../../../src/server/pages/accounts.ts';
 import type { PageEnv } from '../../../src/server/pages/shell.ts';
@@ -174,4 +175,18 @@ describe('账号: historical probes are not current readiness', () => {
     assert.doesNotMatch(panel, />检测登录状态<\/button>/);
     assert.match(panel, /系统自动准备登录环境/);
   });
+});
+
+it('shows historical known-customer coverage and the earliest retry in a quiet disclosure', () => {
+  const { ctx, dealerId } = ctxFor('pool');
+  const account = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId })[0]!;
+  ctx.db.table('xhs_accounts').update(account.id, { status: 'active', duties: ['sales'] });
+  recordInboxPollFailure(ctx, account.id, 'UNAVAILABLE', 'read_failed');
+  ctx.db.run('INSERT INTO inbox_peer_health(account_id,peer_id,last_success_at) VALUES (?,?,?)', account.id, 'peer-id-private', ctx.clock.iso());
+  const html = render(ctx, dealerId);
+  const disclosure = html.match(/<details class="acct-voice"><summary class="tiny muted">私信读取记录<\/summary>(.*?)<\/details>/)?.[1] ?? '';
+  assert.match(disclosure, /只检查已知客户.*1 位客户成功读取过/);
+  assert.match(disclosure, /最近成功读取.*最早可重试/);
+  assert.doesNotMatch(disclosure, /peer-id-private|UNAVAILABLE|收件箱已同步|role="alert"/);
+  ctx.db.close();
 });

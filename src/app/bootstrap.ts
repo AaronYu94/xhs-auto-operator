@@ -163,6 +163,7 @@ export async function createRuntime(config: AppConfig, opts: CreateRuntimeOption
         },
         onError: id => log.warn('inbox.poll_failed', { ...(id ? { account_id: '…' + id.slice(-8) } : {}), status: 'FAILED' }),
       });
+      ctx.wakeInbox = inboxScheduler.wake;
       inboxTimer = setInterval(inboxScheduler.tick, inboxInterval);
       inboxTimer.unref();
     }

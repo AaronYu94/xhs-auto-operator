@@ -19,7 +19,9 @@ export async function checkNextAccount(ctx: AppContext): Promise<void> {
   for (const { account, previous } of accounts) {
     const key = 'auth:' + account.id;
     if (!due(ctx, key)) continue;
-    if (account.auth_checked_at && ctx.clock.now().getTime() - Date.parse(account.auth_checked_at) < 5 * 60_000) continue;
+    // A newer manual check gets a quiet period. A scheduled retry follows its own backoff.
+    if (account.auth_checked_at && (!previous || account.auth_checked_at > previous.updated_at)
+      && ctx.clock.now().getTime() - Date.parse(account.auth_checked_at) < 5 * 60_000) continue;
     const login = loginWindowStatus(ctx, account.id);
     if (login && login.state === 'running') continue;
     const attempt = (previous?.attempts ?? 0) + 1;

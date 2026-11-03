@@ -31,3 +31,27 @@ test('a stalled account does not block other due accounts or exceed browser conc
   await closed;
   assert.deepEqual(calls, ['a', 'b', 'c', 'b']);
 });
+
+test('a verified login queues one prompt retry behind an in-flight read', async () => {
+  const calls: string[] = [];
+  const releases: (() => void)[] = [];
+  const scheduler = createInboxScheduler({
+    list: () => ['a'], now: () => 0, intervalMs: 600_000, concurrency: 1,
+    poll: id => new Promise<void>(resolve => { calls.push(id); releases.push(resolve); }),
+    onError: () => assert.fail('unexpected poll error'),
+  });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  scheduler.tick();
+  await settle();
+  scheduler.wake('a');
+  scheduler.wake('a');
+  await settle();
+  assert.deepEqual(calls, ['a']);
+  releases.shift()!();
+  await settle();
+  assert.deepEqual(calls, ['a', 'a']);
+  releases.shift()!();
+  await settle();
+  assert.deepEqual(calls, ['a', 'a']);
+  await scheduler.close();
+});

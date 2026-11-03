@@ -1544,3 +1544,17 @@ leases remain held after an owner exits. `scripts/recover-connector-lease.py <in
 managed systemd v2 cgroup lease record, stops the account and shared producers, verifies the entire cgroups
 are empty, then compares the exact recorded lease again before removal. It also retires remaining leases from
 other accounts whose owners match those same verified-empty shared groups. See the runtime README for operation and limits.
+
+
+### Account recovery and read evidence
+
+The MCP account-session `auth.inspect(accountId)` operation returns account status and capability projections
+from one observation. Prepared runtimes use the dedicated fresh own-identity tool; legacy tools use one login
+check and an own-profile read. In-flight account synchronization is shared, but its completed result is not
+cached for subsequent checks. The actual DM operations still verify the assigned sender in their own lane.
+Identity-only synchronization preserves the last full profile. A confirmed login-window job triggers
+account synchronization in the background; the account login status API exposes that job's
+`confirmation` (`checking`, `verified`, `unverified` or null). A matching verified identity clears only
+the inbox's login/challenge delay and wakes the normal bounded inbox scheduler; prior checkpoints and
+per-peer send guards are preserved. Read disclosures use stored per-peer success times and the
+earliest account retry time, with scope explicitly limited to known customers.

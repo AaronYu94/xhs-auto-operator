@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-time (idempotent) provisioning of an Ubuntu 24.04 x86_64 host for AI 汽车运营官, without Docker.
+# One-time provisioning of an Ubuntu 24.04 x86_64 host for AI 汽车运营官, without Docker.
 # Run as root on the server. Every downloaded artifact is pinned by sha256, so mirrors (Aliyun Node.js mirror,
 # GitHub download proxies for hosts that cannot reach github.com) cannot substitute a different binary.
 #
@@ -7,27 +7,22 @@
 #
 # Layout
 #   /opt/node-<ver>, /usr/local/bin/{node,npm,npx}   Node.js 24 (sha256 checked against nodejs.org)
-#   /opt/xhs-mcp/bin/xiaohongshu-mcp                 pinned upstream release
+#   /opt/xhs-mcp/bin/xiaohongshu-mcp                 matching verified runtime (release.sh)
 #   /opt/xhs-mcp/cache/…/browser/<ver>/chrome        pinned bundled Chromium (sha256 checked)
 #   /opt/xhs-operator/app                            application code (deploy/server/release.sh)
 #   /var/lib/xhs-operator                            SQLite database (user xhs, 0700)
 #   /var/lib/xhs-mcp/<instance>                      one login session per instance (user xhsmcp, 0700)
 #   /var/lib/xhs-login                               login requests / QR codes between console and login agent (xhsmcp:xhs 2770)
-#   /opt/xhs-mcp/bin/xhs-visible-login               login window helper (scripts/deploy.sh login-helper; built from source)
+#   /opt/xhs-mcp/bin/xhs-visible-login               login window helper (release.sh; built from prepared runtime)
 #   /etc/xhs-operator/app.env, mcp.env               secrets (generated once, never printed)
 #   /etc/xhs-operator/mcp-<instance>.env             instance port: research 18060, slotN 18060+N
 set -euo pipefail
 
 NODE_MAJOR=24
-MCP_VERSION=v2.5.0
-MCP_SHA256=2695820af3a924412c0e555042b81a2598d144342539d4ebea18b17d56c85fbf
 CHROMIUM_VERSION=148.0.7778.215
 CHROMIUM_SHA256=a0a50ba07be7db22bd74dac79c23a9fc1f3b8cbf8a647cc2e04465ae176cdb77
 CHROMIUM_URL="https://cdn.one-world.ai/browsers/$CHROMIUM_VERSION/linux-x64.tar.xz"
 NODE_MIRROR=https://mirrors.aliyun.com/nodejs-release
-MCP_URL="https://github.com/xpzouying/xiaohongshu-mcp/releases/download/$MCP_VERSION/xiaohongshu-mcp-linux-amd64"
-# Download proxies tried in order before github.com itself (direct downloads from mainland China often stall).
-MCP_URL_PREFIXES="${MCP_URL_PREFIXES:-https://ghfast.top/ https://gh-proxy.com/}"
 MCP_SLOTS="${MCP_SLOTS:-5}"
 SWAP_SIZE="${SWAP_SIZE:-4G}"
 MCP_BASE_PORT=18060
@@ -38,6 +33,7 @@ die() { echo "setup: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "run as root"
 [[ "$(uname -m)" == x86_64 ]] || die "x86_64 only (the upstream Chromium build is linux-x64)"
 [[ "$MCP_SLOTS" =~ ^[0-9]+$ ]] || die "MCP_SLOTS must be a number"
+[[ ! -e /etc/xhs-operator/app.env ]] || die "host already provisioned; use the coordinated release command"
 
 log "packages (Chromium runtime libraries, CJK fonts, virtual display for login windows)"
 export DEBIAN_FRONTEND=noninteractive
@@ -81,20 +77,7 @@ fi
 for bin in node npm npx; do ln -sfn "$NODE_DIR/bin/$bin" "/usr/local/bin/$bin"; done
 node --version
 
-log "xiaohongshu-mcp $MCP_VERSION"
 install -d -m 755 /opt/xhs-mcp/bin
-if ! echo "$MCP_SHA256  /opt/xhs-mcp/bin/xiaohongshu-mcp" | sha256sum -c --quiet - 2>/dev/null; then
-  tmp="$(mktemp -d)"
-  ok=""
-  for prefix in $MCP_URL_PREFIXES ""; do
-    echo "trying ${prefix:-github.com}"
-    if curl -fsSL -m 300 --connect-timeout 10 -o "$tmp/mcp" "$prefix$MCP_URL" \
-      && echo "$MCP_SHA256  $tmp/mcp" | sha256sum -c --quiet -; then ok=1; break; fi
-  done
-  [[ -n "$ok" ]] || die "could not download xiaohongshu-mcp $MCP_VERSION with the pinned checksum"
-  install -m 755 "$tmp/mcp" /opt/xhs-mcp/bin/xiaohongshu-mcp
-  rm -rf "$tmp"
-fi
 
 log "Chromium $CHROMIUM_VERSION (bundled browser of xiaohongshu-mcp)"
 BROWSER_DIR="/opt/xhs-mcp/cache/xiaohongshu-mcp/browser/$CHROMIUM_VERSION"
@@ -169,12 +152,8 @@ install -m 644 "$here/systemd/xhs-mcp@.service" /etc/systemd/system/xhs-mcp@.ser
 install -m 644 "$here/systemd/xhs-operator.service" /etc/systemd/system/xhs-operator.service
 install -m 644 "$here/systemd/xhs-login-agent.service" /etc/systemd/system/xhs-login-agent.service
 systemctl daemon-reload
-for name in "${instances[@]}"; do systemctl enable --now "xhs-mcp@$name.service"; done
+for name in "${instances[@]}"; do systemctl enable "xhs-mcp@$name.service"; done
 systemctl enable xhs-operator.service xhs-login-agent.service
 
-log "done — instances"
-for name in "${instances[@]}"; do
-  printf '  %-9s http://127.0.0.1:%s/mcp  %s\n' "$name" "$(sed -n 's/^XHS_MCP_PORT=//p' "/etc/xhs-operator/mcp-$name.env")" "$(systemctl is-active "xhs-mcp@$name")"
-done
-echo "Next: deploy/server/release.sh installs the application and starts xhs-operator;"
-echo "      scripts/deploy.sh login-helper <host> (from a machine with Go) installs the login window helper."
+log "provisioned; no connector services started"
+echo "Next: XHS_RUNTIME_DIR=<artifact-directory> scripts/deploy.sh release <host>"

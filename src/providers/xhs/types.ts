@@ -281,6 +281,8 @@ export interface XhsLoginQrcode {
 }
 
 export interface XhsAuthApi {
+  /** Project account status and capabilities from the same fresh observation when supported. */
+  inspect?(accountId: string): Promise<{ status: ProviderResult<XhsLoginStatus>; capabilities: CapabilityReport; fullProfile: boolean }>;
   /** Fresh identity only, without waiting for own notes. */
   identity?(accountId: string): Promise<ProviderResult<XhsLoginStatus>>;
   /** Full own profile, intended for background loading after binding. */
@@ -376,8 +378,8 @@ export interface XhsVisibleLoginApi {
   cancel?(accountId: string): Promise<ProviderResult<{ detail: string }>>;
   /** true = the window opens on the console's own screen; false = somewhere nobody watches (a server) and only its QR code is shown */
   readonly windowHere: boolean;
-  /** Open the login window for the account's instance (accountId null = research); a running job is returned as is. */
-  start(accountId: string | null): Promise<ProviderResult<XhsVisibleLoginJob>>;
+  /** Open an account (or research) login window. Notify after a new helper returns a verified verdict. */
+  start(accountId: string | null, onVerified?: (job: XhsVisibleLoginJob) => void): Promise<ProviderResult<XhsVisibleLoginJob>>;
   /** The latest job for that instance in this process, or null. */
   status(accountId: string | null): XhsVisibleLoginJob | null;
 }

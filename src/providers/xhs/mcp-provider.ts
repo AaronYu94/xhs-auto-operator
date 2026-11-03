@@ -391,8 +391,18 @@ export function classifyToolText(text: string): ToolTextVerdict {
 }
 
 /** Parse check_login_status text: "✅ 已登录\n用户名: xxx" / "❌ 未登录". */
+function loginTextState(text: string): LoginState {
+  const trimmed = text.trim();
+  const yes = /^(?:✅[ \t]*)?已登录(?:\s|$)/;
+  const no = /^(?:❌[ \t]*)?未登录(?:\s|$)/;
+  const lines = trimmed.split(/\r?\n/);
+  if (yes.test(trimmed) && !lines.some(line => no.test(line.trim()))) return 'logged_in';
+  if (no.test(trimmed) && !lines.some(line => yes.test(line.trim()))) return 'logged_out';
+  return 'unknown';
+}
+
 export function parseLoginStatusText(text: string): { logged_in: boolean; username: string | null } {
-  const loggedIn = text.includes('已登录') && !text.includes('未登录');
+  const loggedIn = loginTextState(text) === 'logged_in';
   const username = loggedIn ? (/用户名\s*[:：]\s*([^\n\r]+)/.exec(text)?.[1]?.trim() || null) : null;
   return { logged_in: loggedIn, username };
 }
@@ -838,7 +848,7 @@ export class McpXhsProvider implements XhsProvider {
     const visibleLogin: XhsVisibleLoginApi | undefined = this.cfg.visible_login
       ? {
           windowHere: !this.cfg.visible_login.agent_dir,
-          start: (accountId) => this.startVisibleLogin(accountId),
+          start: (accountId, onVerified) => this.startVisibleLogin(accountId, onVerified),
           cancel: (accountId) => this.cancelVisibleLogin(accountId),
           status: (accountId) => this.visibleLoginStatus(accountId),
         }
@@ -850,6 +860,7 @@ export class McpXhsProvider implements XhsProvider {
     const instancePool: XhsInstancePoolApi | undefined =
       pool && Object.keys(pool).length > 0 ? { list: () => Object.entries(pool).map(([instance, ep]) => ({ instance, url: normalizeEndpointUrl(ep.url), ...(ep.rednote ? { site: 'rednote' as const } : {}) })) } : undefined;
     this.auth = {
+      inspect: (accountId) => this.inspectAccount(accountId),
       identity: (accountId) => this.accountIdentity(accountId),
       profile: (accountId) => this.accountIdentity(accountId, true),
       status: (accountId, options) => this.authStatus(accountId, options?.freshIdentity),
@@ -893,12 +904,39 @@ export class McpXhsProvider implements XhsProvider {
   // ── capabilities ───────────────────────────────────────────────────────────
 
   async capabilities(accountId: string | null = null): Promise<CapabilityReport> {
+    return this.capabilityReport(accountId);
+  }
+
+  private async inspectAccount(accountId: string): Promise<{ status: ProviderResult<XhsLoginStatus>; capabilities: CapabilityReport; fullProfile: boolean }> {
+    const ep = this.requireAccountEndpoint(accountId);
+    if (!isEndpoint(ep)) return { status: ep, capabilities: await this.capabilityReport(accountId), fullProfile: false };
+    const tools = await this.tools(ep).catch(() => null);
+    let status: ProviderResult<XhsLoginStatus>;
+    let probe: Probe;
+    let fullProfile = false;
+    if (!tools) {
+      status = fail('UNAVAILABLE', 'account connection unavailable', true);
+      probe = { endpoint: ep, tools, unreachable: status.reason, login: 'unknown', loginDetail: '', username: null };
+    } else if (tools.some(t => t.name === 'get_my_identity')) {
+      status = await this.accountIdentity(accountId);
+      probe = { endpoint: ep, tools, unreachable: null, login: status.ok ? 'logged_in' : status.status === 'REQUIRES_AUTH' ? 'logged_out' : 'unknown',
+        loginDetail: status.ok ? status.data.detail : status.reason, username: status.ok ? status.data.username : null };
+    } else {
+      const login = await this.checkLogin(ep, true, tools);
+      status = await this.probeAuthStatus(ep, true, login);
+      fullProfile = true;
+      probe = this.probeFromLogin(ep, tools, login);
+    }
+    return { status, capabilities: await this.capabilityReport(accountId, { probe, status }), fullProfile };
+  }
+
+  private async capabilityReport(accountId: string | null, observation?: { probe: Probe; status: ProviderResult<XhsLoginStatus> }): Promise<CapabilityReport> {
     const states: Partial<Record<XhsCapability, Omit<CapabilityState, 'capability'>>> = {};
     const probes: Probe[] = [];
     const lookup: AccountLookup = accountId ? this.lookupAccount(accountId) : { ep: null, error: null, retryable: false };
 
     if (lookup.ep) {
-      const probe = await this.probe(lookup.ep);
+      const probe = observation?.probe ?? await this.probe(lookup.ep);
       probes.push(probe);
       for (const cap of [...PUBLIC_CAPABILITIES, ...ACCOUNT_CAPABILITIES]) states[cap] = this.stateFor(cap, probe);
     } else {
@@ -933,12 +971,22 @@ export class McpXhsProvider implements XhsProvider {
         continue;
       }
       if (!dmIdentity) {
-        try {
-          const tools = await this.tools(ep);
-          const unverified = dmToolNames(tools);
-          dmIdentity = unverified.length > 0 ? fail('REQUIRES_REVIEW', this.dmReviewReason(unverified))
-            : await this.runOnLane(ep.lane, () => this.dmSessionIdentity(ep, tools, this.expectedUid(accountId) ?? this.resolveAccount(accountId)));
-        } catch (err) { dmIdentity = this.toFailure(ep, err); }
+        const configured = this.expectedUid(accountId) ?? this.resolveAccount(accountId);
+        const observed = observation?.status;
+        if (observed) {
+          // Diagnostic projection only. The operation itself still verifies its sender on the lane.
+          const dedicated = observation.probe.tools?.some(t => t.name === 'get_my_identity');
+          dmIdentity = !observed.ok ? observed : !observed.data.logged_in || (!dedicated && observation.probe.login !== 'logged_in')
+            ? fail('REQUIRES_AUTH', 'DM transport requires a fresh authenticated session')
+            : this.validateDmUid(observed.data.platform_user_id, configured);
+        } else {
+          try {
+            const tools = await this.tools(ep);
+            const unverified = dmToolNames(tools);
+            dmIdentity = unverified.length > 0 ? fail('REQUIRES_REVIEW', this.dmReviewReason(unverified))
+              : await this.runOnLane(ep.lane, () => this.dmSessionIdentity(ep, tools, configured, probes[0]));
+          } catch (err) { dmIdentity = this.toFailure(ep, err); }
+        }
       }
       states[cap] = !dmIdentity.ok ? { status: dmIdentity.status, reason: dmIdentity.reason }
         : { status: 'AVAILABLE', reason: cap === 'send_messages'
@@ -1303,7 +1351,7 @@ export class McpXhsProvider implements XhsProvider {
   }
 
   /** Caller holds the endpoint lane; use the raw client to avoid recursively queueing on it. */
-  private async dmSessionIdentity(ep: Endpoint, tools: McpToolInfo[], configuredAccount: string | null): Promise<ProviderResult<string>> {
+  private async dmSessionIdentity(ep: Endpoint, tools: McpToolInfo[], configuredAccount: string | null, diagnosticProbe?: Probe): Promise<ProviderResult<string>> {
     if (!configuredAccount) return fail('UNAVAILABLE', 'No platform account identity for DM transport');
     const tool = tools.some((item) => item.name === 'get_my_identity') ? 'get_my_identity' : 'get_my_profile';
     if (!tools.some((item) => item.name === tool)) return fail('UNAVAILABLE', 'DM transport requires a fresh own-session identity probe');
@@ -1311,8 +1359,9 @@ export class McpXhsProvider implements XhsProvider {
     // CSS login probe is weaker evidence and must not veto it. Legacy profile tools still need both.
     if (tool === 'get_my_profile') {
       if (!tools.some((item) => item.name === 'check_login_status')) return fail('UNAVAILABLE', 'DM transport requires check_login_status for legacy profiles');
-      const login = await ep.client.callTool('check_login_status', {});
-      if (!parseLoginStatusText(login.text).logged_in) return /^(?:❌\s*)?未登录(?:\s|$)/.test(login.text.trim())
+      const projected = diagnosticProbe?.endpoint === ep ? diagnosticProbe.login : null;
+      const login = projected ?? loginTextState((await ep.client.callTool('check_login_status', {})).text);
+      if (login !== 'logged_in') return login === 'logged_out'
         ? fail('REQUIRES_AUTH', 'DM transport requires a fresh authenticated session')
         : fail('UNAVAILABLE', 'DM transport could not verify the session', true);
     }
@@ -1328,11 +1377,15 @@ export class McpXhsProvider implements XhsProvider {
     // Never substitute a note author for a missing/malformed authoritative own UID.
     const uid = tool === 'get_my_identity' ? strOrNull(root.userId) : identityFromMyProfile(payload).platform_user_id;
     if (tool === 'get_my_identity' && !strOrNull(obj(root.userBasicInfo).nickname)) return dedicatedIdentityFailure(null);
-    if (!uid || !/^[a-f0-9]{24}$/.test(uid)) {
-      return tool === 'get_my_identity' ? dedicatedIdentityFailure(null) : fail('REQUIRES_AUTH', 'DM transport requires a verified platform sender UID');
-    }
+    if (tool === 'get_my_identity' && (!uid || !/^[a-f0-9]{24}$/.test(uid))) return dedicatedIdentityFailure(null);
+    return this.validateDmUid(uid, configuredAccount);
+  }
+
+  private validateDmUid(uid: string | null, configuredAccount: string | null): ProviderResult<string> {
+    if (!configuredAccount) return fail('UNAVAILABLE', 'No platform account identity for DM transport');
+    if (!uid || !/^[a-f0-9]{24}$/.test(uid)) return fail('REQUIRES_AUTH', 'DM transport requires a verified platform sender UID');
     // Existing accounts may use an app-generated label; only real UIDs can be compared to the session.
-    if (configuredAccount && /^[a-f0-9]{24}$/.test(configuredAccount) && configuredAccount !== uid) {
+    if (/^[a-f0-9]{24}$/.test(configuredAccount) && configuredAccount !== uid) {
       return fail('REQUIRES_AUTH', 'DM transport sender account identity mismatch');
     }
     return { ok: true, data: uid };
@@ -1454,8 +1507,8 @@ export class McpXhsProvider implements XhsProvider {
     return false;
   }
 
-  private async probeAuthStatus(ep: Endpoint, freshIdentity = false): Promise<ProviderResult<XhsLoginStatus>> {
-    const login = await this.checkLogin(ep, true);
+  private async probeAuthStatus(ep: Endpoint, freshIdentity = false, observedLogin?: LoginCheck | ProviderFailure): Promise<ProviderResult<XhsLoginStatus>> {
+    const login = observedLogin ?? await this.checkLogin(ep, true);
     if (isFailure(login)) return login;
     if (login.state === 'unknown') {
       return fail('REQUIRES_REVIEW', `login status could not be verified (${ep.label}): ${login.detail}`);
@@ -1635,7 +1688,7 @@ export class McpXhsProvider implements XhsProvider {
     return { ok: true, data: { detail: 'previous login stopped' } };
   }
 
-  private async startVisibleLogin(accountId: string | null): Promise<ProviderResult<XhsVisibleLoginJob>> {
+  private async startVisibleLogin(accountId: string | null, onVerified?: (job: XhsVisibleLoginJob) => void): Promise<ProviderResult<XhsVisibleLoginJob>> {
     const cfg = this.cfg.visible_login;
     if (!cfg) return fail('UNAVAILABLE', 'visible login is not configured (XHS_LOGIN_HELPER / XHS_MCP_DATA_DIR or XHS_LOGIN_AGENT_DIR)');
     const ep = this.authEndpoint(accountId);
@@ -1699,6 +1752,7 @@ export class McpXhsProvider implements XhsProvider {
         this.loginCache.delete(ep.key);
         this.identityCache.delete(ep.key);
         this.pendingLogin.delete(ep.key);
+        if (outcome.ok) onVerified?.(this.jobView(job));
       });
     this.visibleCompletions.set(instance, completion);
     return { ok: true, data: this.jobView(job) };
@@ -1948,7 +2002,7 @@ export class McpXhsProvider implements XhsProvider {
    * Login state of an endpoint: the cached state when fresh (unless `fresh`), else a live check_login_status.
    * Unreachable endpoints / failed probes return a ProviderFailure (UNAVAILABLE), never REQUIRES_AUTH.
    */
-  private async checkLogin(ep: Endpoint, fresh = false): Promise<LoginCheck | ProviderFailure> {
+  private async checkLogin(ep: Endpoint, fresh = false, knownTools?: McpToolInfo[]): Promise<LoginCheck | ProviderFailure> {
     const nowMs = this.clock.now().getTime();
     const cached = this.loginCache.get(ep.key);
     if (!fresh && cached && nowMs - cached.at < LOGIN_CACHE_TTL_MS) {
@@ -1956,7 +2010,7 @@ export class McpXhsProvider implements XhsProvider {
     }
     let tools: McpToolInfo[];
     try {
-      tools = await this.tools(ep);
+      tools = knownTools ?? await this.tools(ep);
     } catch (err) {
       return this.toFailure(ep, err);
     }
@@ -1967,14 +2021,15 @@ export class McpXhsProvider implements XhsProvider {
       const res = await this.callTool(ep, 'check_login_status', {});
       const parsed = parseLoginStatusText(res.text);
       const detail = res.text.trim().slice(0, 160);
-      if (parsed.logged_in ? !/^(?:✅\s*)?已登录(?:\s|$)/.test(detail) : !/^(?:❌\s*)?未登录(?:\s|$)/.test(detail)) {
+      const state = loginTextState(res.text);
+      if (state === 'unknown') {
         this.loginCache.delete(ep.key);
         return { state: 'unknown', username: null, detail: 'login evidence unavailable', live: true };
       }
-      this.rememberLogin(ep, parsed.logged_in ? 'logged_in' : 'logged_out', parsed.username, detail);
-      return { state: parsed.logged_in ? 'logged_in' : 'logged_out', username: parsed.username, detail, live: true };
+      this.rememberLogin(ep, state, parsed.username, detail);
+      return { state, username: parsed.username, detail, live: true };
     } catch (err) {
-      if (err instanceof McpError && err.kind === 'tool' && /^(?:❌\s*)?未登录(?:\s|$)/.test(err.message.trim())) {
+      if (err instanceof McpError && err.kind === 'tool' && loginTextState(err.message) === 'logged_out') {
         this.rememberLogin(ep, 'logged_out', null, err.message.slice(0, 160));
         return { state: 'logged_out', username: null, detail: err.message.slice(0, 160), live: true };
       }
@@ -2055,32 +2110,18 @@ export class McpXhsProvider implements XhsProvider {
   }
 
   private async probe(ep: Endpoint): Promise<Probe> {
-    let tools: McpToolInfo[];
-    try {
-      tools = await this.tools(ep);
-    } catch (err) {
-      return { endpoint: ep, tools: null, unreachable: (err as Error).message, login: 'unknown', loginDetail: '', username: null };
+    const tools = await this.tools(ep).catch(() => null);
+    if (!tools) return { endpoint: ep, tools, unreachable: 'account connection unavailable', login: 'unknown', loginDetail: '', username: null };
+    return this.probeFromLogin(ep, tools, await this.checkLogin(ep, true, tools));
+  }
+
+  private probeFromLogin(ep: Endpoint, tools: McpToolInfo[], login: LoginCheck | ProviderFailure): Probe {
+    if (isFailure(login)) {
+      const unavailable = login.status === 'UNAVAILABLE' && !login.failure_kind;
+      return { endpoint: ep, tools: unavailable ? null : tools, unreachable: unavailable ? login.reason : null,
+        login: login.status === 'REQUIRES_AUTH' ? 'logged_out' : 'unknown', loginDetail: login.reason, username: null };
     }
-    if (!tools.some((t) => t.name === 'check_login_status')) {
-      return { endpoint: ep, tools, unreachable: null, login: 'unknown', loginDetail: 'check_login_status tool not exposed', username: null };
-    }
-    try {
-      const res = await this.callTool(ep, 'check_login_status', {});
-      const parsed = parseLoginStatusText(res.text);
-      this.rememberLogin(ep, parsed.logged_in ? 'logged_in' : 'logged_out', parsed.username, res.text.trim().slice(0, 160));
-      return { endpoint: ep, tools, unreachable: null, login: parsed.logged_in ? 'logged_in' : 'logged_out', loginDetail: res.text.slice(0, 120), username: parsed.username };
-    } catch (err) {
-      this.toolCache.delete(ep.key);
-      this.loginCache.delete(ep.key);
-      if (err instanceof McpError && (err.kind === 'network' || err.kind === 'timeout')) {
-        return { endpoint: ep, tools: null, unreachable: err.message, login: 'unknown', loginDetail: '', username: null };
-      }
-      if (err instanceof McpError && err.kind === 'tool' && LOGIN_REQUIRED_RE.test(err.message)) {
-        this.rememberLogin(ep, 'logged_out', null, err.message.slice(0, 160));
-        return { endpoint: ep, tools, unreachable: null, login: 'logged_out', loginDetail: err.message.slice(0, 120), username: null };
-      }
-      return { endpoint: ep, tools, unreachable: null, login: 'unknown', loginDetail: (err as Error).message.slice(0, 160), username: null };
-    }
+    return { endpoint: ep, tools, unreachable: null, login: login.state, loginDetail: login.detail, username: login.username };
   }
 
   private stateFor(cap: XhsCapability, probe: Probe): Omit<CapabilityState, 'capability'> {

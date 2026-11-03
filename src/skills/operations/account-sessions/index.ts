@@ -15,6 +15,7 @@
  *
  * Providers without a login-session API (simulation, none) are reported honestly as "not applicable".
  */
+import { queueAccountNotes } from '../../../operator/account-profile-sync.ts';
 import { inboxPollHealth, recordInboxPollFailure, resumeInboxAfterLogin } from '../../sales/conversation/inbox-health.ts';
 import type { AppContext } from '../../../app/context.ts';
 import { NotFoundError, PolicyError, ValidationError } from '../../../core/errors.ts';
@@ -126,7 +127,9 @@ export function syncAccountAuth(ctx: AppContext, accountId: string): Promise<Acc
 }
 async function syncAccountAuthNow(ctx: AppContext, accountId: string): Promise<AccountAuthSyncResult> {
   const account = requireAccount(ctx, accountId);
-  const report = await ctx.xhs.capabilities(account.id);
+  const auth = ctx.xhs.auth;
+  const observation = await auth?.inspect?.(account.id);
+  const report = observation?.capabilities ?? await ctx.xhs.capabilities(account.id);
   const search = report.capabilities.search_public_content;
   const publish = report.capabilities.publish_content;
 
@@ -139,7 +142,7 @@ async function syncAccountAuthNow(ctx: AppContext, accountId: string): Promise<A
   const applicable = Boolean(ctx.xhs.auth);
   let identityVerified = false;
 
-  if (!ctx.xhs.auth) {
+  if (!auth) {
     const requiresAuth = search.status === 'REQUIRES_AUTH' || publish.status === 'REQUIRES_AUTH';
     status = requiresAuth ? 'REQUIRES_AUTH' : search.status;
     reason = `不适用：当前小红书接入 ${report.provider}（${report.mode}）没有真实登录会话接口；能力检测 ${status}：${search.reason}`;
@@ -147,9 +150,8 @@ async function syncAccountAuthNow(ctx: AppContext, accountId: string): Promise<A
   } else {
     const inbox = inboxPollHealth(ctx, account.id);
     const recovering = inbox?.reason === 'requires_auth' || inbox?.reason === 'challenge';
-    const auth = ctx.xhs.auth;
     const identity = recovering ? auth.identity : undefined;
-    const res = await (identity ? identity.call(auth, account.id) : auth.status(account.id, recovering ? { freshIdentity: true } : undefined));
+    const res = observation?.status ?? await (identity ? identity.call(auth, account.id) : auth.status(account.id, recovering ? { freshIdentity: true } : undefined));
     if (!res.ok) {
       status = res.status;
       reason = `无法确认登录状态：${res.reason}`;
@@ -184,7 +186,7 @@ async function syncAccountAuthNow(ctx: AppContext, accountId: string): Promise<A
         identityVerified = recovering && Boolean(verified);
         if (verified && !platformUserId) platformUserId = verified;
         // Identity-only reads deliberately omit notes. Preserve the last full profile.
-        if (!identity) profile = res.data.profile;
+        if (observation ? observation.fullProfile || !account.platform_profile : !identity) profile = res.data.profile;
         reason = `已登录${who}（${res.data.endpoint_label}）${verified ? `，用户ID ${verified} 已校验` : '，用户ID未能校验'}：${res.data.detail}`;
       }
     }
@@ -192,7 +194,15 @@ async function syncAccountAuthNow(ctx: AppContext, accountId: string): Promise<A
 
   const now = ctx.clock.iso();
   const detail = truncate(reason, MAX_DETAIL_CHARS);
+  let resumed = false;
+  let applied = false;
   const updated = ctx.db.tx(() => {
+    const current = requireAccount(ctx, account.id);
+    if (current.removed_at || current.platform_user_id !== account.platform_user_id || current.mcp_endpoint_url !== account.mcp_endpoint_url ||
+        current.platform_account_id !== account.platform_account_id || current.auth_checked_at !== account.auth_checked_at || current.auth_state !== account.auth_state) {
+      return current;
+    }
+    applied = true;
     recordCapabilitySnapshots(ctx, report, account.id);
     const row = ctx.db.table('xhs_accounts').update(account.id, {
       auth_state: authState,
@@ -201,7 +211,8 @@ async function syncAccountAuthNow(ctx: AppContext, accountId: string): Promise<A
       ...(platformUserId !== (account.platform_user_id ?? null) ? { platform_user_id: platformUserId } : {}),
       ...(profile ? { platform_profile: profile, platform_profile_at: now } : {}),
     });
-    if (identityVerified) resumeInboxAfterLogin(ctx, account.id);
+    if (profile && observation && !observation.fullProfile) queueAccountNotes(ctx, account.id);
+    if (identityVerified && row.status === 'active') resumed = resumeInboxAfterLogin(ctx, account.id);
     if (authState !== account.auth_state || platformUserId !== (account.platform_user_id ?? null)) {
       ctx.audit.event({
         actor: `agent:${ACCOUNT_SESSIONS_AGENT}`,
@@ -221,7 +232,8 @@ async function syncAccountAuthNow(ctx: AppContext, accountId: string): Promise<A
     }
     return row;
   });
-  return { account: updated, status, reason: detail, applicable, capabilities: report };
+  if (resumed) ctx.wakeInbox?.(account.id);
+  return { account: updated, status: applied ? status : 'REQUIRES_REVIEW', reason: applied ? detail : '账号连接已变更，请重新检测', applicable, capabilities: report };
 }
 
 /** Sync every non-disabled account of a dealer, one after another (xiaohongshu-mcp runs one browser call at a time). */
@@ -337,6 +349,16 @@ export async function logoutAccount(ctx: AppContext, accountId: string, actor: s
  * Open a visible login window on this host for the account's instance (accountId null = research instance). The window
  * writes the instance's cookies; the running instance picks them up on its next call. A job already running is returned.
  */
+type LoginConfirmation = { job: XhsVisibleLoginJob; state: 'checking' | 'verified' | 'unverified' };
+const loginConfirmations = new WeakMap<AppContext['db'], Map<string, LoginConfirmation>>();
+
+export function loginWindowConfirmation(ctx: AppContext, accountId: string, job: XhsVisibleLoginJob | null): LoginConfirmation['state'] | null {
+  if (job?.state !== 'succeeded') return null;
+  const confirmation = loginConfirmations.get(ctx.db)?.get(accountId);
+  if (!confirmation || confirmation.job.started_at !== job.started_at || confirmation.job.finished_at !== job.finished_at) return null;
+  return confirmation.state === 'verified' && requireAccount(ctx, accountId).auth_state !== 'authenticated' ? 'unverified' : confirmation.state;
+}
+
 export async function startLoginWindow(ctx: AppContext, accountId: string | null, actor: string): Promise<XhsVisibleLoginJob> {
   const account = accountId ? requireAccount(ctx, accountId) : null;
   const api = ctx.xhs.auth?.visibleLogin;
@@ -347,7 +369,23 @@ export async function startLoginWindow(ctx: AppContext, accountId: string | null
     });
   }
   if (account) await ensureAccountLoginEnvironment(ctx, account.id, actor);
-  const res = await api.start(account?.id ?? null);
+  const res = await api.start(account?.id ?? null, account ? job => {
+    let confirmations = loginConfirmations.get(ctx.db);
+    if (!confirmations) { confirmations = new Map(); loginConfirmations.set(ctx.db, confirmations); }
+    const confirmation: LoginConfirmation = { job, state: 'checking' };
+    confirmations.set(account.id, confirmation);
+    // Any check that began before the helper committed its cookies must finish first.
+    const prior = authChecks.get(ctx.db)?.get(account.id);
+    void (prior?.catch(() => undefined) ?? Promise.resolve()).then(async () => {
+      const current = ctx.db.table('xhs_accounts').get(account.id);
+      const synced = current && !current.removed_at ? await syncAccountAuth(ctx, account.id) : null;
+      confirmation.state = synced?.status === 'AVAILABLE' && synced.account.auth_state === 'authenticated' && synced.account.platform_user_id
+        ? 'verified' : 'unverified';
+    }).catch(() => {
+      confirmation.state = 'unverified';
+      ctx.log.warn('account.login_confirmation_failed', {});
+    });
+  } : undefined);
   if (!res.ok) {
     throw new PolicyError(`xhs_login_window_${res.status.toLowerCase()}`, `无法打开登录窗口：${res.reason}`, { status: res.status, account_id: account?.id ?? null });
   }

@@ -27,6 +27,8 @@ it('background checks deduplicate, back off on network failures and never label 
   assert.equal(ctx.db.table('xhs_accounts').require(a.id).auth_state,'unknown');
   assert.equal(maintenanceJob(ctx,'auth:'+a.id)?.state,'retrying');
   const n=calls(); await checkNextAccount(ctx); assert.equal(calls(),n);
+  ctx.clock.advance({minutes:2}); await checkNextAccount(ctx);
+  assert.equal(calls(), n + 1, 'the declared retry is not delayed by the manual-check quiet period');
   ctx.db.close();
 });
 it('unknown publication is hidden during automatic verification and reconciles only exact own-account evidence', async () => {

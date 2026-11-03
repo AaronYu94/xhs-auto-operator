@@ -24,6 +24,7 @@ import { updatePersona } from '../../skills/operations/account-brain/index.ts';
 import {
   getAccountSessions,
   loginWindowStatus,
+  loginWindowConfirmation,
   setAccountEndpoint,
   logoutAccount,
   startAccountLogin,
@@ -149,21 +150,9 @@ export function registerSalesRoutes(router: Router, runtime: ServerRuntime, opti
     });
   });
 
-  // A login check drives a browser on the account's instance: concurrent checks of one account (console polling,
-  // double clicks) share the one in flight instead of queueing more browsers.
-  const syncInFlight = new Map<string, ReturnType<typeof syncAccountAuth>>();
-  const syncOnce = (accountId: string) => {
-    let p = syncInFlight.get(accountId);
-    if (!p) {
-      p = syncAccountAuth(ctx, accountId).finally(() => syncInFlight.delete(accountId));
-      syncInFlight.set(accountId, p);
-    }
-    return p;
-  };
-
   router.post('/api/accounts/:id/sync', async (rc) => {
     account(runtime, rc.params.id);
-    const r = await syncOnce(rc.params.id);
+    const r = await syncAccountAuth(ctx, rc.params.id);
     ensureSchedulesWhenReady(r.account.dealer_id);
     return json({
       account_id: r.account.id,
@@ -223,7 +212,8 @@ export function registerSalesRoutes(router: Router, runtime: ServerRuntime, opti
   });
   router.post('/api/accounts/:id/login-window/status', async (rc) => {
     account(runtime, rc.params.id);
-    return json({ job: loginWindowStatus(ctx, rc.params.id) });
+    const job = loginWindowStatus(ctx, rc.params.id);
+    return json({ job, confirmation: loginWindowConfirmation(ctx, rc.params.id, job) });
   });
   router.post('/api/research-session/login-window', async (rc) => json({ job: await startLoginWindow(ctx, null, rc.actor) }, 202));
   router.post('/api/research-session/login-window/status', async () => json({ job: loginWindowStatus(ctx, null) }));

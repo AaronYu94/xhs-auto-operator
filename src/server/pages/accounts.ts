@@ -1,6 +1,8 @@
 import { avatarFallbackSvg } from './components.ts';
 import { accountNotesStatus } from '../../operator/account-profile-sync.ts';
 import { isRecentCheck } from './connection-state.ts';
+import { inboxReadStatus } from './inbox-read-status.ts';
+import { maintenanceJob } from '../../operator/system-maintenance.ts';
 /** 账号: the dealer's own Xiaohongshu accounts — add, QR login, persona, focus, health, workload and performance. */
 import type { AppContext } from '../../app/context.ts';
 import { ACCOUNT_TYPES, type AuthState, type XhsCapability } from '../../core/types.ts';
@@ -10,10 +12,10 @@ import { listFleet } from '../../skills/operations/account-brain/index.ts';
 import { getAccountSessions } from '../../skills/operations/account-sessions/index.ts';
 import { getAccountsOverview } from '../../skills/operations/analytics/index.ts';
 import type { Reply, RequestContext } from '../http.ts';
-import { ACCOUNT_TYPE, ago, capabilityPill, dataBody, esc, healthPill, hint, pct, pill, sectionHead, unfinishedButton, unfinishedTag } from '../render.ts';
+import { ACCOUNT_TYPE, ago, capabilityPill, dataBody, esc, fmtTime, healthPill, hint, pct, pill, sectionHead, unfinishedButton, unfinishedTag } from '../render.ts';
 import { CAPABILITY_NAME, humanCapability, humanProblem, scrubInternals } from '../humanize.ts';
 import { xhsImageSrc } from '../api/media.ts';
-import { noDealerBody, renderPage, resolveDealer, type PageEnv } from './shell.ts';
+import { dealerTz, noDealerBody, renderPage, resolveDealer, type PageEnv } from './shell.ts';
 
 const AUTH: Record<AuthState, [string, 'green' | 'amber' | 'neutral']> = {
   authenticated: ['已登录', 'green'],
@@ -54,6 +56,9 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
   const { dealer, dealers } = resolveDealer(ctx, rc);
   if (!dealer) return renderPage(env, rc, { title: '账号', active: 'accounts', dealer: null, dealers, h1: '账号', subtitle: '尚未配置门店', body: noDealerBody() });
   const sessions = getAccountSessions(ctx, dealer.id);
+  const tz = dealerTz(dealer);
+  const xhsConfig = env.runtime.config.xhs;
+  const dmReader = xhsConfig?.kind === 'mcp' && Boolean(xhsConfig.mcp.dm_reader);
   const overview = new Map(getAccountsOverview(ctx, dealer.id).map((r) => [r.account_id, r]));
   const fleet = new Map(listFleet(ctx, { dealer_id: dealer.id }).map((b) => [b.account.id, b]));
   const nowMs = ctx.clock.now().getTime();
@@ -79,7 +84,11 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
       const account = brain?.account;
       // Never present an imported / assumed login as fact: until a live probe has run, the state is "not checked".
       const recent = isRecentCheck(s.auth_checked_at, nowMs);
-      const inbox = account?.status === 'active' && account.duties?.includes('sales') ? inboxPollHealth(ctx, s.account_id) : undefined;
+      const sales = account?.status === 'active' && account.duties?.includes('sales');
+      const inbox = sales ? inboxPollHealth(ctx, s.account_id) : undefined;
+      const readStatus = sales ? inboxReadStatus(ctx, s.account_id, tz, undefined, dmReader) : '';
+      const authJob = s.status === 'active' && s.auth_state === 'unknown' && !inbox?.reason ? maintenanceJob(ctx, 'auth:' + s.account_id) : undefined;
+      const retryAt = authJob?.state === 'retrying' && s.auth_checked_at && authJob.updated_at >= s.auth_checked_at ? Date.parse(authJob.next_at) : NaN;
       const inboxHold = inboxPollHoldReason(inbox);
       const needsLogin = inbox?.reason === 'requires_auth' || inbox?.reason === 'challenge';
       const [authLabel, authTone] = needsLogin
@@ -176,7 +185,9 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
   <div class="chips">${(persona?.focus_models ?? []).map((m) => `<span class="chip-neutral">${esc(m)}</span>`).join('')}${persona?.tone ? `<span class="ev">${esc(persona.tone)}</span>` : ''}</div>
   ${o?.health_issues?.length ? `<div class="tiny muted">${esc(o.health_issues.join('；'))}</div>` : ''}
   ${needsLogin ? '' : `<div class="tiny muted">${s.auth_checked_at ? `${esc(ago(s.auth_checked_at, nowMs))}查过${!recent ? '：系统将自动更新连接状态' : s.auth_state === 'authenticated' ? '：已登录' : s.auth_state === 'requires_auth' ? '：需要本人扫码授权' : '：连接暂未确认，系统将自动重试'}` : '尚未检测登录状态'}</div>`}
+  ${Number.isFinite(retryAt) ? `<p class="tiny muted">${retryAt > nowMs ? '最早复检连接：' + esc(fmtTime(authJob?.next_at, tz)) : '连接可复检，等待下一轮'}</p>` : ''}
   <div class="acct-capabilities">${caps}</div>
+  ${readStatus ? `<details class="acct-voice"><summary class="tiny muted">私信读取记录</summary>${readStatus}</details>` : ''}
   ${voiceBlock(ctx, s.account_id, profile?.nickname ?? s.nickname, nowMs)}
   ${endpoint}
   </div></details>

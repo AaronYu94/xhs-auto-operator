@@ -1227,8 +1227,9 @@ export const CONSOLE_JS = `(() => {
           if (j.state === 'failed') { step.textContent = '这次没登录上'; status.textContent = '二维码过期了或者手机上没确认，请关掉这个窗口再试一次'; return false; }
           step.textContent = '扫码完成';
           status.textContent = '登录已保存，正在检测登录状态…';
-          const s = btn.dataset.syncUrl ? await call(btn.dataset.syncUrl, 'POST', {}, signal) : null;
-          status.textContent = s && s.auth_state === 'authenticated' ? '登录成功，正在刷新…' : '扫码完成了，但还没检测到登录，请稍后再点「检测登录状态」';
+          if (r.confirmation === 'checking') return true;
+          const s = !r.confirmation && btn.dataset.syncUrl ? await call(btn.dataset.syncUrl, 'POST', {}, signal) : null;
+          status.textContent = r.confirmation === 'verified' || s && s.auth_state === 'authenticated' ? '登录成功，正在刷新…' : '扫码已完成，账号连接还未确认，请稍后查看账号状态。';
           setTimeout(() => location.reload(), 1500);
           return false;
         } catch (err) { if (!signal.aborted) status.textContent = err.message; return true; }

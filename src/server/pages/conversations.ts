@@ -4,6 +4,7 @@ import { conversationContext } from './conversation-context.ts';
 import { getTaskLeadResults } from '../lead-task-results.ts';
 import { MESSAGE_QUEUE_FILTERS, automaticFollowingLeadIds, messageQueue, messageQueueBucket, type QueuedMessage } from '../message-queue.ts';
 import { isRecentCheck } from './connection-state.ts';
+import { inboxReadStatus } from './inbox-read-status.ts';
 import { DM_SEND_IN_PROGRESS_MARK, DM_SEND_UNKNOWN_MARK } from '../../providers/xhs/dm-send.ts';
 /**
  * 对话: a Xiaohongshu-shaped message inbox. Left column = people, right column = the thread with them, composer at the
@@ -384,7 +385,7 @@ function draftEditor(ctx: AppContext, draft: ConversationMessage, dealerId: stri
   </details>`;
 }
 
-function threadPane(ctx: AppContext, p: Person, dealerId: string, tz: string, nowMs: number, backUrl: string): string {
+function threadPane(ctx: AppContext, p: Person, dealerId: string, tz: string, nowMs: number, backUrl: string, dmReader: boolean): string {
   const entries = threadEntries(ctx, p.lead_id, p.conversation_id, p.account_id);
   const drafts = entries.flatMap(e => e.draft ? [e.draft] : []);
   const archived = entries.filter(e => e.archived);
@@ -394,6 +395,7 @@ function threadPane(ctx: AppContext, p: Person, dealerId: string, tz: string, no
     const divider = key === day ? '' : dayDivider(key); day = key;
     return divider + bubble(e, p, null, tz);
   }).join('');
+  const readStatus = inboxReadStatus(ctx, p.account_id, tz, p.platform_user_id, dmReader);
   const conversation = p.conversation_id ? ctx.db.table('conversations').get(p.conversation_id) : undefined;
   const appointments = ctx.db.table('appointments').findMany({ lead_id: p.lead_id }, { orderBy: 'created_at DESC', limit: 3 });
   const leadUrl = esc(href(`/leads/${p.lead_id}`, { dealer: dealerId }));
@@ -402,6 +404,7 @@ function threadPane(ctx: AppContext, p: Person, dealerId: string, tz: string, no
     ${p.needs_human ? `<div class="im-handoff"><div><strong>需要销售跟进</strong><p>${esc(scrubInternals(p.handoff_reason) || '这条对话需要人工判断，请查看客户记录后跟进。')}</p></div><a href="${leadUrl}">处理线索 →</a></div>` : ''}
     ${conversation ? conversationContext(ctx, conversation.id, dealerId, tz) : ''}
     ${conversation ? `<details class="cv-context"><summary>客户需求<span>需求与预约</span></summary><div class="cv-context-body">${slotsKv(conversation.slots)}${appointments.length ? `<div class="cv-appointments">${appointments.map(a => `<p>${appointmentStatusPill(a.status)} ${esc(a.vehicle_interest)} · ${esc(a.scheduled_for ? fmtTime(a.scheduled_for, tz) : a.time_text ?? '时间待定')}</p>`).join('')}</div>` : ''}<p class="cv-draft-hint">${conversation.ai_turns > 0 ? `已记录 ${conversation.ai_turns} 次回复` : '尚无已发出的 Rovi 回复'} · <a href="${leadUrl}">完整客户资料</a></p></div></details>` : ''}
+    ${readStatus ? `<details class="cv-context"><summary>私信读取<span>该客户</span></summary><div class="cv-context-body">${readStatus}</div></details>` : ''}
     <div class="im-thread" data-scroll-bottom tabindex="0" role="region" aria-label="对话记录">${thread || (p.said ? `<div class="im-msg is-in"><div class="im-msg-body"><div class="cv-message-by">${esc(p.username)} · 在小红书公开留言</div><div class="im-bubble">${esc(p.said)}</div></div></div>` : '<div class="cv-thread-empty"><strong>还没有消息记录</strong><p>登记客户原话后，往来记录会保留在这里。</p></div>')}${p.waiting ? '<p class="cv-waiting">私信已发出，等待客户回复。收到回复后，请在下方登记原话。</p>' : ''}</div>
     <div class="cv-workbench">${!p.suppressed ? (p.outreach_rows ?? (p.outreach ? [p.outreach] : [])).map(o=>outreachEditor(ctx, {...p,outreach:o})).join('') : ''}<div class="cv-reply-queue">${!p.suppressed && drafts.length ? `<div class="cv-workbench-title"><span>${ctx.automaticMessaging?.enabled ? '回复跟进状态' : '待处理回复'}</span><span>${drafts.length} 份草稿</span></div>${drafts.map((d,i) => draftEditor(ctx,d,dealerId,p.account_id,i===drafts.length-1,tz)).join('')}` : ''}${archived.length ? `<details class="cv-retired"><summary>已停止使用的草稿 · ${archived.length} 份</summary><p>以下文字未发送，仅保留记录。</p>${archived.map(e => `<div><time>${esc(fmtTime(e.at, tz))}</time><p>${esc(e.text)}</p></div>`).join('')}</details>` : ''}</div>${composer(ctx, p, drafts.length === 0 && !p.outreach)}</div>
   </section>`;
@@ -572,7 +575,9 @@ function inbox(env: PageEnv, rc: RequestContext, openConversationId: string | nu
   );
   const requestedLead = leadParam ? ctx.db.table('leads').get(leadParam) : undefined;
   const missingThread = (openConversationId || leadParam) && !open && !wantNew;
-  const right = open ? threadPane(ctx, open, dealer.id, tz, nowMs, href('/conversations', { dealer: dealer.id, ...scope, filter, list: '1' })) : wantNew ? newPersonPane(ctx, accounts.filter(a=>!scope.account_id || a.id===scope.account_id), dealer.id, scope, filter) : missingThread
+  const xhsConfig = env.runtime.config.xhs;
+  const dmReader = xhsConfig?.kind === 'mcp' && Boolean(xhsConfig.mcp.dm_reader);
+  const right = open ? threadPane(ctx, open, dealer.id, tz, nowMs, href('/conversations', { dealer: dealer.id, ...scope, filter, list: '1' }), dmReader) : wantNew ? newPersonPane(ctx, accounts.filter(a=>!scope.account_id || a.id===scope.account_id), dealer.id, scope, filter) : missingThread
     ? `<section class="im-main cv-empty"><div class="cv-empty-content"><h2>暂时无法打开这条对话</h2><p class="cv-empty-description">当前门店未找到对应的会话记录。客户可能尚未建立对话，请从客户资料确认负责账号和跟进状态。</p><div class="cv-empty-actions">${requestedLead?.dealer_id === dealer.id ? `<a class="btn btn-primary" href="${esc(href(`/leads/${requestedLead.id}`, { dealer: dealer.id }))}">查看客户资料</a>` : ''}<a class="btn btn-ghost" href="${esc(href('/conversations', { dealer: dealer.id, ...scope, filter }))}">返回筛选会话</a></div></div></section>`
     : explainPane(dealer.id, filterPeople(people,filter), sent, scope, filter, automatic);
   const reviewPosition = at >= 0 ? `<div class="cv-review-position"><span>第 ${at + 1}/${reviewList.length} 个待审核会话</span>${following ? `<a href="${esc(personUrl(following!,dealer.id,'review',scope))}">下一位</a>` : ''}</div>` : '';
@@ -590,8 +595,8 @@ function inbox(env: PageEnv, rc: RequestContext, openConversationId: string | nu
       '需要人工保留缺资料、投诉、议价与发送结果待核实等例外。收件和发送以负责账号的当前能力为准。',
     ] : [
       '跟客户的私信都在这里，旁边三栏是小红书「消息」里的留言、点赞收藏和新关注。',
-      '能否通过系统发送取决于负责账号的最新检测；发送确认与收取新回复是两项独立能力，目前未接入自动收件。',
-      '所以客户回的话要你贴进来，Rovi 按门店资料和回复规则处理；需要审核的内容会保留为草稿。',
+      dmReader ? '系统只检查已知客户的私信。打开会话可查看该客户的读取记录。' : '能否通过系统发送取决于负责账号的最新检测；发送确认与收取新回复是两项独立能力。',
+      (dmReader ? '你也可以登记客户原话。' : '客户回的话要你贴进来。') + 'Rovi 按门店资料和回复规则处理；需要审核的内容会保留为草稿。',
       '还价、投诉、Rovi 来回聊太多次还没定下来的，会标「需要人工」排到最前面。',
     ],
     subtitle: dealer.name,

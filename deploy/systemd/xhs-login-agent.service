@@ -2,7 +2,7 @@
 # instance's headless browser, so a login runs in a real browser window — here under a virtual display (xvfb-run) —
 # and the console shows the QR code that window displays. Runs as the instances' user because it writes their
 # cookies.json; the console only drops requests into /var/lib/xhs-login (xhsmcp:xhs 2770) and reads the QR / result.
-# The helper (/opt/xhs-mcp/bin/xhs-visible-login) is built and installed by `scripts/deploy.sh login-helper <host>`.
+# The helper (/opt/xhs-mcp/bin/xhs-visible-login) is installed with its matching MCP and DM binaries by the coordinated release.
 [Unit]
 Description=xhs-operator login agent (login windows for the console)
 After=network-online.target
