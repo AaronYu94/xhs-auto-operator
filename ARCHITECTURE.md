@@ -196,7 +196,7 @@ only with a provider-confirmed `provider_message_id`. A human can record a manua
 | read_engagement | AVAILABLE | `get_my_profile` feeds interactInfo (no views) | UNAVAILABLE |
 | read_notifications | **UNAVAILABLE** (a notification centre exists only for a real account) | `list_notifications` + `get_unread_count` (§7.2) | UNAVAILABLE |
 | reply_comments | configurable | `reply_comment_in_feed` | UNAVAILABLE |
-| receive_messages | configurable (scripted inbox) | **UNAVAILABLE** by default; opt-in `dm_reader` adapter requires executable/session + authenticated local account. Bundled reader remains a probe, not a working inbox. | UNAVAILABLE |
+| receive_messages | configurable (scripted inbox) | **UNAVAILABLE** by default; opt-in `dm_reader` adapter requires executable/session + authenticated local account. The bundled reader covers verified, known-customer threads. | UNAVAILABLE |
 | send_messages | configurable (default UNAVAILABLE) | **UNAVAILABLE** by default – no authorized API for DMs to users; **AVAILABLE** only where `dm_sender` is configured (see below) | UNAVAILABLE |
 
 Additionally `juguang-webhook.ts` parses the official 聚光 "私信API对接" lead push (lead records incl.
@@ -276,12 +276,14 @@ without verified coverage fail closed.
 `XHS_DM_AGENT_SOCKET` and matching `XHS_DM_AGENT_INSTANCES` select a privilege-separated local service executing fixed helpers for allowlisted
 instances. The application never needs cookie-file access. Both directions share the agent's per-instance
 lane; disconnects do not release active work or retry sends. `XHS_DM_POLL_INTERVAL_MS` enables a separate,
-nonoverlapping poller only for active accounts explicitly assigned `sales`; default is off. It does not turn
-on the general scheduler and never sends generated drafts.
+nonoverlapping poller only for active accounts explicitly assigned `sales`. It does not turn on the general
+scheduler. When automatic messaging is enabled, it defaults to 60 seconds and may dispatch after a complete read.
 
 Helpers serialize on the same normalized endpoint lane as other MCP calls and reverify own-session identity inside
 that lane before execution. When advertised, `get_my_identity` must provide a fresh authenticated root UID and own-profile nickname;
-a failed legacy CSS login probe cannot veto that evidence. Dedicated identity failure never falls back to note authors or cached identity.
+a failed legacy CSS login probe cannot veto that evidence. Dedicated identity failure never falls back to note authors or cached identity. A typed failure from this tool
+may identify expired login or a visible safety challenge through a structured snapshot of the trusted explore
+page without own links. Malformed or contradictory evidence is unavailable. The diagnostic itself is discarded.
 Legacy connectors without that tool require a fresh successful login probe plus own-profile verification. Both capability projections
 and actual operations enforce the same identity rule, and the helpers independently verify the expected sender and peer. Sender timeout/oversized-output outcomes remain unknown, never retryable;
 process groups are terminated on supported POSIX hosts so browser children cannot hold the account lane
@@ -293,7 +295,13 @@ its checkpoint only after all returned messages process, replaying a five-minute
 The reader must return the complete requested interval; arbitrary late messages beyond that overlap are
 not guaranteed by this timestamp protocol. First poll does not infer completeness from legacy rows.
 Each inbound ingestion is one synchronous transaction, so a late failure cannot leave a message row that
-would suppress retry of its contact extraction. Polling only generates drafts; it never sends replies.
+would suppress retry of its contact extraction. Migration 26 adds `inbox_poll_health` keyed by account. It keeps
+the last successful poll time, consecutive failures, a safe reason, and the next permitted background attempt.
+Transient failures back off 60, 120, 240, 480, then 900 seconds. Login and challenge recovery probes wait
+900 seconds. An explicit poll may bypass the delay and still performs fresh sender and peer verification.
+Verified same-account login makes the next tick due, while preserving the checkpoint and holding automatic
+delivery until a complete read. The inbox and account pages show account-specific recovery steps while retaining
+captured results and all prior messages.
 
 ### 7.2 The notification centre (`read_notifications`)
 
@@ -768,7 +776,8 @@ export interface InboundResult { conversation: Conversation; message: Conversati
   slots: ConversationSlots; reply_draft: ConversationMessage | null; actions: string[]; duplicate: boolean }
 export async function processInboundMessage(ctx, input: {account_id: string; platform_user_id: string; username?: string|null;
   content: string; received_at?: string; provider_message_id?: string|null; source: 'provider'|'manual'}): Promise<InboundResult>
-export async function pollInbox(ctx, accountId: string): Promise<{ status: CapabilityStatus; processed: number; reason: string }>
+export async function pollInbox(ctx, accountId: string, options?: { respectBackoff?: boolean }):
+  Promise<{ status: CapabilityStatus; processed: number; reason: string; deferred?: true }>
 export async function approveReply(ctx, messageId: string, actor: string, editedText?: string): Promise<ConversationMessage>
 export async function sendReply(ctx, messageId: string, actor: string): Promise<ConversationMessage>
 export function markReplySentManually(ctx, messageId: string, actor: string): ConversationMessage
@@ -1381,11 +1390,13 @@ immediately before reservation. A provider-confirmed receipt is required for `SE
 Confirmed retryable failures and unavailable/not-submitted capability remain pending across restart. Thrown,
 receipt-free, in-progress or `REQUIRES_REVIEW` outcomes never auto-retry; any unresolved unknown outcome pauses
 that account's automatic sends. Human reconciliation remains available through existing APIs. Ingestion stays
-synchronous/transactional. `processInboundMessage` dispatches after commit; additive third argument
-`{deferAutomaticDispatch?:boolean}` lets `pollInbox` ingest the complete batch, commit its checkpoint and then
-dispatch only latest context. A partially failed batch never dispatches. Outreach preparation dispatches after
-its commit. The independent inbox runtime loop drains fresh outreach even if receiving is unavailable; enabled
-mode defaults that loop to 60 seconds and never enables the general scheduler/discovery.
+synchronous/transactional. `processInboundMessage` dispatches after commit unless its caller defers delivery.
+`pollInbox` uses the provider's guarded read directly, and dispatches after a complete batch commits both
+checkpoint and healthy state. A failed or partially ingested read holds pending automatic messages for the
+affected account until a complete replay succeeds. Outreach preparation may dispatch after its commit when
+the account has no outstanding inbox failure. Enabled mode defaults the independent inbox loop to 60 seconds.
+The lifetime `max_ai_conversation_turns` cap applies in manual mode. Automatic mode retains all other handoffs,
+including ones already recorded.
 
 Inside inbound ingestion, `assignInboundReceiver(ctx, messageId)` (account-assignment) creates exclusive
 ownership for an unowned same-dealer customer whose current provider inbound is strictly newer than the

@@ -1010,8 +1010,8 @@ describe('sending a DM from the account’s own session (opt-in)', () => {
     assert.equal((await provider.sendMessage('xhs-hz-i3', peerUid, 'hello')).ok, false);
     assert.equal((await provider.listInboundMessages('xhs-hz-i3', null)).ok, false);
     const report = await provider.capabilities('xhs-hz-i3');
-    assert.equal(report.capabilities.send_messages.status, 'REQUIRES_AUTH');
-    assert.equal(report.capabilities.receive_messages.status, 'REQUIRES_AUTH');
+    assert.equal(report.capabilities.send_messages.status, 'UNAVAILABLE');
+    assert.equal(report.capabilities.receive_messages.status, 'UNAVAILABLE');
     assert.equal(f.requests.length, 1);
     assert.equal(net.count('check_login_status'), 0);
     assert.equal(net.count('get_my_identity'), 5);
@@ -1529,4 +1529,57 @@ it('status verifies authenticated own ID even when the account has no notes',asy
  const result=await provider.auth!.status('xhs-hz-i3',{freshIdentity:true});
  assert.equal(result.ok,true);if(result.ok)assert.equal(result.data.platform_user_id,uid);
  assert.equal(identityFromMyProfile({userId:uid,userBasicInfo:{nickname:'Zero'},feeds:[FEED]}).platform_user_id,uid);
+});
+
+it('classifies structured identity failures on the own-identity and DM read paths only', async () => {
+  const snapshot = {
+    origin: 'https://www.xiaohongshu.com', pathKind: 'explore', routeShape: '/explore', readyState: 'complete',
+    loginVisible: true, challengeVisible: false, errorVisible: false,
+    ownLinks: 0, uniqueOwnUIDs: 0, foreignLinks: 0, invalidLinks: 0,
+  };
+  const diagnostic = (changes = {}) => `signed-in own-profile identity unavailable (diagnostic=${JSON.stringify({ snapshot: { ...snapshot, ...changes } })})`;
+  let response = text(diagnostic(), true);
+  const dir = mkdtempSync(join(tmpdir(), 'xhs-inbox-identity-'));
+  try {
+    const helperPath = join(dir, 'reader');
+    writeFileSync(helperPath, '#!/bin/sh\n', { mode: 0o700 });
+    mkdirSync(join(dir, 'xhs-hz-i3'));
+    writeFileSync(join(dir, 'xhs-hz-i3', 'cookies.json'), '[]');
+    const { provider, net } = setup({ [I3]: { loggedIn: true, tools: [...TOOLS, 'get_my_identity'], handlers: {
+      get_my_identity: () => response, get_my_profile: () => text(diagnostic(), true),
+    } } }, { cfg: { dm_reader: { helper_path: helperPath, data_dir: dir } }, runDmRead: async () => {
+      assert.fail('an identity failure must not invoke the helper');
+    } });
+    const check = async (status: string, kind?: string) => {
+      for (const result of [await provider.auth!.identity!('xhs-hz-i3'), await provider.listInboundMessages('xhs-hz-i3', null)]) {
+        assert.equal(result.ok, false);
+        if (!result.ok) {
+          assert.equal(result.status, status);
+          assert.equal(result.failure_kind, kind);
+          assert.doesNotMatch(result.reason, /diagnostic|snapshot|cookie/);
+        }
+      }
+    };
+    await check('REQUIRES_AUTH');
+    response = text(diagnostic({ loginVisible: false, challengeVisible: true }), true);
+    await check('REQUIRES_REVIEW', 'session_challenge');
+    for (const invalid of [
+      text(diagnostic(), false),
+      text(diagnostic({ loginVisible: 'true' }), true),
+      text(diagnostic({ origin: 'https://untrusted.example' }), true),
+      text(diagnostic({ challengeVisible: true }), true),
+      text(diagnostic({ ownLinks: 1 }), true),
+      text(diagnostic({ uniqueOwnUIDs: 1 }), true),
+      text(diagnostic({ errorVisible: true }), true),
+      text('signed-in own-profile identity unavailable (diagnostic={"snapshot":})', true),
+    ]) {
+      response = invalid;
+      await check('UNAVAILABLE');
+    }
+    assert.equal(net.count('get_my_profile'), 0, 'never falls back to a legacy profile');
+    const legacy = await provider.auth!.profile!('xhs-hz-i3');
+    assert.ok(!legacy.ok && legacy.status === 'UNAVAILABLE');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

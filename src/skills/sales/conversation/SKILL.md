@@ -15,7 +15,7 @@ factual and compliant (spec §13):
     trade-in, model highlights; store address/hours for visits — never the store phone), in the owning account's persona
     greeting, ≤ 300 characters, verified with `verifyClaims` and DM platform rules.
 - Hands the conversation to a human (`needs_human`, `status handed_off`) when the reply reached a non-owner account,
-  contains bargaining/complaints, the AI turn limit (`max_ai_conversation_turns`) is reached, the lead is closed, the user is
+  contains bargaining/complaints, the manual-mode AI turn limit (`max_ai_conversation_turns`) is reached, the lead is closed, the user is
   on the do-not-contact list, or the draft fails verification.
 - `approveReply` / `markReplySentManually`: the REVIEW_REQUIRED path. `pollInbox`: provider inbox polling.
 - `ingestJuguangLeads`: 聚光「私信API对接」lead records → leads with voluntarily provided contact.
@@ -26,7 +26,7 @@ factual and compliant (spec §13):
 
 ## Inputs
 - `processInboundMessage(ctx, {account_id, platform_user_id, username?, content, received_at?, provider_message_id?, source: 'provider'|'manual', actor?})`
-- `approveReply(ctx, messageId, actor, editedText?)`, `markReplySentManually(ctx, messageId, actor)`, `pollInbox(ctx, accountId)`
+- `approveReply(ctx, messageId, actor, editedText?)`, `markReplySentManually(ctx, messageId, actor)`, `pollInbox(ctx, accountId, {respectBackoff?})`
 - `ingestJuguangLeads(ctx, leads: JuguangLead[], {dealer_id, actor})`, `listConversations(ctx, {dealer_id, needs_human?, account_id?, limit?})`
 - Skill input `{action: 'process_inbound'|'poll_inbox'|'approve_reply'|'mark_sent_manually', …fields of the chosen function}`.
 
@@ -35,7 +35,7 @@ factual and compliant (spec §13):
   happened (`lead_created`, `stage:REPLIED`, `contact_suppressed`, `contact_acquired`, `appointment_proposed`,
   `sales_qualified`, `handoff:<reason>`, `reply_drafted`, `reply_sent`, `duplicate_ignored`).
 - `approveReply` / `markReplySentManually` → the updated `ConversationMessage`.
-- `pollInbox` → `{status, processed, reason}`; `ingestJuguangLeads` → `{created, updated, suppressed_skipped, rejected}`.
+- `pollInbox` → `{status, processed, reason, deferred?}`; `ingestJuguangLeads` → `{created, updated, suppressed_skipped, rejected}`.
 - Rows: `conversations`, `conversation_messages` (inbound `received`; outbound `draft` → `sent` | `sent_manually` with `sent_by`),
   lead signals/stage/contact, appointments; `agent_decisions` of type `conversation_reply` for every processed inbound message
   (inputs, intent evidence with verbatim quotes, draft text, FactRefs, verification result, auto-send outcome);
@@ -57,7 +57,7 @@ factual and compliant (spec §13):
 - DNC is global (`contact_suppressions` unique per platform user). 聚光 records of suppressed users are skipped.
 
 ## Runtime entry points
-- Workflow `reply_processing` (every 30 min): `pollInbox` for each account — honest UNAVAILABLE on the live platform.
+- Workflow `reply_processing` and the independent sales inbox loop use the guarded provider read and respect account backoff.
 - Console 对话 page: manual entry of replies a salesperson received in the Xiaohongshu app (`source: 'manual'`),
   approve / edit / "我已在小红书发送".
 - `POST /webhooks/juguang` → `parseJuguangLeadPush` → `ingestJuguangLeads`.
@@ -68,7 +68,7 @@ factual and compliant (spec §13):
 - Approve/send of a non-draft → `PolicyError('reply_not_pending')`; suppressed → `contact_suppressed`; wrong account →
   `not_owner`; blocked account → `account_blocked`; failed checks → `reply_verification_failed` (nothing written).
 - Provider send failure → message stays `draft`, `reply.send_failed` audit event with the provider reason.
-- `pollInbox` reports provider failures as `{status, processed: 0, reason}`; per-message failures are listed in `reason`.
+- `pollInbox` reports a safe reason for failed reads. Partial ingestion returns `UNAVAILABLE` and counts the messages that committed.
 
 ## Tests
 `test/unit/conversation/conversation.test.ts`: verified price and inventory drafts (白外红内 35L from inventory rows), global
@@ -131,7 +131,7 @@ Manual entry without a provider ID retains its two-minute text duplicate behavio
 
 Overlap duplicates never re-extract or restore contact. When recovering an older failed message, contact extraction
 cannot overwrite newer per-field customer evidence or operator correction timestamps; the original message and
-its extracted slots remain evidence. CRM rejection history remains authoritative. No poll or ingestion sends a DM.
+its extracted slots remain evidence. CRM rejection history remains authoritative. Ingestion stays separate from delivery.
 
 Regression coverage: `test/unit/conversation/inbox-recovery.test.ts` covers late processing failure rollback and
 recovery, overlap/equal timestamps, account collisions and identity conflicts, legacy migration, wrong-account
@@ -201,3 +201,16 @@ An existing owner is never replaced. The normal assignment audit/decision and or
 commit or roll back with the inbound; delivery remains after commit and behind the unchanged ownership guard.
 Regression coverage: `test/unit/conversation/inbound-ownership.test.ts` uses truly unseeded first-inbound,
 batch overlap, competing receivers, owner/store/cutover/duty/policy boundaries and late-failure rollback.
+
+## Inbox recovery and continued automatic conversations (migration 26)
+
+The live provider read verifies the sender and scoped peers directly. Poll health persists per account with
+status, a safe reason, last success, consecutive failures and next attempt. Scheduled reads wait 60 seconds
+after the first transient failure, doubling up to 15 minutes. Expired login and safety challenges probe again
+after 15 minutes. Verified login makes the next attempt due and preserves the last successful checkpoint.
+An explicit poll can bypass the schedule and still performs the same provider checks.
+
+Only a complete batch can advance the checkpoint, reset health and dispatch pending automatic messages.
+Partial batches commit each successful message but hold automatic delivery on the account until recovery.
+Replayed provider IDs remain duplicates. Automatic mode skips the legacy lifetime AI turn limit. Manual
+mode retains it, and both modes retain existing handoffs and all substantive ownership, refusal and fact checks.

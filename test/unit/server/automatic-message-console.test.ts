@@ -167,7 +167,7 @@ it('workspace pending follow-up count matches the linked tab, including captured
     const data=workspaceData(w.ctx,w.dealerId);
     const destination=render(w,{filter:'following'});
     assert.equal(data.contact_outcomes.following,1);
-    assert.match(destination,/跟进中<span>1<\/span>/);
+    assert.match(destination,/待自动跟进<span>1<\/span>/);
     assert.match(destination,/cr-name[^>]*>[^<]*captured-pending-reply/);
     assert.doesNotMatch(destination,/cr-name[^>]*>[^<]*sent-only-customer/);
     assert.match(destination,/手机 <strong>/);assert.match(destination,/微信 <strong>/);
@@ -175,7 +175,7 @@ it('workspace pending follow-up count matches the linked tab, including captured
     assert.match(contact,/cr-name[^>]*>[^<]*captured-pending-reply/,'captured customers retain their outcome while a new answer waits');
     w.ctx.db.table('conversation_messages').update(response.reply_draft!.id,{status:'sent_manually',sent_by:'operator:test'});
     assert.equal(workspaceData(w.ctx,w.dealerId).contact_outcomes.following,0);
-    assert.match(render(w,{filter:'following'}),/跟进中<span>0<\/span>/);
+    assert.match(render(w,{filter:'following'}),/待自动跟进<span>0<\/span>/);
     assert.doesNotMatch(render(w,{filter:'following'}),/data-conversation-person/);
   } finally {w.ctx.db.close();}
 });

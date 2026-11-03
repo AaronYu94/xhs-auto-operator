@@ -1,4 +1,4 @@
-import { dispatchAutomaticMessages, initializeAutomaticMessaging } from '../skills/sales/automatic-messages.ts';
+import { initializeAutomaticMessaging } from '../skills/sales/automatic-messages.ts';
 import { pollInbox } from '../skills/sales/conversation/index.ts';
 import { recoverCreations, closeCreations } from '../operator/content-creation.ts';
 import { OpenRouterLlmProvider } from '../providers/llm/openrouter.ts';
@@ -152,9 +152,8 @@ export async function createRuntime(config: AppConfig, opts: CreateRuntimeOption
           if (!account || account.status !== 'active' || account.removed_at || !account.duties?.includes('sales')) continue;
           const accountId = '…' + account.id.slice(-8);
           try {
-            const result = await pollInbox(ctx, account.id);
-            if (result.status !== 'AVAILABLE') log.warn('inbox.poll_status', { account_id: accountId, status: result.status });
-            if (result.status !== 'AVAILABLE') await dispatchAutomaticMessages(ctx, account.id);
+            const result = await pollInbox(ctx, account.id, { respectBackoff: true });
+            if (!result.deferred && result.status !== 'AVAILABLE') log.warn('inbox.poll_status', { account_id: accountId, status: result.status });
           } catch {
             log.warn('inbox.poll_failed', { account_id: accountId, status: 'FAILED' });
           }

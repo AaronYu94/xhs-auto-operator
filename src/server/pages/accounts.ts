@@ -4,6 +4,7 @@ import { isRecentCheck } from './connection-state.ts';
 /** 账号: the dealer's own Xiaohongshu accounts — add, QR login, persona, focus, health, workload and performance. */
 import type { AppContext } from '../../app/context.ts';
 import { ACCOUNT_TYPES, type AuthState, type XhsCapability } from '../../core/types.ts';
+import { inboxPollHealth, inboxPollReason } from '../../skills/sales/conversation/inbox-health.ts';
 import { getAccountVoice } from '../../skills/content/account-voice/index.ts';
 import { listFleet } from '../../skills/operations/account-brain/index.ts';
 import { getAccountSessions } from '../../skills/operations/account-sessions/index.ts';
@@ -78,7 +79,11 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
       const account = brain?.account;
       // Never present an imported / assumed login as fact: until a live probe has run, the state is "not checked".
       const recent = isRecentCheck(s.auth_checked_at, nowMs);
-      const [authLabel, authTone] = recent ? AUTH[s.auth_state] : ([s.auth_checked_at ? '登录待复检' : '登录未检测', 'neutral'] as [string, 'neutral']);
+      const inbox = account?.status === 'active' && account.duties?.includes('sales') ? inboxPollHealth(ctx, s.account_id) : undefined;
+      const needsLogin = inbox?.reason === 'requires_auth' || inbox?.reason === 'challenge';
+      const [authLabel, authTone] = needsLogin
+        ? [inbox.reason === 'challenge' ? '需要安全验证' : AUTH.requires_auth[0], 'amber'] as const
+        : recent ? AUTH[s.auth_state] : ([s.auth_checked_at ? '登录待复检' : '登录未检测', 'neutral'] as const);
       const caps = KEY_CAPS.map((cap) => {
         const view = s.capabilities[cap];
         return `<span class="tiny">${esc(CAPABILITY_NAME[cap])} ${view && isRecentCheck(view.checked_at, nowMs) ? capabilityPill(view.status, '上次检测：' + humanCapability(cap, view.status, view.reason)) : pill('待复检', 'neutral')}</span>`;
@@ -118,7 +123,7 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
       const siteLabel = profile?.site === 'rednote' ? 'Rednote · 资料读取测试' : '小红书';
       const avatarSrc = xhsImageSrc(profile?.avatar_url);
       // Status dot = real login state only; an unchecked session is a hollow dot, never drawn as logged in.
-      const dot = !recent ? 'st-dot-idle' : s.auth_state === 'authenticated' ? 'st-dot-ok' : s.auth_state === 'requires_auth' ? 'st-dot-warn' : 'st-dot-idle';
+      const dot = needsLogin ? 'st-dot-warn' : !recent ? 'st-dot-idle' : s.auth_state === 'authenticated' ? 'st-dot-ok' : s.auth_state === 'requires_auth' ? 'st-dot-warn' : 'st-dot-idle';
       const avatar = `<span class="acct-avatar">${avatarFallbackSvg}${avatarSrc ? `<img src="${esc(avatarSrc)}" alt="" loading="lazy">` : ''}<span class="st-dot ${dot}" title="${esc(authLabel)}"></span></span>`;
       const count = (n: number | null) => (n === null ? '未知' : esc(n));
       const xhsBlock = profile
@@ -142,12 +147,13 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
   </div>`
         : `<div class="tiny muted">${s.auth_checked_at ? '登录之后这里会显示它在小红书上的真实资料' : '系统会自动读取账号头像、粉丝和笔记'}</div>`;
       const paused = s.status !== 'active';
-      rows.push(`<tr class="account-row" data-account-row="${esc(s.account_id)}" data-account-name="${esc((profile?.nickname ?? s.nickname) + ' ' + (account?.salesperson_name ?? ''))}" data-account-type="${esc(s.account_type)}" data-account-paused="${paused}" data-account-attention="${!recent || s.auth_state !== 'authenticated'}"><td><button type="button" class="account-row-link" data-account-open="${esc(s.account_id)}" aria-controls="account-${esc(s.account_id)}" aria-expanded="false">${avatar}<span><span class="primary">${esc(profile?.nickname ?? s.nickname)}</span><span class="secondary">${siteLabel} · ${esc(ACCOUNT_TYPE[s.account_type])} · ${esc(account?.city ?? '')}</span></span></button></td><td>${pill(authLabel, authTone)}${paused ? pill('已暂停', 'neutral') : ''}</td><td class="account-owner">${esc(account?.salesperson_name || '未设置负责人')}</td><td>${esc(o?.active_leads ?? 0)}</td></tr>`);
+      rows.push(`<tr class="account-row" data-account-row="${esc(s.account_id)}" data-account-name="${esc((profile?.nickname ?? s.nickname) + ' ' + (account?.salesperson_name ?? ''))}" data-account-type="${esc(s.account_type)}" data-account-paused="${paused}" data-account-attention="${Boolean(inbox?.reason) || !recent || s.auth_state !== 'authenticated'}"><td><button type="button" class="account-row-link" data-account-open="${esc(s.account_id)}" aria-controls="account-${esc(s.account_id)}" aria-expanded="false">${avatar}<span><span class="primary">${esc(profile?.nickname ?? s.nickname)}</span><span class="secondary">${siteLabel} · ${esc(ACCOUNT_TYPE[s.account_type])} · ${esc(account?.city ?? '')}</span></span></button></td><td>${pill(authLabel, authTone)}${paused ? pill('已暂停', 'neutral') : inbox?.reason && !needsLogin ? pill('私信待恢复', 'amber') : ''}</td><td class="account-owner">${esc(account?.salesperson_name || '未设置负责人')}</td><td>${esc(o?.active_leads ?? 0)}</td></tr>`);
       return `<article class="acct" id="account-${esc(s.account_id)}" data-account-panel="${esc(s.account_id)}">
   <div class="acct-top">${avatar}<div><div class="primary">${esc(profile?.nickname ?? s.nickname)}</div><div class="secondary">${esc(ACCOUNT_TYPE[s.account_type])}${account?.salesperson_name ? ` · ${esc(account.salesperson_name)}` : ''} · ${esc(account?.city ?? '')}</div>${profile?.nickname && profile.nickname !== s.nickname ? `<div class="tiny muted">已保存昵称：${esc(s.nickname)}</div>` : ''}</div></div>
   <div class="row">${pill(authLabel, authTone)}<span class="small muted">${s.auth_checked_at ? `上次检测：${esc(ago(s.auth_checked_at, nowMs))}` : '尚未检测'} · 操作前会再次校验</span></div>
+  ${inbox?.reason ? `<p class="small">${esc(inboxPollReason(inbox.reason))}。</p>` : ''}
   <div class="acct-foot">
-    ${needsEndpoint || recent && s.auth_state === 'requires_auth' ? loginButtons.replace('btn-ghost', 'btn-primary') : `<span class="small muted">${recent && s.auth_state === 'authenticated' ? '账号已连接，系统会自动维护连接状态' : '操作前会自动校验连接状态'}</span>`}
+    ${needsLogin || needsEndpoint || recent && s.auth_state === 'requires_auth' ? loginButtons.replace('btn-ghost', 'btn-primary') : `<span class="small muted">${recent && s.auth_state === 'authenticated' ? '账号已连接，系统会自动维护连接状态' : '操作前会自动校验连接状态'}</span>`}
     <details class="account-maintenance"><summary>重新登录</summary><div class="row">${loginButtons}</div><p class="tiny muted">系统自动准备登录环境；只需扫码并在手机上确认。</p></details>
     <details class="account-maintenance"><summary>账号管理</summary><div class="row">${loginApi && !needsEndpoint ? `<button class="btn btn-ghost btn-sm" data-action="call" data-url="/api/accounts/${esc(s.account_id)}/logout" data-confirm="退出后这个账号要重新扫码登录，确认？" data-success-detail="1" data-success="已退出登录" title="清掉这个账号保存下来的登录状态。换人接手、或者登错号了才用">退出登录</button>` : ''}
     <button class="btn btn-ghost btn-sm" data-action="call" data-method="PATCH" data-url="/api/accounts/${esc(s.account_id)}" data-body="${dataBody({ status: paused ? 'active' : 'paused' })}" data-confirm="${paused ? '恢复运营？' : '暂停后该账号不会被分配线索或发布，确认？'}" data-success="已更新">${paused ? '恢复' : '暂停'}</button>
@@ -168,7 +174,7 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
   ${xhsBlock}
   <div class="chips">${(persona?.focus_models ?? []).map((m) => `<span class="chip-neutral">${esc(m)}</span>`).join('')}${persona?.tone ? `<span class="ev">${esc(persona.tone)}</span>` : ''}</div>
   ${o?.health_issues?.length ? `<div class="tiny muted">${esc(o.health_issues.join('；'))}</div>` : ''}
-  <div class="tiny muted">${s.auth_checked_at ? `${esc(ago(s.auth_checked_at, nowMs))}查过${!recent ? '：系统将自动更新连接状态' : s.auth_state === 'authenticated' ? '：已登录' : s.auth_state === 'requires_auth' ? '：需要本人扫码授权' : '：连接暂未确认，系统将自动重试'}` : '尚未检测登录状态'}</div>
+  ${needsLogin ? '' : `<div class="tiny muted">${s.auth_checked_at ? `${esc(ago(s.auth_checked_at, nowMs))}查过${!recent ? '：系统将自动更新连接状态' : s.auth_state === 'authenticated' ? '：已登录' : s.auth_state === 'requires_auth' ? '：需要本人扫码授权' : '：连接暂未确认，系统将自动重试'}` : '尚未检测登录状态'}</div>`}
   <div class="acct-capabilities">${caps}</div>
   ${voiceBlock(ctx, s.account_id, profile?.nickname ?? s.nickname, nowMs)}
   ${endpoint}

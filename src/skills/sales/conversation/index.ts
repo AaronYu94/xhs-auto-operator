@@ -20,7 +20,7 @@ import { requireAccountDuty } from '../../../operator/account-duties.ts';
  *
  * Reply drafts contain dealer facts ONLY from Dealer Brain (`answerFact`) with FactRefs, are re-verified with
  * `verifyClaims` and platform rules (no phone / WeChat / links in DMs), and are discarded — with a human hand-off —
- * when verification fails. AI turns are capped by `max_ai_conversation_turns`.
+ * when verification fails. Manual mode caps AI turns by `max_ai_conversation_turns`.
  */
 import type { AppContext } from '../../../app/context.ts';
 import { AppError, NotFoundError, PolicyError, ValidationError } from '../../../core/errors.ts';
@@ -70,6 +70,7 @@ import { applyVoicePronoun, getAccountVoice } from '../../content/account-voice/
 import { defineSkill } from '../../registry.ts';
 import { getActiveAppointment, upsertAppointment, vehicleInterestFor } from '../appointment/index.ts';
 import { qualifyLead } from '../qualification/index.ts';
+import { inboxPollHealth, inboxPollReason, recordInboxPollFailure, recordInboxPollSuccess } from './inbox-health.ts';
 import { analyzeConversationMessage, contactPhoneCandidates, detectContactInfo, extractSlots } from './nlu.ts';
 
 export const CONVERSATION_AGENT = 'conversation-agent';
@@ -831,7 +832,7 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
   if (ownedByOther) handoff = HANDOFF_REASONS.non_owner;
   else if (isTerminalStage(lead.stage)) handoff = HANDOFF_REASONS.closed_lead;
   else if (NEGOTIATION_RE.test(content.normalize('NFKC'))) handoff = HANDOFF_REASONS.negotiation;
-  else if (conversation.ai_turns >= maxTurns) handoff = `${HANDOFF_REASONS.turn_limit}（${maxTurns}轮）`;
+  else if (!ctx.automaticMessaging?.enabled && conversation.ai_turns >= maxTurns) handoff = `${HANDOFF_REASONS.turn_limit}（${maxTurns}轮）`;
   if (handoff) {
     setHandoff(handoff);
     recordDecision({ reply: null, needs_human: true, handoff_reason: handoff, qualification }, 0.8);
@@ -1002,28 +1003,63 @@ export function markReplySentManually(ctx: AppContext, messageId: string, actor:
 // Inbox polling
 // ─────────────────────────────────────────────────────────────────────────────
 
-export async function pollInbox(ctx: AppContext, accountId: string): Promise<{ status: CapabilityStatus; processed: number; reason: string }> {
+interface InboxPollResult {
+  status: CapabilityStatus;
+  processed: number;
+  reason: string;
+  deferred?: true;
+}
+
+const activeInboxPolls = new WeakMap<AppContext['db'], Map<string, Promise<InboxPollResult>>>();
+
+export async function pollInbox(ctx: AppContext, accountId: string, options: { respectBackoff?: boolean } = {}): Promise<InboxPollResult> {
   const account = requireAccount(ctx, accountId);
-  const report = await ctx.xhs.capabilities(account.id);
-  const cap = report.capabilities.receive_messages;
-  if (cap.status !== 'AVAILABLE') return { status: cap.status, processed: 0, reason: cap.reason };
+  let polls = activeInboxPolls.get(ctx.db);
+  if (!polls) {
+    polls = new Map();
+    activeInboxPolls.set(ctx.db, polls);
+  }
+  const active = polls.get(accountId);
+  if (active) return active;
+  const health = options.respectBackoff ? inboxPollHealth(ctx, accountId) : undefined;
+  if (health?.next_attempt_at && health.next_attempt_at > ctx.clock.iso()) {
+    return { status: health.status, processed: 0, reason: inboxPollReason(health.reason), deferred: true };
+  }
+  const run = pollInboxBatch(ctx, account).catch((): InboxPollResult => {
+    recordInboxPollFailure(ctx, accountId, 'UNAVAILABLE', 'read_failed');
+    return { status: 'UNAVAILABLE', processed: 0, reason: inboxPollReason('read_failed') };
+  }).then(async result => {
+    if (result.status === 'AVAILABLE' && ctx.automaticMessaging?.enabled) await dispatchAutomaticMessages(ctx, accountId);
+    return result;
+  }).finally(() => polls.delete(accountId));
+  polls.set(accountId, run);
+  return run;
+}
+
+async function pollInboxBatch(ctx: AppContext, account: XhsAccount): Promise<InboxPollResult> {
   const checkpoint = ctx.db.get<{ last_message_at: string }>(
     'SELECT last_message_at FROM inbox_poll_checkpoints WHERE account_id = ?', account.id,
   );
   // Never infer a checkpoint from legacy messages: a newer row does not prove earlier messages completed.
   const since = checkpoint ? new Date(Date.parse(checkpoint.last_message_at) - INBOX_REPLAY_OVERLAP_MS).toISOString() : null;
+  // The provider verifies the fresh sender and scoped peers on the endpoint lane.
   const res = await ctx.xhs.listInboundMessages(account.id, since);
-  if (!res.ok) return { status: res.status, processed: 0, reason: res.reason };
+  if (!res.ok) {
+    const reason = res.failure_kind === 'session_challenge' ? 'challenge' : res.status === 'REQUIRES_AUTH' ? 'requires_auth' : 'read_failed';
+    recordInboxPollFailure(ctx, account.id, res.status, reason);
+    return { status: res.status, processed: 0, reason: inboxPollReason(reason) };
+  }
+  const messages = [...res.data].sort((a, b) => Date.parse(a.sent_at) - Date.parse(b.sent_at));
   let processed = 0;
-  const failures: string[] = [];
+  let failures = 0;
   let completedAt = checkpoint?.last_message_at ?? null;
-  for (const m of [...res.data].sort((a, b) => Date.parse(a.sent_at) - Date.parse(b.sent_at))) {
+  for (const m of messages) {
     try {
       if (m.account_id !== account.id) throw new ValidationError('inbox.account_id', 'message belongs to another account');
       if (!m.provider_message_id?.trim()) throw new ValidationError('inbox.provider_message_id', 'missing message ID');
       const sentAt = toIso(m.sent_at, 'inbox.sent_at');
       if (!sentAt) throw new ValidationError('inbox.sent_at', 'missing timestamp');
-      const out = await processInboundMessage(ctx, {
+      const out = ctx.db.tx(() => processInboundMessageSync(ctx, {
         account_id: account.id,
         platform_user_id: m.from_user_id,
         username: m.from_nickname,
@@ -1031,30 +1067,36 @@ export async function pollInbox(ctx: AppContext, accountId: string): Promise<{ s
         received_at: m.sent_at,
         provider_message_id: m.provider_message_id,
         source: 'provider',
-      }, { deferAutomaticDispatch: true });
+      }));
       if (!out.duplicate) processed++;
       const at = Date.parse(sentAt) > ctx.clock.now().getTime() ? ctx.clock.iso() : sentAt;
       completedAt = completedAt ? later(completedAt, at) : at;
-    } catch (err) {
-      failures.push(`${m.provider_message_id}: ${err instanceof Error ? err.message : String(err)}`);
+    } catch {
+      failures++;
     }
   }
-  if (failures.length === 0 && completedAt) {
-    ctx.db.run(`INSERT INTO inbox_poll_checkpoints(account_id,last_message_at,updated_at) VALUES (?,?,?)
-      ON CONFLICT(account_id) DO UPDATE SET
-      last_message_at = MAX(inbox_poll_checkpoints.last_message_at, excluded.last_message_at), updated_at = excluded.updated_at`,
-    account.id, completedAt, ctx.clock.iso());
-  }
-  ctx.audit.event({
-    actor: AGENT_ACTOR,
-    action: 'inbox.polled',
-    entity_type: 'xhs_account',
-    entity_id: account.id,
-    details: { fetched: res.data.length, processed, failures },
+  ctx.db.tx(() => {
+    if (failures > 0) {
+      recordInboxPollFailure(ctx, account.id, 'UNAVAILABLE', 'ingest_failed');
+    } else {
+      if (completedAt) {
+        ctx.db.run(`INSERT INTO inbox_poll_checkpoints(account_id,last_message_at,updated_at) VALUES (?,?,?)
+          ON CONFLICT(account_id) DO UPDATE SET
+          last_message_at = MAX(inbox_poll_checkpoints.last_message_at, excluded.last_message_at), updated_at = excluded.updated_at`,
+        account.id, completedAt, ctx.clock.iso());
+      }
+      recordInboxPollSuccess(ctx, account.id);
+    }
+    ctx.audit.event({
+      actor: AGENT_ACTOR,
+      action: 'inbox.polled',
+      entity_type: 'xhs_account',
+      entity_id: account.id,
+      details: { fetched: messages.length, processed, failures },
+    });
   });
-  if (failures.length === 0 && ctx.automaticMessaging?.enabled) await dispatchAutomaticMessages(ctx, account.id);
-  const reason = failures.length > 0 ? `处理${processed}条新私信，${failures.length}条失败：${failures.join('；')}` : `处理${processed}条新私信`;
-  return { status: 'AVAILABLE', processed, reason };
+  if (failures > 0) return { status: 'UNAVAILABLE', processed, reason: inboxPollReason('ingest_failed') };
+  return { status: 'AVAILABLE', processed, reason: `处理${processed}条新私信` };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

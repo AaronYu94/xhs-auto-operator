@@ -7,6 +7,7 @@ import { XHS_CAPABILITIES } from '../../../src/core/types.ts';
 import { PolicyError, ValidationError } from '../../../src/core/errors.ts';
 import type { LocalInstanceSpec } from '../../../src/providers/xhs/local-instance.ts';
 import { McpXhsProvider } from '../../../src/providers/xhs/mcp-provider.ts';
+import { inboxPollHealth, recordInboxPollFailure } from '../../../src/skills/sales/conversation/inbox-health.ts';
 import { SimulationXhsProvider } from '../../../src/providers/xhs/simulation.ts';
 import {
   ACCOUNT_BOUND_ELSEWHERE_DETAIL,
@@ -457,4 +458,23 @@ it('keeps bound profile when a zero-note session changes authenticated identity'
  const first=await syncAccountAuth(ctx,ids.official);assert.equal(first.account.platform_user_id,uid);
  servers[URL_OFFICIAL]={loggedIn:true,nickname:'Different',ownId:other};
  const next=await syncAccountAuth(ctx,ids.official);assert.equal(next.status,'REQUIRES_AUTH');assert.equal(next.account.platform_profile?.nickname,'Original');
+});
+
+it('a verified re-login makes the inbox due without changing its successful checkpoint', async () => {
+  const { ctx, ids } = liveSetup({ [URL_WANG]: { loggedIn: true, nickname: '销售小王', userId: 'xhs-user-wang' } });
+  try {
+    setAccountEndpoint(ctx, ids.wang, URL_WANG, 'operator:test');
+    ctx.db.table('xhs_accounts').update(ids.wang, { platform_user_id: 'different-user' });
+    const at = ctx.clock.iso();
+    ctx.db.run('INSERT INTO inbox_poll_checkpoints(account_id,last_message_at,updated_at) VALUES (?,?,?)', ids.wang, at, at);
+    recordInboxPollFailure(ctx, ids.wang, 'REQUIRES_AUTH', 'requires_auth');
+    const initial = inboxPollHealth(ctx, ids.wang);
+    assert.equal((await syncAccountAuth(ctx, ids.wang)).status, 'REQUIRES_AUTH');
+    assert.deepEqual(inboxPollHealth(ctx, ids.wang), initial);
+    ctx.db.table('xhs_accounts').update(ids.wang, { platform_user_id: 'xhs-user-wang' });
+    assert.equal((await syncAccountAuth(ctx, ids.wang)).status, 'AVAILABLE');
+    assert.equal(inboxPollHealth(ctx, ids.wang)?.next_attempt_at, null);
+    assert.equal(inboxPollHealth(ctx, ids.wang)?.reason, 'awaiting_read');
+    assert.equal(ctx.db.get<{ last_message_at: string }>('SELECT last_message_at FROM inbox_poll_checkpoints WHERE account_id = ?', ids.wang)?.last_message_at, at);
+  } finally { ctx.db.close(); }
 });

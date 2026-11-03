@@ -1065,4 +1065,14 @@ CREATE TABLE lead_contact_deliveries (
  updated_at TEXT NOT NULL
 );
 ` },
+  { version: 26, name: 'inbox_poll_health', sql: `
+CREATE TABLE inbox_poll_health (
+ account_id TEXT PRIMARY KEY REFERENCES xhs_accounts(id) ON DELETE CASCADE,
+ status TEXT NOT NULL CHECK (status IN ('AVAILABLE','UNAVAILABLE','REQUIRES_AUTH','REQUIRES_REVIEW')),
+ consecutive_failures INTEGER NOT NULL CHECK (consecutive_failures >= 0),
+ next_attempt_at TEXT,
+ last_success_at TEXT,
+ reason TEXT CHECK (reason IN ('read_failed','ingest_failed','requires_auth','challenge','awaiting_read'))
+);
+` },
 ];

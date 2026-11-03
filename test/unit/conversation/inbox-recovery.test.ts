@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Db } from '../../../src/db/database.ts';
 import { MIGRATIONS } from '../../../src/db/schema.ts';
 import { createAppContext } from '../../../src/app/context.ts';
 import { contactVersion, updateLeadContact } from '../../../src/skills/operations/crm/contact.ts';
 import { buildReport } from '../../../src/providers/xhs/unavailable.ts';
 import type { XhsInboundMessage } from '../../../src/providers/xhs/types.ts';
+import { inboxPollHealth } from '../../../src/skills/sales/conversation/inbox-health.ts';
 import { pollInbox, processInboundMessage } from '../../../src/skills/sales/conversation/index.ts';
 import { createTestContext } from '../../helpers/context.ts';
 import { accountIdByPlatformId, loadDealerFixture } from '../../helpers/fixtures.ts';
@@ -43,6 +47,8 @@ it('retries a failed earlier inbound after a later success without persisting pa
   };
   const first = await pollInbox(s.ctx, s.account);
   assert.equal(first.processed, 1);
+  assert.equal(first.status, 'UNAVAILABLE');
+  assert.equal(inboxPollHealth(s.ctx, s.account)?.reason, 'ingest_failed');
   assert.match(first.reason, /失败/);
   assert.equal(s.ctx.db.table('leads').findOne({ platform_user_id: 'user-earlier' }), undefined);
   fail = false;
@@ -179,4 +185,78 @@ it('recovers an older previously absent WeChat field without changing a newer ph
   assert.equal(recovered.contact.wechat, 'buyer_abc');
   assert.deepEqual(recovered.contact.provenance?.phone, phoneProvenance);
   assert.equal(recovered.contact.provenance?.wechat?.provided_at, '2026-09-12T01:00:00.000Z');
+});
+
+it('backs off scheduled failures while allowing an explicit poll to recover the account', async () => {
+  const s = setup();
+  let attempts = 0;
+  s.ctx.xhs.listInboundMessages = async () => {
+    attempts++;
+    return attempts === 1 ? { ok: false, status: 'UNAVAILABLE', reason: 'secret raw diagnostics' } : { ok: true, data: [] };
+  };
+  const result = await pollInbox(s.ctx, s.account, { respectBackoff: true });
+  assert.equal(result.status, 'UNAVAILABLE');
+  await pollInbox(s.ctx, s.account, { respectBackoff: true });
+  assert.equal(attempts, 1);
+  assert.doesNotMatch(result.reason, /secret/);
+  assert.equal((await pollInbox(s.ctx, s.account)).status, 'AVAILABLE');
+  assert.equal(attempts, 2);
+});
+
+it('persists the checkpoint, last success, and exponential schedule across a database restart', async () => {
+  const s = setup();
+  s.setInbox([s.message('saved')]);
+  await pollInbox(s.ctx, s.account);
+  const lastSuccess = s.ctx.clock.iso();
+  const checkpoint = s.ctx.db.get('SELECT * FROM inbox_poll_checkpoints WHERE account_id = ?', s.account);
+  s.ctx.xhs.listInboundMessages = async () => ({ ok: false, status: 'UNAVAILABLE', reason: 'raw detail' });
+  await pollInbox(s.ctx, s.account);
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-restart-'));
+  const path = join(dir, 'test.db');
+  s.ctx.db.run('VACUUM INTO ?', path);
+  s.ctx.db.close();
+  const ctx = createAppContext({ dbPath: path, xhs: s.ctx.xhs, clock: s.ctx.clock });
+  try {
+    for (const [i, delay] of [60, 120, 240, 480, 900, 900].entries()) {
+      const health = inboxPollHealth(ctx, s.account)!;
+      assert.equal(health.consecutive_failures, i + 1);
+      assert.equal(health.last_success_at, lastSuccess);
+      assert.equal(Date.parse(health.next_attempt_at!) - s.ctx.clock.now().getTime(), delay * 1000);
+      s.ctx.clock.advance({ seconds: delay - 1 });
+      assert.equal((await pollInbox(ctx, s.account, { respectBackoff: true })).deferred, true);
+      s.ctx.clock.advance({ seconds: 1 });
+      assert.equal((await pollInbox(ctx, s.account, { respectBackoff: true })).deferred, undefined);
+    }
+    assert.deepEqual(ctx.db.get('SELECT * FROM inbox_poll_checkpoints WHERE account_id = ?', s.account), checkpoint);
+    ctx.xhs.listInboundMessages = async (_account, since) => {
+      assert.equal(since, '2026-09-12T00:55:00.000Z');
+      return { ok: true, data: [s.message('saved')] };
+    };
+    assert.equal((await pollInbox(ctx, s.account)).processed, 0);
+    assert.deepEqual({ ...inboxPollHealth(ctx, s.account) }, {
+      account_id: s.account, status: 'AVAILABLE', consecutive_failures: 0,
+      next_attempt_at: null, last_success_at: s.ctx.clock.iso(), reason: null,
+    });
+    assert.equal(ctx.db.table('conversation_messages').count({ direction: 'inbound' }), 1);
+  } finally {
+    ctx.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('uses a fifteen-minute recovery probe for both expired login and verified challenge', async () => {
+  const s = setup();
+  try {
+    s.ctx.xhs.listInboundMessages = async id => id === s.account
+      ? { ok: false, status: 'REQUIRES_AUTH', reason: 'private detail' }
+      : { ok: false, status: 'REQUIRES_REVIEW', failure_kind: 'session_challenge', reason: 'private detail' };
+    for (const [id, reason] of [[s.account, 'requires_auth'], [s.other, 'challenge']]) {
+      const result = await pollInbox(s.ctx, id);
+      const health = inboxPollHealth(s.ctx, id)!;
+      assert.equal(health.reason, reason);
+      assert.equal(health.status, result.status);
+      assert.equal(Date.parse(health.next_attempt_at!) - s.ctx.clock.now().getTime(), 900_000);
+      assert.doesNotMatch(result.reason, /private/);
+    }
+  } finally { s.ctx.db.close(); }
 });

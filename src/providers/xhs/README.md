@@ -31,8 +31,8 @@ success for something it cannot do.**
 | read_engagement | AVAILABLE | `get_my_profile` feeds interactInfo (**no views**) | UNAVAILABLE |
 | read_notifications | **UNAVAILABLE** (the corpus has no notification centre) | `list_notifications` + `get_unread_count` | UNAVAILABLE |
 | reply_comments | option `reply_comments` (default off) | `reply_comment_in_feed` | UNAVAILABLE |
-| receive_messages | option `receive_messages` (scripted inbox, default off) | **UNAVAILABLE**: no DM inbox tool. Official DM access only via 私信通 / approved 三方客服 vendors | UNAVAILABLE |
-| send_messages | option `send_messages` (default off) | **UNAVAILABLE**: no authorized API for DMs to users | UNAVAILABLE |
+| receive_messages | option `receive_messages` (scripted inbox, default off) | **UNAVAILABLE** by default. The opt-in local DM reader supports verified known-customer threads | UNAVAILABLE |
+| send_messages | option `send_messages` (default off) | **UNAVAILABLE** by default. The opt-in local sender requires a verified account session and peer | UNAVAILABLE |
 
 Live detection details:
 - Capabilities come from `tools/list`, cached per endpoint for 5 minutes and dropped on any error,
@@ -314,9 +314,8 @@ An existing helper on a server, production configuration, account session health
 recipient must be checked separately before any live acceptance. No helper was installed or enabled by T6.
 
 The sender parser accepts one `SEND_OK: <receipt-id>` only with exit code zero and a nonempty single-token id;
-bare OK, conflicting verdicts, abnormal exits, and silent output are unknown. The bundled Go sender cannot
-establish remote acceptance from the available DOM protocol, so it returns `SEND_UNKNOWN` after submission.
-Old same-text nodes, optimistic rendering and invented ids are never confirmation. A configured sender's
+bare OK, conflicting verdicts, abnormal exits, and silent output are unknown. The bundled Go sender verifies a newly accepted message and returns `SEND_UNKNOWN` when it cannot establish
+the result. Old same-text nodes, optimistic rendering and invented ids cannot confirm delivery. A configured sender's
 AVAILABLE status means it is locally eligible to submit, not that delivery or receipt verification was proven.
 
 Outreach persists a SQLite reservation before the external call, rechecks reviewed state after capability awaits,
@@ -325,6 +324,9 @@ be reconciled manually after inspecting the real conversation. A crash leaves it
 no automatic retry, expiry or crash recovery UI exists. Administrator investigation must establish that the helper
 has stopped and verify delivery before an explicitly audited repair permits reconciliation.
 
-`listInboundMessages` remains unavailable; `xhs-dm-read` is a structural probe only. Do not promise inbox sync.
-Keep manual reply entry and the existing 聚光 webhook; any future receiving adapter must reuse existing message
-identity and conversation processing. Local substitute tests do not establish live platform capability.
+`listInboundMessages` is the guarded read entry point. With the inbox adapter enabled, it verifies the
+sender on the endpoint lane and reads scoped known-customer threads. A failed dedicated `get_my_identity`
+response may identify a login screen or safety challenge from a complete, trusted explore-page snapshot.
+Malformed and conflicting snapshots leave the operation unavailable. Diagnostic payloads are discarded.
+The scheduler uses this read directly and backs off failures per account. See ARCHITECTURE for checkpoint,
+health, and automatic delivery rules. Manual reply entry and the 聚光 webhook remain available.

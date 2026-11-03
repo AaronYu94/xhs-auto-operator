@@ -69,3 +69,7 @@ See `ARCHITECTURE.md` §10.8 and `src/operator/account-duties.ts`. Worker tasks 
 
 ## Automatic maintenance
 `syncAccountAuth` shares in-flight checks per database/account. `ensureAccountLoginEnvironment` prepares a missing isolated instance once before either login entry point. Background maintenance checks active bound accounts, defers during visible login, and retries transport failures with backoff. A stale check is system work; only a fresh confirmed authorization failure requires the user's phone.
+
+For an inbox awaiting login or a safety challenge, account sync uses fresh own-identity evidence. A verified
+same-account login makes the next inbox poll due while preserving the checkpoint. An explicit logout pauses
+automatic inbox work for the affected sales account.

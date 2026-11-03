@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { createTestContext } from '../../helpers/context.ts';
 import { loadDealerFixture, dealerIdByKey, seedLead as baseSeedLead, seedAppointment } from '../../helpers/fixtures.ts';
 import { contactDelivery, deliverContacts, csvCell } from '../../../src/skills/operations/crm/contact-delivery.ts';
+import { accountsPage } from '../../../src/server/pages/accounts.ts';
+import { pollInbox, processInboundMessage } from '../../../src/skills/sales/conversation/index.ts';
+import { createWorld, seedSignalLead, setDealerSetting } from '../outreach/helpers.ts';
 import { contactResultsPage, appointmentOutcome } from '../../../src/server/pages/contact-results.ts';
 import { Router, type RequestContext } from '../../../src/server/http.ts';
 import { registerLeadRoutes } from '../../../src/server/api/leads.ts';
@@ -69,4 +72,49 @@ it('captured and accepted customers retain visible suppression and next action o
  const html=String(contactResultsPage(env,rc,dealer,[dealer]).html).split('<tr id="summary-')[0];
  assert.match(html,/已接手/);assert.match(html,/勿扰 · 请勿主动联系/);
  }finally{ctx.db.close();}
+});
+
+it('shows account-specific inbox recovery without hiding captured contacts or showing blocked work as active', async () => {
+  const w = createWorld({ receive_messages: true });
+  const { ctx } = w;
+  try {
+    const platformId = 'xhs-hz-sales-wang';
+    const accountId = w.account(platformId);
+    const other = w.account('xhs-hz-sales-li');
+    ctx.automaticMessaging = { enabled: true, cutover_at: '2026-09-12T01:59:59.000Z' };
+    setDealerSetting(w, { min_outreach_interval_minutes: 0 });
+    ctx.db.table('xhs_accounts').update(accountId, { duties: ['sales'], nickname: '<待登录销售>', auth_state: 'authenticated', auth_checked_at: ctx.clock.iso() });
+    ctx.db.table('xhs_accounts').update(other, { duties: ['sales'], nickname: '另一销售' });
+    const lead = seedSignalLead(w, { user: 'pending-results', owner: platformId });
+    ctx.db.table('leads').update(lead.id, { username: '待回复客户' });
+    await processInboundMessage(ctx, {
+      account_id: accountId, platform_user_id: lead.platform_user_id, content: '35L现在什么价？',
+      source: 'provider', provider_message_id: 'pending-results-inbound',
+    }, { deferAutomaticDispatch: true });
+    seedLead(ctx, { dealer_id: w.dealerId, platform_user_id: 'captured-results', contact: { wechat: 'captured_wx' } });
+    ctx.xhs.listInboundMessages = async id => id === accountId
+      ? { ok: false, status: 'REQUIRES_AUTH', reason: 'SECRET diagnostic' }
+      : { ok: false, status: 'REQUIRES_REVIEW', failure_kind: 'session_challenge', reason: 'SECRET challenge' };
+    await pollInbox(ctx, accountId);
+    await pollInbox(ctx, other);
+    const dealer = ctx.db.table('dealers').require(w.dealerId);
+    const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
+    const rc = { query: new URLSearchParams({ dealer: w.dealerId, filter: 'all' }), req: { headers: {} }, operator: 'op' } as unknown as RequestContext;
+    const html = String(contactResultsPage(env, rc, dealer, [dealer]).html);
+    assert.match(html, /&lt;待登录销售&gt;.*需要重新扫码登录/);
+    assert.ok(html.includes('#account-' + accountId));
+    assert.match(html, /另一销售.*需要完成小红书安全验证/);
+    assert.match(html, /待回复客户[\s\S]*跟进已暂停/);
+    assert.match(html, /captured_wx/);
+    assert.doesNotMatch(html, /自动跟进中|SECRET|REQUIRES_AUTH|REQUIRES_REVIEW/);
+
+    rc.query.set('account_id', accountId);
+    const filtered = String(contactResultsPage(env, rc, dealer, [dealer]).html);
+    assert.match(filtered, /前往扫码登录/);
+    assert.doesNotMatch(filtered, /前往安全验证/);
+    const accountPage = String(accountsPage(env, rc).html);
+    assert.match(accountPage, /需要重新扫码登录，登录后会继续读取私信/);
+    assert.match(accountPage, /需要完成小红书安全验证/);
+    assert.doesNotMatch(accountPage, /SECRET|REQUIRES_AUTH|REQUIRES_REVIEW/);
+  } finally { ctx.db.close(); }
 });

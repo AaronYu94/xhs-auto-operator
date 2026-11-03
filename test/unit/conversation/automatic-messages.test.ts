@@ -3,6 +3,7 @@ import { it } from 'node:test';
 import { createAppContext } from '../../../src/app/context.ts';
 import { silentLogger } from '../../../src/core/logger.ts';
 import { loadConfig } from '../../../src/app/config.ts';
+import { SimulationXhsProvider } from '../../../src/providers/xhs/simulation.ts';
 import type { XhsProvider } from '../../../src/providers/xhs/types.ts';
 import { automaticMessageEligibility, dispatchAutomaticMessages, initializeAutomaticMessaging } from '../../../src/skills/sales/automatic-messages.ts';
 import { pollInbox, processInboundMessage, sendAutomaticReply } from '../../../src/skills/sales/conversation/index.ts';
@@ -429,4 +430,85 @@ it('advances a durable bounded cursor past over250 excluded/handoff rows to late
   for (const id of retained) assert.equal(restarted.db.table('outreach').require(id).status, 'READY_FOR_REVIEW');
   await dispatchAutomaticMessages(restarted, w.accountId);
   assert.equal(sent(w).length, 1);
+});
+
+it('holds pending automatic replies when a runtime inbox read fails', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const w = setup();
+  for (const account of w.ctx.db.table('xhs_accounts').findMany({})) if (account.id !== w.accountId) w.ctx.db.table('xhs_accounts').update(account.id, { duties: [] });
+  seedSignalLead(w, { user: 'unread-context', owner: WANG });
+  await inbound(w, 'unread-context', '35L现在什么价？', true);
+  wrap(w, { listInboundMessages: async () => ({ ok: false, status: 'UNAVAILABLE', reason: 'private payload' }) });
+  const config = loadConfig({ APP_ENV: 'test', DATABASE_PATH: ':memory:', AUTOMATIC_MESSAGING_ENABLED: 'true', AUTOMATIC_MESSAGING_CUTOVER_AT: w.ctx.automaticMessaging!.cutover_at! });
+  const runtime = await createRuntime(config, { db: w.ctx.db, clock: w.ctx.clock, xhs: w.ctx.xhs, logger: silentLogger });
+  try {
+    t.mock.timers.tick(60_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(sent(w).length, 0);
+  } finally { await runtime.close(); }
+});
+
+it('continues a simulated inbox beyond six turns across restart, captures contact, and honors refusal', async () => {
+  const w = setup();
+  const user = 'long-conversation';
+  const questions = Array.from({ length: 8 }, (_, i) => i % 2 === 0 ? '35L现在什么价？' : '35L白外红内还有现车吗？');
+  const scripts = [...questions, '我的手机号13800138000，微信buyer_123', '别再联系我了', '35L现在什么价？'];
+  w.sim = new SimulationXhsProvider(w.ctx.clock, { notes: [], profiles: [], inbox_scripts: scripts.map((content, i) => ({
+    from_user_id: user, to_account_platform_id: w.accountId, delay_minutes: i + 1, content,
+  })) }, { receive_messages: true, send_messages: true });
+  w.ctx.xhs = w.sim;
+  setDealerSetting(w, { max_ai_conversation_turns: 6 });
+  const lead = seedSignalLead(w, { user, owner: WANG });
+  w.sim.recordManualContact(w.accountId, user);
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-long-conversation-'));
+  const path = join(dir, 'inbox.db');
+  let ctx = w.ctx as ReturnType<typeof createAppContext>;
+  try {
+    for (let i = 0; i < scripts.length; i++) {
+      if (i === 6) {
+        ctx.db.run('VACUUM INTO ?', path);
+        ctx.db.close();
+        ctx = createAppContext({ dbPath: path, clock: w.ctx.clock, xhs: w.sim, automaticMessaging: w.ctx.automaticMessaging });
+      }
+      w.ctx.clock.advance({ minutes: 1 });
+      const batch = await pollInbox(ctx, w.accountId);
+      assert.equal(batch.processed, 1, batch.reason);
+      assert.equal((await pollInbox(ctx, w.accountId)).processed, 0);
+      if (i < questions.length) assert.equal(sent(w).length, i + 1, `question ${i + 1}`);
+    }
+    const captured = ctx.db.table('leads').require(lead.id);
+    assert.equal(captured.contact.phone, '13800138000');
+    assert.equal(captured.contact.wechat, 'buyer_123');
+    assert.equal(captured.suppressed, true);
+    const messages = sent(w);
+    assert.equal(messages.length, questions.length + 1, 'only the eight answers and the contact acknowledgment');
+    const delivered = ctx.db.table('conversation_messages').findMany({ direction: 'outbound', status: 'sent' });
+    assert.equal(new Set(delivered.map(message => message.provider_message_id)).size, messages.length);
+    assert.equal(delivered.filter(message => message.grounding?.follow_up_invitation === 'voluntary_follow_up').length, 1);
+  } finally {
+    ctx.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('keeps pending replies held after partial ingestion until a complete replay commits', async () => {
+  const w = setup();
+  const user = 'partial-inbox-context';
+  seedSignalLead(w, { user, owner: WANG });
+  const old = await inbound(w, user, '35L现在什么价？', true);
+  w.ctx.clock.advance({ minutes: 1 });
+  const fresh = { account_id: w.accountId, provider_message_id: 'latest', from_user_id: user, from_nickname: null, content: '35L白外红内还有现车吗？', sent_at: w.ctx.clock.iso() };
+  let partial = true;
+  wrap(w, { listInboundMessages: async () => ({ ok: true, data: partial ? [fresh, { ...fresh, account_id: 'foreign' }] : [fresh] }) });
+  const failed = await pollInbox(w.ctx, w.accountId);
+  assert.equal(failed.status, 'UNAVAILABLE');
+  assert.equal(failed.processed, 1);
+  assert.equal(sent(w).length, 0);
+  await dispatchAutomaticMessages(w.ctx, w.accountId);
+  assert.equal(sent(w).length, 0);
+  partial = false;
+  assert.equal((await pollInbox(w.ctx, w.accountId)).processed, 0);
+  assert.equal(sent(w).length, 1);
+  assert.match(sent(w)[0].text, /现车/);
+  assert.equal(w.ctx.db.table('conversation_messages').require(old.reply_draft!.id).status, 'draft');
 });

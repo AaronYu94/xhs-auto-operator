@@ -15,6 +15,7 @@
  *
  * Providers without a login-session API (simulation, none) are reported honestly as "not applicable".
  */
+import { inboxPollHealth, recordInboxPollFailure, resumeInboxAfterLogin } from '../../sales/conversation/inbox-health.ts';
 import type { AppContext } from '../../../app/context.ts';
 import { NotFoundError, PolicyError, ValidationError } from '../../../core/errors.ts';
 import { newId } from '../../../core/ids.ts';
@@ -136,6 +137,7 @@ async function syncAccountAuthNow(ctx: AppContext, accountId: string): Promise<A
   /** only set when THIS account's own session is confirmed (never another user's profile) */
   let profile: XhsOwnProfile | null = null;
   const applicable = Boolean(ctx.xhs.auth);
+  let identityVerified = false;
 
   if (!ctx.xhs.auth) {
     const requiresAuth = search.status === 'REQUIRES_AUTH' || publish.status === 'REQUIRES_AUTH';
@@ -143,7 +145,11 @@ async function syncAccountAuthNow(ctx: AppContext, accountId: string): Promise<A
     reason = `不适用：当前小红书接入 ${report.provider}（${report.mode}）没有真实登录会话接口；能力检测 ${status}：${search.reason}`;
     authState = requiresAuth ? 'requires_auth' : account.auth_state;
   } else {
-    const res = await ctx.xhs.auth.status(account.id);
+    const inbox = inboxPollHealth(ctx, account.id);
+    const recovering = inbox?.reason === 'requires_auth' || inbox?.reason === 'challenge';
+    const auth = ctx.xhs.auth;
+    const identity = recovering ? auth.identity : undefined;
+    const res = await (identity ? identity.call(auth, account.id) : auth.status(account.id, recovering ? { freshIdentity: true } : undefined));
     if (!res.ok) {
       status = res.status;
       reason = `无法确认登录状态：${res.reason}`;
@@ -175,8 +181,10 @@ async function syncAccountAuthNow(ctx: AppContext, accountId: string): Promise<A
       } else {
         status = 'AVAILABLE';
         authState = 'authenticated';
+        identityVerified = recovering && Boolean(verified);
         if (verified && !platformUserId) platformUserId = verified;
-        profile = res.data.profile;
+        // Identity-only reads deliberately omit notes. Preserve the last full profile.
+        if (!identity) profile = res.data.profile;
         reason = `已登录${who}（${res.data.endpoint_label}）${verified ? `，用户ID ${verified} 已校验` : '，用户ID未能校验'}：${res.data.detail}`;
       }
     }
@@ -193,6 +201,7 @@ async function syncAccountAuthNow(ctx: AppContext, accountId: string): Promise<A
       ...(platformUserId !== (account.platform_user_id ?? null) ? { platform_user_id: platformUserId } : {}),
       ...(profile ? { platform_profile: profile, platform_profile_at: now } : {}),
     });
+    if (identityVerified) resumeInboxAfterLogin(ctx, account.id);
     if (authState !== account.auth_state || platformUserId !== (account.platform_user_id ?? null)) {
       ctx.audit.event({
         actor: `agent:${ACCOUNT_SESSIONS_AGENT}`,
@@ -315,6 +324,9 @@ export async function logoutAccount(ctx: AppContext, accountId: string, actor: s
       auth_checked_at: ctx.clock.iso(),
       auth_detail: detail,
     });
+    if (inboxPollHealth(ctx, account.id) || account.duties?.includes('sales')) {
+      recordInboxPollFailure(ctx, account.id, 'REQUIRES_AUTH', 'requires_auth');
+    }
     ctx.audit.event({ actor, action: 'account.logged_out', entity_type: 'xhs_account', entity_id: account.id, details: { detail } });
     return row;
   });

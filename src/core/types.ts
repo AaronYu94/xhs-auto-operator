@@ -1221,6 +1221,17 @@ export interface ConversationReplyGrounding {
   retrievals: ConversationRetrievalEvidence[];
 }
 
+export type InboxPollFailure = 'read_failed' | 'ingest_failed' | 'requires_auth' | 'challenge' | 'awaiting_read';
+
+export interface InboxPollHealth {
+  account_id: string;
+  status: CapabilityStatus;
+  consecutive_failures: number;
+  next_attempt_at: string | null;
+  last_success_at: string | null;
+  reason: InboxPollFailure | null;
+}
+
 export interface Conversation {
   /** Durable customer context; null on pre-memory conversations. */
   memory?: ConversationMemory | null;

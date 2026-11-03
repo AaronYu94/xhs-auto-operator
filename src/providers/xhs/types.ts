@@ -30,6 +30,8 @@ export type ProviderFailure = {
   status: Exclude<CapabilityStatus, 'AVAILABLE'>;
   reason: string;
   retryable?: boolean;
+  /** Confirmed user-actionable session evidence, independent of any raw provider reason. */
+  failure_kind?: 'session_challenge';
 };
 export type ProviderResult<T> = { ok: true; data: T } | ProviderFailure;
 

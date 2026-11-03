@@ -1307,14 +1307,21 @@ export class McpXhsProvider implements XhsProvider {
       const login = await ep.client.callTool('check_login_status', {});
       if (login.isError || !parseLoginStatusText(login.text).logged_in) return fail('REQUIRES_AUTH', 'DM transport requires a fresh authenticated session');
     }
-    const response = await ep.client.callTool(tool, tool === 'get_my_profile' ? { tab: 'note' } : {});
-    if (response.isError) return fail('REQUIRES_AUTH', 'DM transport could not verify the sender identity');
-    const payload = parseToolJson(response.text);
+    let payload: ReturnType<typeof parseToolJson>;
+    try {
+      const response = await ep.client.callTool(tool, tool === 'get_my_profile' ? { tab: 'note' } : {});
+      payload = parseToolJson(response.text);
+    } catch (err) {
+      if (tool === 'get_my_identity') return dedicatedIdentityFailure(err);
+      throw err;
+    }
     const root = Array.isArray(payload) ? {} : isObject(payload.userBasicInfo) ? payload : obj(payload.data);
     // Never substitute a note author for a missing/malformed authoritative own UID.
     const uid = tool === 'get_my_identity' ? strOrNull(root.userId) : identityFromMyProfile(payload).platform_user_id;
-    if (tool === 'get_my_identity' && !strOrNull(obj(root.userBasicInfo).nickname)) return fail('REQUIRES_AUTH', 'DM transport requires authenticated own-profile details');
-    if (!uid || !/^[a-f0-9]{24}$/.test(uid)) return fail('REQUIRES_AUTH', 'DM transport requires a verified platform sender UID');
+    if (tool === 'get_my_identity' && !strOrNull(obj(root.userBasicInfo).nickname)) return dedicatedIdentityFailure(null);
+    if (!uid || !/^[a-f0-9]{24}$/.test(uid)) {
+      return tool === 'get_my_identity' ? dedicatedIdentityFailure(null) : fail('REQUIRES_AUTH', 'DM transport requires a verified platform sender UID');
+    }
     // Existing accounts may use an app-generated label; only real UIDs can be compared to the session.
     if (configuredAccount && /^[a-f0-9]{24}$/.test(configuredAccount) && configuredAccount !== uid) {
       return fail('REQUIRES_AUTH', 'DM transport sender account identity mismatch');
@@ -1395,12 +1402,18 @@ export class McpXhsProvider implements XhsProvider {
       const tool=full?'get_my_profile':'get_my_identity';
       const tools=await this.tools(ep);
       if(!tools.some(t=>t.name===tool))return this.authStatus(accountId,true);
-      const payload=parseToolJson(await this.call(ep,tool,full?{tab:'note'}:{},'read'));
+      let payload: ReturnType<typeof parseToolJson>;
+      try {
+        payload = parseToolJson(await this.call(ep, tool, full ? { tab: 'note' } : {}, 'read'));
+      } catch (err) {
+        if (!full) return dedicatedIdentityFailure(err);
+        throw err;
+      }
       const identity=identityFromMyProfile(payload);
       const profile=profileFromMyProfile(payload);
       const root=Array.isArray(payload)?{}:isObject(payload.userBasicInfo)?payload:obj(payload.data);
       const id=full?identity.platform_user_id:strOrNull(root.userId);
-      if(!id||!profile.nickname||(!full&&!/^[a-f0-9]{24}$/.test(id)))return fail('REQUIRES_AUTH','真实账号身份尚未确认');
+      if(!id||!profile.nickname||(!full&&!/^[a-f0-9]{24}$/.test(id)))return full ? fail('REQUIRES_AUTH','真实账号身份尚未确认') : dedicatedIdentityFailure(null);
       profile.site=this.isRednoteEndpoint(ep.url)?'rednote':'mainland';
       if(profile.site==='rednote')profile.notes=profile.notes.map(n=>({...n,url:n.url.replace('https://www.xiaohongshu.com/explore/','https://www.rednote.com/discovery/item/')}));
       return {ok:true,data:{logged_in:true,username:profile.nickname,platform_user_id:id,red_id:profile.red_id,profile,detail:full?'Own profile loaded':'Identity verified without notes',endpoint_label:ep.label}};
@@ -2126,6 +2139,29 @@ export class McpXhsProvider implements XhsProvider {
         return fail('UNAVAILABLE', `xiaohongshu-mcp tool failed (${ep.label}): ${err.message}`, true);
     }
   }
+}
+
+/** Only a failed dedicated own-identity tool can supply this diagnostic. */
+function dedicatedIdentityFailure(err: unknown): ProviderFailure {
+  const unavailable = fail('UNAVAILABLE', '暂时无法核实小红书账号身份', true);
+  if (!(err instanceof McpError) || err.kind !== 'tool' || err.method !== 'tools/call' || err.message.length > 4096) return unavailable;
+  const match = /^(?:signed-in own-profile identity unavailable|account basic identity unavailable) \(diagnostic=(\{[^\r\n]+\})\)$/.exec(err.message);
+  if (!match) return unavailable;
+  let diagnostic: Record<string, unknown>;
+  try { diagnostic = obj(JSON.parse(match[1])); } catch { return unavailable; }
+  const snapshot = obj(diagnostic.snapshot);
+  if (diagnostic.snapshotError !== undefined || snapshot.readyState !== 'complete'
+      || (snapshot.origin !== 'https://www.xiaohongshu.com' && snapshot.origin !== 'https://www.rednote.com')
+      || snapshot.pathKind !== 'explore' || (snapshot.routeShape !== '/' && snapshot.routeShape !== '/explore')
+      || snapshot.ownLinks !== 0 || snapshot.uniqueOwnUIDs !== 0 || snapshot.foreignLinks !== 0
+      || snapshot.invalidLinks !== 0 || snapshot.errorVisible !== false) return unavailable;
+  if (snapshot.loginVisible === true && snapshot.challengeVisible === false) {
+    return fail('REQUIRES_AUTH', '请使用该小红书账号重新扫码登录');
+  }
+  if (snapshot.challengeVisible === true && snapshot.loginVisible === false) {
+    return { ...fail('REQUIRES_REVIEW', '请完成小红书安全验证'), failure_kind: 'session_challenge' };
+  }
+  return unavailable;
 }
 
 function dmToolNames(tools: McpToolInfo[]): string[] {

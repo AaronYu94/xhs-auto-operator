@@ -224,7 +224,7 @@ it('isolated polling stays off without both interval and reader configuration', 
     const ctx = createTestContext();
     loadDealerFixture(ctx);
     let probes = 0;
-    ctx.xhs.capabilities = async () => { probes++; throw new Error('disabled'); };
+    ctx.xhs.listInboundMessages = async () => { probes++; throw new Error('disabled'); };
     const config = loadConfig({ APP_ENV: 'test', DATABASE_PATH: ':memory:', XHS_PROVIDER: 'none', ...(withReader ? {} : { XHS_DM_POLL_INTERVAL_MS: '1000' }) });
     config.xhs = { kind: 'mcp', mcp: { account_endpoints: {}, ...(withReader ? { dm_reader: { helper_path: '/unused', data_dir: '/unused' } } : {}) } };
     const runtime = await createRuntime(config, { db: ctx.db, clock: ctx.clock, xhs: ctx.xhs, logger: silentLogger });
@@ -236,29 +236,41 @@ it('isolated polling stays off without both interval and reader configuration', 
   }
 });
 
-it('isolated polling catches failures, redacts diagnostics, and resumes on the next interval', async (t) => {
+it('isolated polling backs off one account, redacts diagnostics, and continues reading other accounts', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const ctx = createTestContext();
   loadDealerFixture(ctx);
   const accounts = ctx.db.table('xhs_accounts').findMany({});
   for (const account of accounts) ctx.db.table('xhs_accounts').update(account.id, { duties: [] });
   ctx.db.table('xhs_accounts').update(accounts[0].id, { duties: ['sales'], status: 'active' });
-  let attempts = 0;
-  ctx.xhs.capabilities = async () => { attempts++; throw new Error('cookie=SECRET customer private message'); };
+  const [failing, working] = accounts;
+  ctx.db.table('xhs_accounts').update(working.id, { duties: ['sales'], status: 'active' });
+  const reads: string[] = [];
+  ctx.xhs.capabilities = async () => assert.fail('the read is the authoritative provider check');
+  ctx.xhs.listInboundMessages = async id => {
+    reads.push(id);
+    if (id === failing.id) throw new Error('cookie=SECRET customer private message');
+    return { ok: true, data: [] };
+  };
   const warnings: unknown[] = [];
   const logger = { ...silentLogger, warn: (event: string, fields?: unknown) => { warnings.push({ event, fields }); } };
   const config = loadConfig({ APP_ENV: 'test', DATABASE_PATH: ':memory:', XHS_PROVIDER: 'none', XHS_DM_POLL_INTERVAL_MS: '1000' });
   config.xhs = { kind: 'mcp', mcp: { account_endpoints: {}, dm_reader: { helper_path: '/unused', data_dir: '/unused' } } };
   const runtime = await createRuntime(config, { db: ctx.db, clock: ctx.clock, xhs: ctx.xhs, logger });
   try {
-    for (let i = 0; i < 2; i++) {
+    const tick = async (seconds: number) => {
+      ctx.clock.advance({ seconds });
       t.mock.timers.tick(1000);
       await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    assert.equal(attempts, 2);
+    };
+    await tick(1);
+    await tick(59);
+    await tick(1);
+    assert.equal(reads.filter(id => id === failing.id).length, 2);
+    assert.equal(reads.filter(id => id === working.id).length, 3);
     assert.equal(warnings.length, 2);
     assert.ok(!JSON.stringify(warnings).includes('SECRET'));
     assert.ok(!JSON.stringify(warnings).includes(accounts[0].id));
-    assert.deepEqual(warnings[0], { event: 'inbox.poll_failed', fields: { account_id: '…' + accounts[0].id.slice(-8), status: 'FAILED' } });
+    assert.deepEqual(warnings[0], { event: 'inbox.poll_status', fields: { account_id: '…' + failing.id.slice(-8), status: 'UNAVAILABLE' } });
   } finally { await runtime.close(); }
 });

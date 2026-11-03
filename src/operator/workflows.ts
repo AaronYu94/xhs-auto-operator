@@ -485,7 +485,7 @@ export function pollInboxStep(): WorkflowStepDef {
       if (accounts.length === 0) return skipStep('没有活跃账号');
       const results = [];
       for (const account of accounts) {
-        const r = await pollInbox(ctx, account.id);
+        const r = await pollInbox(ctx, account.id, { respectBackoff: true });
         results.push({ account_id: account.id, nickname: account.nickname, status: r.status, processed: r.processed, reason: r.reason });
       }
       const processed = results.reduce((s, r) => s + r.processed, 0);
