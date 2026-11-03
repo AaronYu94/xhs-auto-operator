@@ -282,3 +282,25 @@ it('verified thread sequence controls equal-time batches and late older observat
   assert.equal(current.memory?.current.model, 'iX3');
   assert.equal(s.ctx.db.table('conversation_messages').require(current.memory!.latest_message_id!).provider_message_id, 'a-new');
 });
+
+it('late contact sequence compares with its field source rather than latest model discussion', async () => {
+  const s = setup();
+  const msg = (id: string, seq: string, content: string, at: string) => ({ ...s.message(id, content, at), from_user_id: 'contact-sequence-peer', provider_sequence: seq, observed_at: at, timestamp_source: 'observed' as const });
+  s.setInbox([msg('phone-10','10','手机号13800138000','2026-09-12T01:00:00.000Z'), msg('model-30','30','我想买宝马iX3','2026-09-12T01:10:00.000Z')]);
+  await pollInbox(s.ctx,s.account);
+  s.setInbox([msg('phone-20','20','手机号13900139000','2026-09-12T01:20:00.000Z')]);
+  await pollInbox(s.ctx,s.account);
+  let lead = s.ctx.db.table('leads').findOne({ platform_user_id: 'contact-sequence-peer' })!;
+  assert.equal(lead.contact.phone,'13900139000');
+  const conv = s.ctx.db.table('conversations').findOne({ lead_id:lead.id })!;
+  assert.equal(s.ctx.db.table('conversation_messages').require(conv.memory!.latest_message_id!).provider_message_id,'model-30');
+  s.setInbox([msg('phone-15','15','手机号13700137000','2026-09-12T01:30:00.000Z')]);
+  await pollInbox(s.ctx,s.account);
+  lead = s.ctx.db.table('leads').require(lead.id);
+  assert.equal(lead.contact.phone,'13900139000');
+  updateLeadContact(s.ctx,lead.id,{phone:'13600136000'}, { dealer_id:lead.dealer_id,actor:'operator:test',reason:'客户更正',source:'operator',expected_updated_at:lead.updated_at,expected_contact_version:contactVersion(lead) });
+  s.ctx.clock.advance({minutes:1});
+  s.setInbox([msg('phone-25','25','手机号13500135000',s.ctx.clock.iso())]);
+  await pollInbox(s.ctx,s.account);
+  assert.equal(s.ctx.db.table('leads').require(lead.id).contact.phone,'13600136000');
+});

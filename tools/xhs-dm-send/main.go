@@ -52,7 +52,14 @@ var (
 	sendButtonSelectors = []string{`.xhs-im-chat-window .xhs-im-input-bar-send-btn`}
 )
 
-func main() {
+func main() { os.Exit(command()) }
+
+func withBrowserLifetime(closeBrowser func(), work func() int) int {
+	defer closeBrowser()
+	return work()
+}
+
+func command() int {
 	logrus.SetLevel(logrus.ErrorLevel)
 	profile := flag.String("profile", "", "recipient profile url (required)")
 	verifyID := flag.String("verify-message-id", "", "read-only reconcile a known platform message ID; never send")
@@ -67,7 +74,7 @@ func main() {
 	text := os.Getenv("DM_TEXT")
 	if !platformUID.MatchString(*senderUID) || userIDOf(*profile) == "" || (strings.TrimSpace(text) == "" && !*dryRun) {
 		fmt.Println("SEND_FAILED: a verified HTTPS Xiaohongshu profile with a 24-character platform UID and DM_TEXT are required")
-		os.Exit(2)
+		return 2
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
@@ -75,26 +82,25 @@ func main() {
 	path := cookies.GetCookiesFilePath()
 	store := cookies.NewLoadCookie(path)
 	b := browser.NewBrowser(*headless, browser.WithFingerprintSeed(configs.ResolveFingerprintSeed(store)))
-	defer b.Close()
-
-	if *verifyID != "" {
-		p := b.NewPage().Context(ctx)
-		defer p.Close()
-		p.MustNavigate(chatURL(userIDOf(*profile)))
-		until := time.Now().Add(30 * time.Second)
-		for time.Now().Before(until) {
-			observed, err := readReceiptSnapshot(p)
-			if err == nil && persistedReceipt(observed, *verifyID, *senderUID, userIDOf(*profile), text) {
-				fmt.Printf("VERIFY_OK: %s\n", *verifyID)
-				return
+	return withBrowserLifetime(b.Close, func() int {
+		if *verifyID != "" {
+			p := b.NewPage().Context(ctx)
+			defer p.Close()
+			p.MustNavigate(chatURL(userIDOf(*profile)))
+			until := time.Now().Add(30 * time.Second)
+			for time.Now().Before(until) {
+				observed, err := readReceiptSnapshot(p)
+				if err == nil && persistedReceipt(observed, *verifyID, *senderUID, userIDOf(*profile), text) {
+					fmt.Printf("VERIFY_OK: %s\n", *verifyID)
+					return 0
+				}
+				time.Sleep(300 * time.Millisecond)
 			}
-			time.Sleep(300 * time.Millisecond)
+			fmt.Println("VERIFY_UNKNOWN: no matching persisted outgoing message")
+			return 3
 		}
-		fmt.Println("VERIFY_UNKNOWN: no matching persisted outgoing message")
-		os.Exit(3)
-	}
-	code := run(ctx, b, *profile, *senderUID, text, *dryRun, *shotDir)
-	os.Exit(code)
+		return run(ctx, b, *profile, *senderUID, text, *dryRun, *shotDir)
+	})
 }
 
 func run(ctx context.Context, b *browser.Browser, profileURL, senderUID, text string, dryRun bool, shotDir string) (code int) {

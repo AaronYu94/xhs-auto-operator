@@ -169,49 +169,67 @@ func main() {
 		}
 	}
 	batch := selectBatch(targets, state.NextPeer, 1)
-	out.Status, out.Reason, out.Messages = pollScoped(&state, targets, since, cpath, func(peer string) (string, string) { return scanPeer(ctx, page, &state, peer) })
-	out.Coverage = &coverage{Requested: targets, Checked: []string{}, Failed: []string{}, CheckedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000Z")}
-	if out.Status == "ok" {
-		out.Coverage.Checked = batch
-	} else {
-		out.Coverage.Failed = batch
+	var scope failureScope
+	out.Status, out.Reason, out.Messages, scope = pollScoped(&state, targets, since, cpath, func(peer string) (string, string, failureScope) { return scanPeer(ctx, page, &state, peer) })
+	out.Coverage = coverageForPoll(out.Status, scope, targets, batch, time.Now().UTC())
+}
+
+type failureScope string
+
+const (
+	failureAccount failureScope = "account"
+	failurePeer    failureScope = "peer"
+)
+
+func coverageForPoll(status string, scope failureScope, targets, batch []string, now time.Time) *coverage {
+	if status != "ok" && (scope != failurePeer || status == "requires_auth") {
+		return nil
 	}
+	out := &coverage{Requested: targets, Checked: []string{}, Failed: []string{}, CheckedAt: now.Format("2006-01-02T15:04:05.000Z")}
+	if status == "ok" {
+		out.Checked = batch
+	} else {
+		out.Failed = batch
+	}
+	return out
 }
 
 // One peer per call permits healthy contacts to produce successful envelopes
 // even when another contact permanently fails. Cached observations for every
 // configured peer are replayed after each successful scan.
-func pollScoped(state *cache, targets []string, since time.Time, cpath string, scan func(string) (string, string)) (string, string, []message) {
+func pollScoped(state *cache, targets []string, since time.Time, cpath string, scan func(string) (string, string, failureScope)) (string, string, []message, failureScope) {
 	batch := selectBatch(targets, state.NextPeer, 1)
 	if len(batch) == 0 {
-		return "unavailable", "known-contact peer scope required", nil
+		return "unavailable", "known-contact peer scope required", nil, failureAccount
 	}
 	peer := batch[0]
-	status, reason := scan(peer)
+	status, reason, scope := scan(peer)
 	advancePeer(state, targets, peer)
 	if err := saveCache(cpath, *state); err != nil {
-		return "unavailable", "observation/rotation cache write failed", nil
+		return "unavailable", "observation/rotation cache write failed", nil, failureAccount
 	}
 	if status != "ok" {
-		return status, reason, nil
+		return status, reason, nil, scope
 	}
-	return "ok", "", replay(*state, since, targets)
+	return "ok", "", replay(*state, since, targets), ""
 }
 
 // A failed peer advances rotation too, so it cannot permanently starve later peers.
 // The envelope still fails; replay on the next successful batch includes every
 // configured peer. Failed scans never promote new observations.
-func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (status, reason string) {
-	status = "unavailable"
+func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (status, reason string, scope failureScope) {
+	status, scope = "unavailable", failureAccount
+	parentCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	page = page.Context(ctx)
 	defer func() {
 		if recover() != nil {
 			status = "unavailable"
 			reason = "browser operation failed while scanning peer"
+			scope = failureAccount
 		}
 	}()
+	page = page.Context(ctx)
 	monitor, err := StartHistoryMonitor(page, state.SenderUID, []string{peer})
 	if err != nil {
 		reason = "history monitor unavailable"
@@ -242,6 +260,7 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (s
 		for _, msg := range s.Messages {
 			if prior, ok := seen[msg.ID]; ok && prior != msg {
 				reason = "message changed during history scan"
+				scope = failurePeer
 				return
 			}
 			seen[msg.ID] = msg
@@ -249,6 +268,7 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (s
 		promoted, e := promoteHistory(state, s, seen, monitor.Snapshot(peer), peer, time.Now().UTC())
 		if e != nil {
 			reason = e.Error()
+			scope = failurePeer
 			return
 		}
 		if promoted {
@@ -256,13 +276,30 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (s
 			return
 		}
 		_, e = page.Eval(`() => { const el=document.querySelector('.xhs-im-msg-list-wrap'); if(!el) throw Error('no history'); el.scrollTop=0; el.dispatchEvent(new Event('scroll')); }`)
-		if e != nil || !pause(ctx, time.Second) {
+		if e != nil {
+			reason = "conversation DOM transport failed"
+			return
+		}
+		if !pause(ctx, time.Second) {
 			reason = "incomplete conversation history: timeout"
+			scope = historyFailureScope(state, peer, func() (snapshot, error) { return readSnapshot(page.Context(parentCtx).Timeout(2 * time.Second)) })
 			return
 		}
 	}
 	reason = "incomplete conversation history: server range or DOM coverage missing"
+	scope = historyFailureScope(state, peer, func() (snapshot, error) { return readSnapshot(page.Context(parentCtx).Timeout(2 * time.Second)) })
 	return
+}
+
+// Only a fresh, successful DOM read binding this account and selected thread can
+// classify missing history as peer-local. Transport, login and identity errors
+// are account-wide; an old pre-timeout snapshot is not continuing-session proof.
+func historyFailureScope(state *cache, peer string, read func() (snapshot, error)) failureScope {
+	s, err := read()
+	if err != nil || s.Login || validateSnapshotIdentity(state, s, peer) != nil {
+		return failureAccount
+	}
+	return failurePeer
 }
 
 // Promotion time is the durable first verified observation, never an earlier

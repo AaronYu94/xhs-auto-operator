@@ -1459,14 +1459,17 @@ This contract supersedes account-wide completion for the scoped live inbox reade
 The live MCP provider requires success coverage and validates the exact requested UID set. The
 helper continues one-peer rotation (including advancing failed peers); cached replay of other
 peers is evidence ingestion only and never marks those peers checked. Unix-agent transport retains
-coverage. Simulation/none providers without coverage retain account-batch semantics. Live recipients require
+coverage. Failed reads carry peer coverage only for a verified thread-local failure; browser panics,
+transport/identity/session errors and cache write failures omit coverage and invalidate the account.
+A history timeout is local only after a fresh bounded DOM read proves the same account and thread. Simulation/none providers without coverage retain account-batch semantics. Live recipients require
 peer coverage even before their first poll (including legacy database rows).
 
 `inbox_poll_health.peer_scoped` records this mode; `inbox_peer_health(account_id,peer_id)` persists
 `last_success_at` and `needs_complete_read`. The account operation hold remains committed before
 reading and through ingestion. Only checked peers whose ingestion succeeded are released. Missing
 peers, failed peers and reads older than five minutes hold automatic delivery. Global unknown reads,
-throws, authentication and challenges invalidate every peer; subsequently checking B cannot release
+throws, authentication and challenges invalidate every peer; a read restarting with a preexisting
+in-flight account hold invalidates prior peer freshness before any new result can release it; subsequently checking B cannot release
 A. Partial ingestion keeps the account replay checkpoint while independently allowing healthy peers.
 `inboxPeerHoldReason(ctx,accountId,peerId)` is used by automatic eligibility, including its existing
 rechecks after capability awaits. Account health projections do not imply every peer is current.
@@ -1482,8 +1485,9 @@ separately from timestamps. `sent_at` with `timestamp_source:'observed'` remains
 observation watermark, not an invented platform send time. Duplicate replay may attach newly
 verified sequence evidence but cannot change an existing sequence or repeat business effects.
 Memory compares persisted per-thread sequence before observation times, so a late older message
-cannot replace current context; refusal still suppresses, and older contact evidence cannot replace
-newer conversation contact. Legacy cache versions 1/2 are reverified into version 3 before replay.
+cannot replace current context; refusal still suppresses. Contact chronology compares each field
+against its own source message sequence within the same thread, rather than the latest unrelated
+conversation message. Cross-thread/legacy evidence uses timestamps; operator corrections remain protected. Legacy cache versions 1/2 are reverified into version 3 before replay.
 
 `scripts/build-connector-runtime.sh <upstream-source> <output-directory>` builds the MCP runtime,
 DM reader/sender and visible-login helper together using `tools/connector-runtime` and the checked
@@ -1493,6 +1497,8 @@ browser creation and retains it through actual browser Close plus launcher Clean
 client abort and client queue release cannot release the server's ownership. Credential mutations
 acquire the same lease; writes during login require the precise browser owner capability. The
 independent send-receipt browser is a child of the same operation and retains the lease until closed.
+The sender exits only in the outer main trampoline after all command/browser defers run, including
+confirmed sends, dry runs, preflight failures and unsuccessful reconciliation.
 Queues wait at most five seconds and fail unavailable; they never infer logout from contention.
 
 The private `.connector-operation.lock/owner.json` contains only version, random lease_id, owner PID,

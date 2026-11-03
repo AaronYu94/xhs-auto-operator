@@ -27,8 +27,13 @@ export function inboxPollHoldReason(health: InboxPollHealth | undefined): string
 
 /** Commit before reading so a restart cannot dispatch after only some inbound messages committed. */
 export function holdInboxUntilCompleteRead(ctx: AppContext, accountId: string): void {
-  ctx.db.run(`INSERT INTO inbox_poll_health (account_id,status,consecutive_failures,needs_complete_read)
-    VALUES (?,'UNAVAILABLE',0,1) ON CONFLICT(account_id) DO UPDATE SET needs_complete_read = 1`, accountId);
+  ctx.db.tx(() => {
+    // A prior in-flight hold can contain partially committed inbound. Its peers
+    // cannot inherit old freshness after a restart merely because another peer fails.
+    if (inboxPollHealth(ctx, accountId)?.needs_complete_read) invalidateInboxPeers(ctx, accountId);
+    ctx.db.run(`INSERT INTO inbox_poll_health (account_id,status,consecutive_failures,needs_complete_read)
+      VALUES (?,'UNAVAILABLE',0,1) ON CONFLICT(account_id) DO UPDATE SET needs_complete_read = 1`, accountId);
+  });
 }
 
 export function recordInboxPollFailure(ctx: AppContext, accountId: string, status: Exclude<CapabilityStatus, 'AVAILABLE'>, reason: InboxPollFailure): void {

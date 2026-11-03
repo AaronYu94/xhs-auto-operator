@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -190,17 +192,17 @@ func TestSinglePeerPollFailureDoesNotStarveHealthyReplay(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cache.json")
 	now := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
 	calls := []string{}
-	scan := func(p string) (string, string) {
+	scan := func(p string) (string, string, failureScope) {
 		calls = append(calls, p)
 		if p == failed {
-			return "unavailable", "permanent missing history"
+			return "unavailable", "permanent missing history", failurePeer
 		}
 		if _, err := ingest(&c, s, peer, now); err != nil {
 			t.Fatal(err)
 		}
-		return "ok", ""
+		return "ok", "", ""
 	}
-	status, _, messages := pollScoped(&c, targets, time.Time{}, path, scan)
+	status, _, messages, _ := pollScoped(&c, targets, time.Time{}, path, scan)
 	if status != "unavailable" || messages != nil || len(calls) != 1 || calls[0] != failed {
 		t.Fatal("failed call returned success or scanned healthy peer")
 	}
@@ -209,15 +211,15 @@ func TestSinglePeerPollFailureDoesNotStarveHealthyReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, _, messages = pollScoped(&c, targets, time.Time{}, path, scan)
+	status, _, messages, _ = pollScoped(&c, targets, time.Time{}, path, scan)
 	if status != "ok" || len(messages) != 1 || messages[0].From != peer || len(calls) != 2 || calls[1] != peer {
 		t.Fatal("healthy next call was starved")
 	}
-	status, _, _ = pollScoped(&c, targets, time.Time{}, path, scan)
+	status, _, _, _ = pollScoped(&c, targets, time.Time{}, path, scan)
 	if status != "unavailable" {
 		t.Fatal("permanent failure unexpectedly succeeded")
 	}
-	status, _, messages = pollScoped(&c, targets, time.Time{}, path, scan)
+	status, _, messages, _ = pollScoped(&c, targets, time.Time{}, path, scan)
 	if status != "ok" || len(messages) != 1 {
 		t.Fatal("healthy replay starved on subsequent rotation")
 	}
@@ -273,5 +275,48 @@ func TestVerifiedStoreOrderOverridesLexicalIDs(t *testing.T) {
 	got := replay(c, time.Time{}, []string{peer})
 	if got[0].ID != "z-old" || got[1].ID != "a-new" {
 		t.Fatal("verified chronology lost", got)
+	}
+}
+
+func TestUnknownAccountFailureDoesNotBecomePeerCoverage(t *testing.T) {
+	for _, status := range []string{"unavailable", "requires_auth"} {
+		if got := coverageForPoll(status, failureAccount, []string{peer, own}, []string{peer}, time.Now().UTC()); got != nil {
+			t.Fatalf("account failure narrowed to peer: %+v", got)
+		}
+	}
+	got := coverageForPoll("unavailable", failurePeer, []string{peer, own}, []string{peer}, time.Now().UTC())
+	if got == nil || len(got.Checked) != 0 || len(got.Failed) != 1 || got.Failed[0] != peer {
+		t.Fatal("verified peer failure lost scope", got)
+	}
+}
+
+func TestReaderFailureScopeRequiresFreshAccountAndPeerProof(t *testing.T) {
+	c, s := fixture()
+	for _, tc := range []struct {
+		name string
+		read func() (snapshot, error)
+		want failureScope
+	}{
+		{"complete identity but missing history", func() (snapshot, error) { return s, nil }, failurePeer},
+		{"DOM transport failed", func() (snapshot, error) { return s, errors.New("disconnected") }, failureAccount},
+		{"login expired", func() (snapshot, error) { v := s; v.Login = true; return v, nil }, failureAccount},
+		{"own identity changed", func() (snapshot, error) { v := s; v.Own = []string{peer}; return v, nil }, failureAccount},
+		{"thread identity unknown", func() (snapshot, error) { v := s; v.Peer = ""; return v, nil }, failureAccount},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := historyFailureScope(&c, peer, tc.read); got != tc.want {
+				t.Fatal(got)
+			}
+		})
+	}
+	status, _, scope := scanPeer(context.Background(), nil, &c, peer)
+	if status != "unavailable" || scope != failureAccount {
+		t.Fatal("browser panic narrowed to peer", status, scope)
+	}
+	for _, scanStatus := range []string{"ok", "unavailable"} {
+		status, _, _, scope := pollScoped(&c, []string{peer}, time.Time{}, filepath.Join(t.TempDir(), "missing-dir", "cache"), func(string) (string, string, failureScope) { return scanStatus, "test", failurePeer })
+		if status != "unavailable" || scope != failureAccount {
+			t.Fatal("cache write failure narrowed to peer", status, scope)
+		}
 	}
 }

@@ -780,7 +780,15 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
     // evidence that an absent WeChat field was changed. Cleared fields retain their provenance.
     if (!provenance && !lead.contact[field]) continue;
     const currentAt = provenance?.source === 'operator' ? provenance.recorded_at : provenance?.provided_at ?? lead.contact.provided_at;
-    if (contact[field] && ((remembered.stale && provenance?.source === 'conversation') || (currentAt && Date.parse(currentAt) > Date.parse(receivedAt)))) {
+    const sourceOrder = provenance?.source === 'conversation' && provenance.reference
+      ? ctx.db.get<{ provider_sequence: string; conversation_id: string }>(`SELECT o.provider_sequence,m.conversation_id FROM inbox_message_order o
+        JOIN conversation_messages m ON m.id=o.message_id WHERE o.message_id=?`, provenance.reference) : undefined;
+    // Sequence numbers are comparable only within the same account/customer thread.
+    // A later model discussion does not make an intervening phone update obsolete.
+    const olderThanField = input.provider_sequence && sourceOrder?.conversation_id === message.conversation_id
+      ? BigInt(input.provider_sequence) <= BigInt(sourceOrder.provider_sequence)
+      : Boolean(currentAt && Date.parse(currentAt) > Date.parse(receivedAt));
+    if (contact[field] && (olderThanField || (remembered.stale && provenance?.source === 'operator'))) {
       delete contact[field];
       actions.push(`contact_stale_ignored:${field}`);
     }

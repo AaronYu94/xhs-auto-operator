@@ -5,7 +5,7 @@ import { silentLogger } from '../../../src/core/logger.ts';
 import { loadConfig } from '../../../src/app/config.ts';
 import { SimulationXhsProvider } from '../../../src/providers/xhs/simulation.ts';
 import type { XhsProvider } from '../../../src/providers/xhs/types.ts';
-import { inboxPeerHoldReason } from '../../../src/skills/sales/conversation/inbox-health.ts';
+import { holdInboxUntilCompleteRead, inboxPeerHoldReason } from '../../../src/skills/sales/conversation/inbox-health.ts';
 import { automaticMessageEligibility, dispatchAutomaticMessages, initializeAutomaticMessaging } from '../../../src/skills/sales/automatic-messages.ts';
 import { pollInbox, processInboundMessage, sendAutomaticReply } from '../../../src/skills/sales/conversation/index.ts';
 import { prepareOutreach, sendAutomaticOutreach } from '../../../src/skills/sales/outreach/index.ts';
@@ -592,4 +592,28 @@ it('a healthy peer read cannot release another peer hold across restart', async 
   await pollInbox(w.ctx, w.accountId);
   assert.ok(inboxPeerHoldReason(restarted, w.accountId, 'peer-a'));
   assert.equal(inboxPeerHoldReason(restarted, w.accountId, 'peer-b'), null);
+});
+
+
+it('a peer-only failure after restart cannot clear interrupted ingestion for another fresh peer', async () => {
+  const w = setup();
+  seedSignalLead(w, { user: 'crash-a', owner: WANG });
+  const a = await inbound(w, 'crash-a', '35L现在什么价？', true);
+  wrap(w, { mode: 'live', listInboundMessages: async () => ({ ok: true, data: [], coverage: {
+    requested_peer_ids: ['crash-a','crash-b'], checked_peer_ids: ['crash-a'], failed_peer_ids: [], checked_at: w.ctx.clock.iso(),
+  } }) });
+  // Keep the draft pending during the successful baseline read.
+  w.ctx.automaticMessaging!.enabled = false;
+  await pollInbox(w.ctx,w.accountId);
+  w.ctx.automaticMessaging!.enabled = true;
+  assert.equal(automaticMessageEligibility(w.ctx,{kind:'reply',id:a.reply_draft!.id}).status,'eligible');
+  holdInboxUntilCompleteRead(w.ctx,w.accountId);
+  // One inbound commits while the batch completion/checkpoint transaction never runs.
+  const partial = await inbound(w, 'crash-a', '35L白外红内还有现车吗？', true);
+  const restarted = createAppContext({ db:w.ctx.db, clock:w.ctx.clock, xhs:w.ctx.xhs, automaticMessaging:w.ctx.automaticMessaging });
+  restarted.xhs.listInboundMessages = async () => ({ ok:false,status:'UNAVAILABLE',reason:'verified peer-b failure',coverage: {
+    requested_peer_ids:['crash-a','crash-b'],checked_peer_ids:[],failed_peer_ids:['crash-b'],checked_at:w.ctx.clock.iso(),
+  } });
+  await pollInbox(restarted,w.accountId);
+  assert.equal(automaticMessageEligibility(restarted,{kind:'reply',id:partial.reply_draft!.id}).status,'waiting');
 });
