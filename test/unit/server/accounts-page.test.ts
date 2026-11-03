@@ -185,7 +185,7 @@ it('shows discovery is pending when the configured reader needs login and has no
     ctx.db.table('xhs_accounts').update(account.id, { status: 'active', duties: ['sales'] });
     recordInboxPollFailure(ctx, account.id, 'REQUIRES_AUTH', 'requires_auth');
     const disclosure = render(ctx, dealerId, true).match(/<details class="acct-voice"><summary class="tiny muted">私信读取记录<\/summary>(.*?)<\/details>/)?.[1] ?? '';
-    assert.match(disclosure, /登录后将检查会话列表并尝试发现新客户.*实际读取范围尚未验证/);
+    assert.match(disclosure, /登录后，下次读取时会检查会话列表并尝试发现新客户.*实际读取范围尚未验证/);
     assert.match(disclosure, /尚无成功读取记录.*需要重新扫码登录/);
     assert.doesNotMatch(disclosure, /只检查已知客户|已检查部分会话列表|最早可重试|收件箱已同步/);
     assert.match(render(ctx, dealerId), /当前未配置私信读取。历史读取范围尚未验证/);
@@ -208,7 +208,7 @@ it('shows historical known-customer coverage and the earliest retry in a quiet d
   ctx.db.close();
 });
 
-it('discloses discovered customers as partial list coverage without claiming stranger-folder completion', () => {
+it('discloses partial list coverage without claiming any new customers or stranger-folder completion', () => {
   const { ctx, dealerId } = ctxFor('pool');
   const account = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId })[0]!;
   ctx.db.table('xhs_accounts').update(account.id, { status: 'active', duties: ['sales'] });
@@ -217,7 +217,7 @@ it('discloses discovered customers as partial list coverage without claiming str
     details: { discovery: 'partial_conversation_list', requested_peers: 20, checked_peers: 3, failed_peers: 0 } });
   const html = render(ctx, dealerId);
   const disclosure = html.match(/<details class="acct-voice"><summary class="tiny muted">私信读取记录<\/summary>(.*?)<\/details>/)?.[1] ?? '';
-  assert.match(disclosure, /上次记录覆盖部分会话列表.*新发现的客户.*陌生人文件夹仍未核查/);
-  assert.doesNotMatch(disclosure, /只检查已知客户|收件箱已同步/);
+  assert.match(disclosure, /上次记录覆盖部分会话列表.*陌生人文件夹仍未核查/);
+  assert.doesNotMatch(disclosure, /新发现的客户|只检查已知客户|收件箱已同步/);
   ctx.db.close();
 });

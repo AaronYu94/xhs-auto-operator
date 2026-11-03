@@ -25,12 +25,12 @@ export function inboxReadStatus(ctx: AppContext, accountId: string, tz: string, 
     const discovery = ctx.db.get<{ discovery: string | null }>(`SELECT json_extract(details,'$.discovery') AS discovery
       FROM audit_events WHERE action='inbox.polled' AND entity_id=? ORDER BY rowid DESC LIMIT 1`, accountId)?.discovery;
     if (discovery === 'partial_conversation_list') {
-      scope = '上次记录覆盖部分会话列表，包含新发现的客户。完整列表及陌生人文件夹仍未核查。';
+      scope = '上次记录覆盖部分会话列表。完整列表及陌生人文件夹仍未核查。';
     } else if (discovery === 'known_peers_only') {
       scope = '上次记录仅覆盖已知客户。当前读取范围待重新验证。';
     } else {
       scope = configured
-        ? '登录后将检查会话列表并尝试发现新客户。实际读取范围尚未验证。'
+        ? '登录后，下次读取时会检查会话列表并尝试发现新客户。实际读取范围尚未验证。'
         : '当前未配置私信读取。历史读取范围尚未验证。';
     }
     if (read && 'customers' in read && read.customers) scope += '已有 ' + read.customers + ' 位客户成功读取过。';
