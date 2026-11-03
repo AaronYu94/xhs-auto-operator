@@ -9,7 +9,7 @@ const own = '687f3220000000001d00a4e4';
 const peer = '5a5ad21f4eacab4fe4b19852';
 const origin = 'https://www.xiaohongshu.com';
 
-function readSnapshot(surface: string, { visible = true, retained = true, readyState = 'complete' } = {}) {
+function readSnapshot(surface: string, { visible = true, retained = true, selected = true, readyState = 'complete' } = {}) {
   const active = { getAttribute: () => peer, querySelector: () => ({ textContent: 'peer' }) };
   const thread = {
     querySelector: (selector: string) => selector === '.xhs-im-chat-window__header-name' ? { textContent: 'peer' } : null,
@@ -22,7 +22,7 @@ function readSnapshot(surface: string, { visible = true, retained = true, readyS
       return visible ? [hiddenNode, visibleNode] : [hiddenNode];
     }
     if (!retained) return [];
-    if (selector === '.xhs-im-conv-item--active[data-conv-kind="c2c"]') return [active];
+    if (selector === '.xhs-im-conv-item--active[data-conv-kind="c2c"]') return selected ? [active] : [];
     if (selector === '.xhs-im-chat-window') return [thread];
     if (selector === 'a[href^="/user/profile/"]') return [{ textContent: '我', href: origin + '/user/profile/' + own }];
     return [];
@@ -57,6 +57,18 @@ test('DM reader separates visible login from complete trusted chat evidence', ()
   const loading = readSnapshot('.login-container', { readyState: 'loading' });
   assert.equal(loading.Login, true);
   assert.equal(loading.ChatReady, false);
+});
+
+test('a visible stranger folder suppresses route-only proof when it replaces the ordinary rows', () => {
+  const folderHeader = '.xhs-im-conv-list__stranger-header';
+  const unselectedFolder = readSnapshot(folderHeader, { selected: false });
+  assert.deepEqual(unselectedFolder.Own, [own]);
+  assert.equal(unselectedFolder.Peer, '');
+  assert.equal(unselectedFolder.RoutePeer, '');
+  assert.equal(readSnapshot(folderHeader, { visible: false, selected: false }).RoutePeer, peer);
+  const selectedFolder = readSnapshot(folderHeader);
+  assert.equal(selectedFolder.Peer, peer);
+  assert.equal(selectedFolder.Header, selectedFolder.Nickname);
 });
 
 const discovery = /const discoveryJS = `([\s\S]*?)`/.exec(readFileSync(new URL('../../../tools/xhs-dm-read/discovery.go', import.meta.url), 'utf8'))![1];

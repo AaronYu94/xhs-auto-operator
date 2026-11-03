@@ -1467,8 +1467,9 @@ live MCP provider preserves `discovery: partial_conversation_list` with validate
 peers have separate completion timestamps. Browser panics, unknown identity, session errors and cache write
 failures omit coverage and invalidate the account. A missing history failure can be local after a fresh DOM read
 binds the account and attempted thread. The trusted exact thread-opening route localizes a failure when no thread
-is active, but cannot confirm history. The background scheduler has at most two accounts in flight, gives due
-accounts least-recently-started priority, and keeps same-account work serialized. Simulation/none providers without coverage retain account-batch semantics. Live recipients require
+is active in the ordinary view. The route alone cannot confirm history. The background scheduler has at most two
+accounts in flight, gives due accounts least-recently-started priority, and keeps same-account work serialized.
+Simulation/none providers without coverage retain account-batch semantics. Live recipients require
 peer coverage even before their first poll (including legacy database rows).
 
 `inbox_poll_health.peer_scoped` records this mode; `inbox_peer_health(account_id,peer_id)` persists

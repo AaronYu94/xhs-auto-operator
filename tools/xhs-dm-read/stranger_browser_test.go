@@ -132,10 +132,30 @@ if(route===stranger) {
 		t.Fatalf("folder scan: %s %s %s, documents %d -> %d, late ranges %d, stranger reads %d, messages=%+v",
 			status, why, scope, before, documents.Load(), lateRanges.Load(), strangerReads.Load(), c.Messages)
 	}
+	read := func() (snapshot, error) { return readSnapshot(page) }
+	if got := historyFailureScope(&c, stranger, read); got != failurePeer {
+		t.Fatalf("selected folder thread failure scope=%s", got)
+	}
 	c.StrangerPeers = append(c.StrangerPeers, peer) // peer moved to ordinary; cache still remembers folder provenance
 	before = documents.Load()
 	status, why, scope = scanPeer(ctx, page, &c, peer)
 	if status != "ok" || len(c.Messages) != 2 || c.Messages[1].From != peer || documents.Load() != before+1 {
 		t.Fatalf("ordinary fallback: %s %s %s, messages=%+v", status, why, scope, c.Messages)
+	}
+	// Model a route for the stranger whose ordinary view still has a different
+	// active row. Opening the folder hides that row from the snapshot.
+	if _, err := page.Eval(`(target) => history.replaceState(null, '', '?openUid='+target)`, stranger); err != nil {
+		t.Fatal(err)
+	}
+	ordinary, err := read()
+	if err != nil || ordinary.Peer != peer || historyFailureScope(&c, stranger, read) != failureAccount {
+		t.Fatalf("fixture needs a conflicting ordinary peer: %+v %v", ordinary, err)
+	}
+	if got := strangerAction(page, &c, "open", "").State; got != "opened" {
+		t.Fatalf("could not open fixture folder: %s", got)
+	}
+	folder, err := read()
+	if err != nil || folder.Peer != "" || historyFailureScope(&c, stranger, read) != failureAccount {
+		t.Fatalf("hidden ordinary peer changed failure scope: %+v %v", folder, err)
 	}
 }

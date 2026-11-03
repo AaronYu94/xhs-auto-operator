@@ -489,8 +489,8 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (s
 }
 
 // A fresh account observation and the selected thread, or a trusted exact
-// openUid route with no conflicting thread, localizes a failed attempt. The
-// route alone is never enough to verify a thread or promote observations.
+// openUid route with no conflicting thread in the ordinary view, localizes a
+// failed attempt. The route alone cannot verify a thread or promote observations.
 func historyFailureScope(state *cache, peer string, read func() (snapshot, error)) failureScope {
 	s, err := read()
 	status, _ := s.sessionFailure()
@@ -646,6 +646,8 @@ const snapshotJS = `() => {
  const text=e=>(e?.textContent||'').trim();
  const visible=e=>!!e && e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0;
  const anyVisible=selector=>[...document.querySelectorAll(selector)].some(visible);
+ // The folder replaces ordinary rows, so an empty active list there cannot prove that the route is uncontested.
+ const folderView=anyVisible('.xhs-im-conv-list__stranger-header,.xhs-im-conv-list__back-btn');
  const active=document.querySelectorAll('.xhs-im-conv-item--active[data-conv-kind="c2c"]');
  const row=active.length===1?active[0]:null;
  const windows=document.querySelectorAll('.xhs-im-chat-window');
@@ -669,7 +671,7 @@ const snapshotJS = `() => {
   Error:anyVisible('.access-wrapper,.error-wrapper,.not-found-wrapper,.blocked-wrapper'),
   ChatReady:chat&&document.readyState==='complete',
   Own:trusted?[...document.querySelectorAll('a[href^="/user/profile/"]')].filter(a=>text(a)==='我').map(a=>new URL(a.href).pathname.replace(/\/$/,'').split('/').pop()):[],
-  RoutePeer:chat&&active.length===0?new URLSearchParams(location.search).get('openUid')||'':'',
+  RoutePeer:chat&&!folderView&&active.length===0?new URLSearchParams(location.search).get('openUid')||'':'',
   Peer:row?.getAttribute('data-conv-id')||'',Nickname:nick,Header:text(win?.querySelector('.xhs-im-chat-window__header-name')),
   Messages:messages,Top:!!list&&list.scrollTop<=1,Busy:!!win&&[...win.querySelectorAll('[class*="loading"],[aria-busy="true"]')].some(visible)
  });
