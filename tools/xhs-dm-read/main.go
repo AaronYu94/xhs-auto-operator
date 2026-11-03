@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -64,6 +65,8 @@ type cache struct {
 	PendingRecent          map[string]discoveryStamp `json:"pending_recent,omitempty"`
 	DiscoveredPeers        []string                  `json:"discovered_peers,omitempty"`
 	DiscoveryOffset        float64                   `json:"discovery_offset,omitempty"`
+	StrangerPeers          []string                  `json:"stranger_peer_ids,omitempty"`
+	StrangerOffset         int                       `json:"stranger_offset,omitempty"`
 	Baselines              map[string]int64          `json:"history_baselines,omitempty"`
 	LastReads              map[string]string         `json:"last_complete_reads,omitempty"`
 	NextPeer               string                    `json:"next_peer,omitempty"`
@@ -250,6 +253,10 @@ func main() {
 			}
 			return scanPeer(ctx, page, &state, peer)
 		}, time.Now, priority, window)
+	if len(targets) == 0 {
+		// Preserve fresh discovery status even when no thread can be attempted.
+		out.Coverage = coverageForPoll(out.Status, failurePeer, targets, []string{}, time.Now().UTC())
+	}
 	if out.Coverage != nil {
 		out.Coverage.Discovery = "partial_conversation_list"
 		out.Coverage.DiscoveryEvidence = discovered
@@ -389,11 +396,28 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (s
 		return
 	}
 	defer monitor.Stop()
-	page.MustNavigate("https://www.xiaohongshu.com/chat?openUid=" + url.QueryEscape(peer)).MustWaitLoad()
-	if !pause(ctx, 3*time.Second) {
-		reason = "conversation timeout"
-		return
+	openChat := func(query string) bool {
+		page.MustNavigate("https://www.xiaohongshu.com/chat" + query).MustWaitLoad()
+		return pause(ctx, 3*time.Second)
 	}
+	// A folder-backed candidate can be absent from the ordinary active list,
+	// even if openUid showed a chat window. Load the shared list with the
+	// history monitor active so it can observe the peer's StoreID range.
+	folderSelection := "unavailable"
+	if slices.Contains(state.StrangerPeers, peer) {
+		if !openChat("") {
+			reason = "conversation timeout"
+			return
+		}
+		folderSelection = selectStrangerPeer(ctx, page, state, peer)
+	}
+	if folderSelection == "unavailable" {
+		if !openChat("?openUid=" + url.QueryEscape(peer)) {
+			reason = "conversation timeout"
+			return
+		}
+	}
+	triedFolder := folderSelection == "selected"
 	seen := map[string]domMessage{}
 	for attempt := 0; attempt < 100; attempt++ {
 		s, e := readSnapshot(page)
@@ -405,10 +429,21 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (s
 			status, reason = failureStatus, detail
 			return
 		}
+		if folderSelection == "blocked" {
+			reason = "conversation folder account identity or access unverified"
+			return
+		}
 		if e = validateSnapshotIdentity(state, s, peer); e != nil {
 			reason = e.Error()
 			if len(s.Own) > 0 && !ownIdentity(state, s) {
 				return // positive conflicting account evidence
+			}
+			if !triedFolder && s.ChatReady && ownIdentity(state, s) {
+				triedFolder = true
+				folderSelection = selectStrangerPeer(ctx, page, state, peer)
+				if folderSelection == "blocked" {
+					continue // inspect blocker without reducing it to a peer-local timeout
+				}
 			}
 			if pause(ctx, 500*time.Millisecond) {
 				continue
@@ -728,13 +763,21 @@ func loadCache(path, account, sender string) (cache, error) {
 	if json.Unmarshal(raw, &c) != nil || (c.Version != 1 && c.Version != 2 && c.Version != 3) || c.AccountID != account || c.SenderUID != sender {
 		return c, errors.New("observation cache identity/schema mismatch")
 	}
-	if c.NextLane < 0 || c.NextLane > 2 || c.DiscoveryGeneration < 0 || len(c.DiscoveryStamps) > maxDiscoveredPeers || len(c.PendingRecent) > maxDiscoveredPeers || len(c.DiscoveredPeers) > maxDiscoveredPeers || c.DiscoveryOffset < 0 || c.DiscoveryOffset > 1e9 {
+	if c.NextLane < 0 || c.NextLane > 2 || c.DiscoveryGeneration < 0 || len(c.DiscoveryStamps) > maxDiscoveredPeers || len(c.PendingRecent) > maxDiscoveredPeers || len(c.DiscoveredPeers) > maxDiscoveredPeers || c.DiscoveryOffset < 0 || c.DiscoveryOffset > 1e9 || c.StrangerOffset < 0 || c.StrangerOffset > 1e9 || len(c.StrangerPeers) > len(c.DiscoveredPeers) {
 		return c, errors.New("invalid discovery cache")
 	}
+	discovered := map[string]bool{}
 	for _, peer := range c.DiscoveredPeers {
 		if !uidPattern.MatchString(peer) || peer == sender {
 			return c, errors.New("invalid discovery peer")
 		}
+		discovered[peer] = true
+	}
+	for _, peer := range c.StrangerPeers {
+		if !discovered[peer] {
+			return c, errors.New("invalid stranger folder candidate")
+		}
+		delete(discovered, peer)
 	}
 	for _, entries := range []map[string]discoveryStamp{c.DiscoveryStamps, c.PendingRecent} {
 		for peer, stamp := range entries {

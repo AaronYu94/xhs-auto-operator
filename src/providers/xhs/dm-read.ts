@@ -79,7 +79,7 @@ export function parseReaderOutput(output: string, exitCode: number | null, accou
   const coverage = r.coverage as XhsInboxCoverage | undefined;
   if (coverage && (!Array.isArray(coverage.requested_peer_ids) || !Array.isArray(coverage.checked_peer_ids) || !Array.isArray(coverage.failed_peer_ids)
     || (coverage.discovery !== undefined && coverage.discovery !== 'known_peers_only' && coverage.discovery !== 'partial_conversation_list')
-    || !timestamp(coverage.checked_at) || [...coverage.requested_peer_ids, ...coverage.checked_peer_ids, ...coverage.failed_peer_ids].some(p => !/^[a-f0-9]{24}$/.test(p))
+    || !timestamp(coverage.checked_at) || [...coverage.requested_peer_ids, ...coverage.checked_peer_ids, ...coverage.failed_peer_ids].some(p => !inboxUid(p))
     || new Set(coverage.requested_peer_ids).size !== coverage.requested_peer_ids.length
     || new Set([...coverage.checked_peer_ids, ...coverage.failed_peer_ids]).size !== coverage.checked_peer_ids.length + coverage.failed_peer_ids.length
     || [...coverage.checked_peer_ids, ...coverage.failed_peer_ids].some(p => !coverage.requested_peer_ids.includes(p))
@@ -87,10 +87,18 @@ export function parseReaderOutput(output: string, exitCode: number | null, accou
   if (coverage?.discovery === 'partial_conversation_list') {
     const evidence = coverage.discovery_evidence;
     if (!evidence || evidence.sender_user_id !== senderPlatformUserId || evidence.source !== 'browser_conversation_list'
-      || evidence.stranger_folder !== 'unverified' || !timestamp(evidence.checked_at) || Date.parse(evidence.checked_at) > Date.parse(coverage.checked_at)
+      || !['unverified', 'unavailable', 'empty', 'partial'].includes(evidence.stranger_folder)
+      || !timestamp(evidence.checked_at) || Date.parse(evidence.checked_at) > Date.parse(coverage.checked_at)
       || !Array.isArray(evidence.peer_ids) || evidence.peer_ids.length > 5000 || new Set(evidence.peer_ids).size !== evidence.peer_ids.length
-      || evidence.peer_ids.some(peer => !/^[a-f0-9]{24}$/.test(peer) || peer === senderPlatformUserId || !coverage.requested_peer_ids.includes(peer))) {
+      || evidence.peer_ids.some(peer => !inboxUid(peer) || peer === senderPlatformUserId || !coverage.requested_peer_ids.includes(peer))) {
       return failed('Inbox reader returned invalid discovery evidence');
+    }
+    const folderPeers = evidence.stranger_peer_ids;
+    const candidates = new Set(evidence.peer_ids);
+    if (evidence.stranger_folder === 'unverified' ? folderPeers !== undefined
+      : !Array.isArray(folderPeers) || folderPeers.length > candidates.size
+        || new Set(folderPeers).size !== folderPeers.length || folderPeers.some(peer => !candidates.has(peer))) {
+      return failed('Inbox reader returned invalid stranger folder evidence');
     }
   } else if (coverage?.discovery_evidence !== undefined) return failed('Inbox reader returned unexpected discovery evidence');
   if (coverage?.peer_checked_at !== undefined) {

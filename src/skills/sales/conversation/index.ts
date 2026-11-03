@@ -1088,6 +1088,20 @@ export async function pollInbox(ctx: AppContext, accountId: string, options: { r
   return run;
 }
 
+function auditInboxPoll(ctx: AppContext, accountId: string, coverage: XhsInboxResult['coverage'], fetched: number, processed: number, failures: number): void {
+  ctx.audit.event({
+    actor: AGENT_ACTOR,
+    action: 'inbox.polled',
+    entity_type: 'xhs_account',
+    entity_id: accountId,
+    details: { fetched, processed, failures, ...(coverage ? {
+      discovery: coverage.discovery, requested_peers: coverage.requested_peer_ids.length,
+      checked_peers: coverage.checked_peer_ids.length, failed_peers: coverage.failed_peer_ids.length,
+      stranger_folder: coverage.discovery_evidence?.stranger_folder,
+    } : {}) },
+  });
+}
+
 async function pollInboxBatch(ctx: AppContext, account: XhsAccount): Promise<InboxPollResult> {
   holdInboxUntilCompleteRead(ctx, account.id);
   const checkpoint = ctx.db.get<{ last_message_at: string }>(
@@ -1100,9 +1114,11 @@ async function pollInboxBatch(ctx: AppContext, account: XhsAccount): Promise<Inb
   if (!res.ok) {
     const reason = res.failure_kind === 'session_challenge' ? 'challenge' : res.status === 'REQUIRES_AUTH' ? 'requires_auth' : 'read_failed';
     ctx.db.tx(() => {
-      recordInboxPollFailure(ctx, account.id, res.status, reason, Boolean(res.coverage) && reason === 'read_failed');
-      if (res.coverage && reason === 'read_failed') recordInboxCoverage(ctx, account.id, res.coverage);
+      const scopedFailure = reason === 'read_failed' && Boolean(res.coverage?.failed_peer_ids.length);
+      recordInboxPollFailure(ctx, account.id, res.status, reason, scopedFailure);
+      if (res.coverage && scopedFailure) recordInboxCoverage(ctx, account.id, res.coverage);
       else invalidateInboxPeers(ctx, account.id);
+      if (res.coverage?.discovery_evidence && reason === 'read_failed') auditInboxPoll(ctx, account.id, res.coverage, 0, 0, 0);
     });
     return { status: res.status, processed: 0, reason: inboxPollReason(reason), ...(res.coverage ? { coverage: res.coverage } : {}) };
   }
@@ -1167,19 +1183,10 @@ async function pollInboxBatch(ctx: AppContext, account: XhsAccount): Promise<Inb
         account.id, res.seed_replay.sender_user_id, peer, at);
       }
     }
-    ctx.audit.event({
-      actor: AGENT_ACTOR,
-      action: 'inbox.polled',
-      entity_type: 'xhs_account',
-      entity_id: account.id,
-      details: { fetched: messages.length, processed, failures, ...(res.coverage ? {
-        discovery: res.coverage.discovery, requested_peers: res.coverage.requested_peer_ids.length,
-        checked_peers: res.coverage.checked_peer_ids.length, failed_peers: res.coverage.failed_peer_ids.length,
-      } : {}) },
-    });
+    auditInboxPoll(ctx, account.id, res.coverage, messages.length, processed, failures);
   });
   if (failures > 0 && !res.coverage) return { status: 'UNAVAILABLE', processed, reason: inboxPollReason('ingest_failed') };
-  const scope = res.coverage?.discovery === 'partial_conversation_list' ? '（包含会话列表中新发现的客户；列表分页及陌生人文件夹未核查完整）'
+  const scope = res.coverage?.discovery === 'partial_conversation_list' ? '（收件箱仅检查了部分范围）'
     : res.coverage?.discovery === 'known_peers_only' ? '（仅已知客户，未核查完整收件箱）' : '';
   return { status: 'AVAILABLE', processed, reason: `处理${processed}条新私信${scope}`, ...(res.coverage ? { coverage: res.coverage } : {}) };
 }

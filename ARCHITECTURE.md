@@ -1567,28 +1567,36 @@ earliest account retry time, with scope explicitly limited to known customers.
 
 The live reader discovers candidates independently of CRM leads on the trusted `/chat` page. It observes
 only normal fresh browser responses from the captured `/api/im/web/v3/chats` and
-`/api/sns/v1/im/web/get_recent_chats` paths and the captured c2c conversation rows. Chats rows must bind
+`/api/sns/v1/im/web/get_recent_chats` paths and rendered c2c conversation rows. Chats rows must bind
 `user_id` to the fresh sender; recent-chat rows must explicitly exclude groups. Own-page identity and
 absence of login/challenge/error blockers are rechecked before candidates persist. Candidate IDs alone
 never prove incoming messages: the unchanged selected-peer/header/direction and complete StoreID history
-checks must succeed before ingestion or peer freshness release. No private API requests or guessed
-stranger-folder controls are introduced.
+checks must succeed before ingestion or peer freshness release.
 
-Discovery is bounded to twelve seconds/four scroll steps per call. The reader finds the actual scrollable
-ancestor of observed conversation rows and saves its scroll offset, discovered candidate set (up to 5,000),
-and fair read cursor in the private account/sender-bound cache. A stalled scroll resets the traversal;
-it never establishes terminal coverage. Each read still attempts at most three peers with independent
-15-second deadlines, advancing even on peer failures. Captured `next_ts`, `page`, `total` and `display_more`
-are not used as unproven terminal/pagination semantics. Virtualized or changing lists and the candidate cap
-remain partial discovery; this cannot promise every conversation or a separate stranger folder is covered.
+Discovery is bounded to twelve seconds per call, with four ordinary scroll steps and a separate sample of
+at most 256 rendered stranger-folder rows. The public web client groups some stranger conversations behind
+the `__stranger_folder__` entry and exposes a heading and back control. When the entry is available, the reader
+opens it, validates the visible folder, samples its c2c rows, and returns to the ordinary view. The folder
+renders the current shared chat list's strangers and has no separate pager in the observed client. Its entry
+can be absent when the client places strangers in the ordinary list. The private account/sender-bound cache
+persists separate ordinary scroll and folder row offsets, up to 5,000 total candidates, and the fair read
+cursor. Scroll stalls and folder cursor resets are traversal decisions. Loaded rows and captured pagination
+fields never prove terminal coverage. Each read attempts at most three threads with independent 15-second
+deadlines. A folder-backed thread loads the shared list with the history monitor active and prefers the
+exact c2c folder row, with the normal `openUid` route available if the peer moved. If the route fails to
+bind a thread, the exact folder row can provide the selected-thread DOM evidence.
 
 `XhsInboxCoverage.discovery='partial_conversation_list'` carries `discovery_evidence` with the sender,
-candidate peer IDs, `source:'browser_conversation_list'`, the fresh account check timestamp and
-`stranger_folder:'unverified'`. Candidates can include durable earlier list observations from this account;
-only `checked_peer_ids`/`peer_checked_at` mean freshly completed individual history. Both local helper and
-privileged-agent transports preserve and validate this evidence. Unknown result peers absent from the union
-of configured seeds and discovery evidence fail closed. A discovery with no candidates is unavailable,
-not a successful empty/full inbox. The console and poll summary disclose partial list/folder coverage.
+candidate peer IDs, `source:'browser_conversation_list'`, and the fresh account check timestamp.
+`stranger_folder` reports `partial` for a sampled folder view, `empty` for the displayed
+`暂无陌生人消息` state, or `unavailable` when the entry or usable folder view could not be obtained.
+Legacy evidence remains `unverified`. New evidence includes `stranger_peer_ids`, the durable subset of
+candidates observed inside the folder. This subset can retain earlier observations when the current view
+is empty or unavailable. The provider validates the subset, timestamps and sender on both transports.
+Only `checked_peer_ids`/`peer_checked_at` mean freshly completed individual history. Unknown result peers
+must be in the union of configured seeds and discovery evidence. With no candidates the read returns
+unavailable, with discovery status only and no completed threads. The console shows the latest recorded
+folder view separately from successful thread reads.
 
 The captured history response's numeric `created_at` is used only for integer epoch seconds or milliseconds
 in disjoint plausible ranges from 2013 through the current verified observation. Fractional, quoted,

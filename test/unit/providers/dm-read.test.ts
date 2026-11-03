@@ -135,3 +135,33 @@ test('priority seeds must stay inside known scope before helper execution', asyn
     peerPlatformUserIds: [peer], priorityPeerPlatformUserIds: ['d'.repeat(24)], since: null, timeoutMs: 100 });
   assert.ok(!result.ok && /priority/.test(result.reason));
 });
+
+test('folder provenance stays within account-bound discovery scope in every reported folder state', () => {
+  const discovered = 'c'.repeat(24);
+  const evidence = { sender_user_id: sender, peer_ids: [discovered], source: 'browser_conversation_list',
+    checked_at: message.sent_at, stranger_folder: 'partial', stranger_peer_ids: [discovered] };
+  const coverage = { discovery: 'partial_conversation_list', discovery_evidence: evidence, requested_peer_ids: [peer, discovered],
+    checked_peer_ids: [], failed_peer_ids: [discovered], checked_at: message.sent_at };
+  const envelope = { version: 1, account_id: account, sender_user_id: sender, status: 'unavailable', reason: 'no complete history', coverage };
+  const parse = (discovery_evidence: unknown) => parseReaderOutput(JSON.stringify({ ...envelope,
+    coverage: { ...coverage, discovery_evidence } }), 0, account, sender);
+  for (const state of ['partial', 'empty', 'unavailable']) {
+    const valid = { ...evidence, stranger_folder: state };
+    const parsed = parse(valid);
+    assert.deepEqual(parsed.coverage?.discovery_evidence, valid, 'retained folder candidates survive temporary empty/missing views');
+    assert.deepEqual(validateReaderScope(parsed, [peer], sender), parsed);
+  }
+  for (const invalid of [null, undefined, [peer], [sender], [discovered, discovered], [Array(24).fill('c')], ['d'.repeat(24)]]) {
+    assert.equal(parse({ ...evidence, stranger_peer_ids: invalid }).coverage, undefined);
+  }
+  assert.equal(parse({ ...evidence, stranger_folder: 'unverified' }).coverage, undefined);
+
+  const observedEmpty = parseReaderOutput(JSON.stringify({ ...envelope, coverage: {
+    ...coverage, requested_peer_ids: [], failed_peer_ids: [], discovery_evidence: {
+      ...evidence, peer_ids: [], stranger_peer_ids: [], stranger_folder: 'empty',
+    },
+  } }), 0, account, sender);
+  assert.equal(observedEmpty.ok, false, 'an empty folder view cannot make an inbox read successful');
+  assert.equal(observedEmpty.coverage?.discovery_evidence?.stranger_folder, 'empty');
+  assert.deepEqual(validateReaderScope(observedEmpty, [], sender), observedEmpty);
+});

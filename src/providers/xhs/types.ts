@@ -134,6 +134,8 @@ export interface XhsEngagement {
   shares: number;
 }
 
+export type XhsStrangerFolderStatus = 'unverified' | 'unavailable' | 'empty' | 'partial';
+
 export interface XhsInboxCoverage {
   /** The live connector cannot prove full inbox or stranger-folder discovery. */
   discovery?: 'known_peers_only' | 'partial_conversation_list';
@@ -143,8 +145,15 @@ export interface XhsInboxCoverage {
     peer_ids: string[];
     source: 'browser_conversation_list';
     checked_at: string;
-    stranger_folder: 'unverified';
-  };
+  } & (
+    | { stranger_folder: 'unverified'; stranger_peer_ids?: never }
+    | {
+      /** Status of the latest folder view. Empty describes the displayed state only. */
+      stranger_folder: Exclude<XhsStrangerFolderStatus, 'unverified'>;
+      /** Durable candidates seen inside the folder, as a subset of peer_ids. */
+      stranger_peer_ids: string[];
+    }
+  );
   requested_peer_ids: string[];
   checked_peer_ids: string[];
   failed_peer_ids: string[];

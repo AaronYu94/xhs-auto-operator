@@ -22,6 +22,7 @@ type discoveryEvidence struct {
 	Source         string   `json:"source"`
 	CheckedAt      string   `json:"checked_at"`
 	StrangerFolder string   `json:"stranger_folder"`
+	StrangerPeers  []string `json:"stranger_peer_ids"`
 }
 
 const maxDiscoveredPeers = 5000
@@ -155,7 +156,7 @@ func (m *discoveryMonitor) candidates() []string {
 }
 
 // Uses only the observed c2c rows. Finds their actual scrolling ancestor by
-// geometry; no invented pagination API or guessed stranger-folder selector.
+// geometry. The separate stranger folder has its own rendered surface.
 // No movement is a traversal reset, NEVER a full-inbox terminal marker.
 const discoveryJS = `(offset) => {
  const rows=[...document.querySelectorAll('.xhs-im-conv-item[data-conv-kind="c2c"]')];
@@ -232,6 +233,18 @@ func discoverPeers(ctx context.Context, page *rod.Page, state *cache, cpath stri
 		return "unavailable", "conversation list malformed", nil
 	}
 	candidates = append(candidates, finalPeers...)
+	strangers, restored := discoverStrangerFolder(ctx, page, state)
+	s, e = readSnapshot(page)
+	if e != nil {
+		return "unavailable", "conversation discovery identity unavailable", nil
+	}
+	if status, reason := s.sessionFailure(); status != "" {
+		return status, reason, nil
+	}
+	if !restored || !s.ChatReady || !ownIdentity(state, s) {
+		return "unavailable", "conversation list or account identity could not be restored", nil
+	}
+	candidates = append(candidates, strangers.Peers...)
 	candidates = append(candidates, monitor.candidates()...)
 	monitor.mu.Lock()
 	stamps := map[string]discoveryStamp{}
@@ -240,10 +253,33 @@ func discoverPeers(ctx context.Context, page *rod.Page, state *cache, cpath stri
 	}
 	monitor.mu.Unlock()
 	mergeDiscoveryEvidence(state, candidates, stamps)
+	retainStrangerDiscovery(state, strangers)
 	if e := saveCache(cpath, *state); e != nil {
 		return "unavailable", "discovery cache write failed", nil
 	}
-	return "ok", "", &discoveryEvidence{state.SenderUID, state.DiscoveredPeers, "browser_conversation_list", time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), "unverified"}
+	return "ok", "", &discoveryEvidence{
+		Sender: state.SenderUID, Peers: state.DiscoveredPeers, Source: "browser_conversation_list",
+		CheckedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), StrangerFolder: strangers.State, StrangerPeers: state.StrangerPeers,
+	}
+}
+
+func retainStrangerDiscovery(state *cache, view strangerView) {
+	if view.State == "partial" || view.State == "empty" {
+		state.StrangerOffset = view.Next
+	}
+	folder := map[string]bool{}
+	for _, peers := range [][]string{state.StrangerPeers, view.Peers} {
+		for _, peer := range peers {
+			folder[peer] = true
+		}
+	}
+	// Keep folder provenance only for candidates retained within the shared cap.
+	state.StrangerPeers = []string{}
+	for _, peer := range state.DiscoveredPeers {
+		if folder[peer] {
+			state.StrangerPeers = append(state.StrangerPeers, peer)
+		}
+	}
 }
 func mergeDiscovered(state *cache, candidates []string) {
 	mergeDiscoveryEvidence(state, candidates, nil)

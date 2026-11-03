@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { McpXhsProvider } from '../../../src/providers/xhs/mcp-provider.ts';
-import { recordInboxPollFailure } from '../../../src/skills/sales/conversation/inbox-health.ts';
+import { pollInbox } from '../../../src/skills/sales/conversation/index.ts';
+import { inboxPollHealth, recordInboxPollFailure } from '../../../src/skills/sales/conversation/inbox-health.ts';
 import { startAccountInstance } from '../../../src/skills/operations/account-sessions/index.ts';
 import { accountsPage } from '../../../src/server/pages/accounts.ts';
 import type { PageEnv } from '../../../src/server/pages/shell.ts';
@@ -220,4 +221,35 @@ it('discloses partial list coverage without claiming any new customers or strang
   assert.match(disclosure, /上次记录覆盖部分会话列表.*陌生人文件夹仍未核查/);
   assert.doesNotMatch(disclosure, /新发现的客户|只检查已知客户|收件箱已同步/);
   ctx.db.close();
+});
+
+it('shows observed folder views separately from history and keeps the account hold when no peer was checked', async () => {
+  const { ctx, dealerId } = ctxFor('pool');
+  try {
+    const account = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId })[0]!;
+    ctx.db.table('xhs_accounts').update(account.id, { status: 'active', duties: ['sales'] });
+    const oldPeer = 'a'.repeat(24);
+    ctx.db.run('INSERT INTO inbox_peer_health(account_id,peer_id,last_success_at,needs_complete_read) VALUES (?,?,?,0)', account.id, oldPeer, ctx.clock.iso());
+    let folder: 'empty' | 'unavailable' | 'partial' = 'empty';
+    ctx.xhs.listInboundMessages = async () => ({
+      ok: false, status: 'UNAVAILABLE', reason: 'unverified history', coverage: {
+        discovery: 'partial_conversation_list', requested_peer_ids: [], checked_peer_ids: [], failed_peer_ids: [], checked_at: ctx.clock.iso(),
+        discovery_evidence: { sender_user_id: 'b'.repeat(24), source: 'browser_conversation_list', checked_at: ctx.clock.iso(),
+          stranger_folder: folder, stranger_peer_ids: [], peer_ids: [] },
+      },
+    });
+    for (const [state, copy] of [
+      ['empty', /陌生人文件夹当时显示为空/],
+      ['unavailable', /上次未能检查陌生人文件夹/],
+      ['partial', /上次打开了陌生人文件夹，并查看了部分列表/],
+    ] as const) {
+      folder = state;
+      assert.equal((await pollInbox(ctx, account.id)).status, 'UNAVAILABLE');
+      const disclosure = render(ctx, dealerId, true).match(/<details class="acct-voice"><summary class="tiny muted">私信读取记录<\/summary>(.*?)<\/details>/)?.[1] ?? '';
+      assert.match(disclosure, copy);
+      assert.doesNotMatch(disclosure, /收件箱已同步|没有陌生人消息|新发现的客户/);
+      assert.equal(inboxPollHealth(ctx, account.id)?.needs_complete_read, 1);
+      assert.equal(ctx.db.get<{ needs_complete_read: number }>('SELECT needs_complete_read FROM inbox_peer_health WHERE account_id=? AND peer_id=?', account.id, oldPeer)?.needs_complete_read, 1);
+    }
+  } finally { ctx.db.close(); }
 });

@@ -35,7 +35,9 @@ factual and compliant (spec §13):
   happened (`lead_created`, `stage:REPLIED`, `contact_suppressed`, `contact_acquired`, `appointment_proposed`,
   `sales_qualified`, `handoff:<reason>`, `reply_drafted`, `reply_sent`, `duplicate_ignored`).
 - `approveReply` / `markReplySentManually` → the updated `ConversationMessage`.
-- `pollInbox` → `{status, processed, reason, deferred?}`; `ingestJuguangLeads` → `{created, updated, suppressed_skipped, rejected}`.
+- `pollInbox` → `{status, processed, reason, deferred?, coverage?}`; `ingestJuguangLeads` → `{created, updated, suppressed_skipped, rejected}`.
+  Live coverage separates discovery (including the rendered stranger-folder view) from individual completed
+  history reads. A discovery-only result keeps the account hold and is recorded for the console.
 - Rows: `conversations`, `conversation_messages` (inbound `received`; outbound `draft` → `sent` | `sent_manually` with `sent_by`),
   lead signals/stage/contact, appointments; `agent_decisions` of type `conversation_reply` for every processed inbound message
   (inputs, intent evidence with verbatim quotes, draft text, FactRefs, verification result, auto-send outcome);
