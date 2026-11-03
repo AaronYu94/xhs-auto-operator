@@ -178,17 +178,32 @@ ${LEAD_FILTERS_JS}
   });
   const workspace = document.querySelector('.account-workspace');
   if (!workspace) return;
-  const authTimer = setInterval(async () => {
-    if (document.hidden || document.querySelector('#modal,dialog[open],[data-busy="1"]') || document.activeElement?.matches('input,textarea,select') || document.querySelector('#account-search')?.value || [...document.querySelectorAll('#account-state,#account-type')].some(select => select.selectedIndex > 0)) return;
+  const authStateKey = (rows, now) => JSON.stringify(rows.map(([id,state,checked]) => {
+    const elapsed = now - Date.parse(checked);
+    return [id,state,!checked ? 'unchecked' : Number.isFinite(elapsed) && elapsed >= 0 && elapsed <= 900000 ? 'recent' : 'stale'];
+  }));
+  const initialAuthKey = authStateKey(JSON.parse(workspace.dataset.authSnapshot), Number(workspace.dataset.authRenderedAt) || Date.now());
+  let authBusy = false;
+  async function pollAccountState() {
+    if (authBusy || document.hidden || document.querySelector('#modal,dialog[open],[data-busy="1"]') || document.activeElement?.matches('input,textarea,select') || document.querySelector('#account-search')?.value || [...document.querySelectorAll('#account-state,#account-type')].some(select => select.selectedIndex > 0)) return;
+    authBusy = true;
     try {
       const response = await fetch('/api/accounts?dealer=' + encodeURIComponent(workspace.dataset.dealer), {signal:AbortSignal.timeout(15000)});
       if (!response.ok) return;
       const data = await response.json();
-      const snapshot = JSON.stringify(data.sessions.map(s => [s.account_id,s.auth_state,s.auth_checked_at]));
-      if (snapshot !== workspace.dataset.authSnapshot) location.reload();
-    } catch {}
-  }, 30000);
-  addEventListener('pagehide', () => clearInterval(authTimer), {once:true});
+      const snapshot = authStateKey(data.sessions.map(s => [s.account_id,s.auth_state,s.auth_checked_at]),Date.now());
+      const previous = initialAuthKey;
+      let notice = document.querySelector('[data-account-update]');
+      if (snapshot !== previous && !notice) {
+        notice = document.createElement('p'); notice.className = 'small muted'; notice.dataset.accountUpdate = ''; notice.setAttribute('role','status');
+        notice.append(document.createTextNode('账号连接状态已更新。'));
+        const link = document.createElement('button'); link.type = 'button'; link.className = 'btn btn-ghost btn-sm'; link.textContent = '查看最新状态'; link.addEventListener('click',()=>location.reload()); notice.append(link); workspace.insertAdjacentElement('beforebegin',notice); syncMode();
+      } else if (snapshot === previous) notice?.remove();
+    } catch {} finally { authBusy = false; }
+  }
+  let authTimer = setInterval(pollAccountState,30000);
+  addEventListener('pagehide', () => clearInterval(authTimer));
+  addEventListener('pageshow', event => { if (event.persisted) { clearInterval(authTimer); authTimer = setInterval(pollAccountState,30000); } });
   const inspector = workspace.querySelector('.account-inspector');
   const panels = [...workspace.querySelectorAll('[data-account-panel]')];
   const rows = [...workspace.querySelectorAll('[data-account-row]')];
@@ -197,7 +212,7 @@ ${LEAD_FILTERS_JS}
   let selected = null;
   function syncMode() {
     const modal = !inspector.hidden && media.matches;
-    for (const node of document.querySelectorAll('.account-register,.topbar,.sidebar,.workspace-status,.content > :not(.account-workspace),.account-add')) {
+    for (const node of document.querySelectorAll('.account-register,.topbar,.sidebar,.workspace-status,.content > :not(.account-workspace),.account-add,[data-account-update]')) {
       // The shared business-page wrapper may contain the inspector: never inert the dialog's ancestors.
       if (node.contains(inspector)) {
         if (node.hasAttribute('data-account-inert')) { node.inert = node.dataset.accountInert === 'true'; delete node.dataset.accountInert; }

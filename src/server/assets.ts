@@ -1,3 +1,4 @@
+import { RUN_PROGRESS_JS } from './run-progress-js.ts';
 import { CONTACT_RESULTS_CSS, CONTACT_RESULTS_JS } from './contact-results-assets.ts';
 import { KNOWLEDGE_CSS, KNOWLEDGE_JS } from './knowledge-assets.ts';
 import { GOAL_PREVIEW_JS } from './goal-preview-js.ts';
@@ -1138,9 +1139,6 @@ export const CONSOLE_JS = `(() => {
     });
   }
   setInterval(tickSince, 30000);
-  // Live progress: pages that show running work reload themselves until the work is done.
-  const auto = document.querySelector('[data-autorefresh]');
-  if (auto) setTimeout(() => { if (!document.getElementById('modal')) location.reload(); }, Number(auto.dataset.autorefresh) || 5000);
   function closeBtn(label) { return el('button', { class: 'btn btn-ghost', 'data-action': 'close-modal', type: 'button' }, label || '关闭'); }
   async function qrLogin(btn) {
     const card = modal();
@@ -1288,7 +1286,7 @@ export const CONSOLE_JS = `(() => {
     finally { button.disabled = false; }
   });
 })();
-` + KNOWLEDGE_JS + GOAL_PREVIEW_JS + WORKSPACE_JS + CONVERSATION_JS + CONTACT_RESULTS_JS + CONTENT_MEDIA_JS + ACCOUNT_ONBOARDING_JS + WORKERS_JS;
+` + KNOWLEDGE_JS + GOAL_PREVIEW_JS + WORKSPACE_JS + CONVERSATION_JS + CONTACT_RESULTS_JS + CONTENT_MEDIA_JS + ACCOUNT_ONBOARDING_JS + WORKERS_JS + RUN_PROGRESS_JS;
 
 /** Content hash appended to asset URLs: a changed stylesheet or script is never served from a stale browser cache. */
 export const ASSET_VERSION = createHash('sha256').update(CONSOLE_CSS).update(CONSOLE_JS).update(SITE_CSS).update(SITE_JS).digest('hex').slice(0, 10);

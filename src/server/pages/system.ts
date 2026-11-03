@@ -425,7 +425,7 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
     run.workflow !== 'worker_manual_task' && view.running ? `<button class="btn btn-danger" data-action="call" data-url="/api/workflow-runs/${esc(run.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-confirm="确认取消这个任务？再点一次" data-success="已请求取消">取消任务</button>` : '',
   ].join('');
   const segments = view.steps.map((st) => `<span class="run-seg is-${st.state}" title="${esc(`${st.title}：${STEP_STATE_LABEL[st.state]}`)}"></span>`).join('');
-  const summary = `<section class="st-card run-summary is-${view.tone}"${view.running ? ' data-autorefresh="5000"' : ''}>
+  const summary = `<section class="st-card run-summary is-${view.tone}" data-run-region="summary">
   <div class="run-head">
     ${rovi(view.running ? 'working' : view.tone === 'ok' ? 'success' : view.tone === 'bad' || view.tone === 'warn' ? 'alert' : 'idle', { cls: 'rv-run-pet', still: !view.running })}
     <div class="run-head-text">
@@ -439,8 +439,8 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
     ${actions ? `<div class="run-actions">${actions}</div>` : ''}
   </div>
   <div class="run-progress" role="progressbar" aria-label="任务进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${esc(view.percent)}">${segments}</div>
-  <p class="run-progress-text"><b class="num">${esc(view.done)}</b> / ${esc(view.total)} 步完成${view.skipped ? `，跳过 ${esc(view.skipped)} 步` : ''}${view.running ? `<span class="num">进度 ${esc(view.percent)}%</span><span class="run-live">页面每 5 秒自动更新</span>` : ''}</p>
-  ${view.advice ? `<details><summary>原因与处理建议</summary><div class="banner banner-${view.tone === 'bad' ? 'red' : 'amber'}">${esc(view.advice)}</div></details>` : ''}
+  <p class="run-progress-text"><b class="num">${esc(view.done)}</b> / ${esc(view.total)} 步完成${view.skipped ? `，跳过 ${esc(view.skipped)} 步` : ''}${view.running ? `<span class="num">进度 ${esc(view.percent)}%</span><span class="run-live">进度自动更新，不打断浏览</span>` : ''}</p>
+  ${view.advice ? `<details data-run-disclosure="advice"><summary>原因与处理建议</summary><div class="banner banner-${view.tone === 'bad' ? 'red' : 'amber'}">${esc(view.advice)}</div></details>` : ''}
 </section>`;
 
   const timeline = `<ol class="run-steps">${view.steps
@@ -460,15 +460,15 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
     `<span class="small">${esc(s.started_at ? fmtTime(s.started_at, tz) : '未开始')}${s.attempts > 1 ? ` · 试了 ${esc(s.attempts)} 次` : ''}</span>`,
     `<span class="tiny muted">${esc(humanProblem(s.error) ?? '')}</span>`,
   ]);
-  const tech = `<details class="tech-details"><summary>每一步的执行记录</summary>
+  const tech = `<details class="tech-details" data-run-disclosure="records"><summary>每一步的执行记录</summary>
   <p class="small muted">${esc(view.trigger)} · 状态 ${pill(view.outcome_label, 'neutral')}</p>
-  ${run.error ? `<p class="small">${esc(humanProblem(run.error) ?? '')}</p>` : ''}
+  <p class="small"${run.error ? '' : ' hidden'}>${esc(humanProblem(run.error) ?? '')}</p>
   ${table(['步骤', '执行者', '状态', '时间', '说明'], techRows, { compact: true, empty: '没有步骤记录' })}
 </details>`;
 
-  const body = `${summary}
-<section class="st-section run-section"><div class="section-head"><h2 class="section-title">步骤</h2><a class="st-link" href="${esc(backHref)}">返回任务列表</a></div><details><summary>查看步骤</summary>${timeline}</details></section>
-${tech}`;
+  const body = `<div data-run-progress="${esc(run.id)}" data-running="${view.running}"><p class="small muted" data-run-sync-status role="status"></p>${summary}
+<section class="st-section run-section" data-run-region="steps"><div class="section-head"><h2 class="section-title">步骤</h2><a class="st-link" href="${esc(backHref)}">返回任务列表</a></div><details data-run-disclosure="steps"><summary>查看步骤</summary>${timeline}</details></section>
+<div data-run-region="records">${tech}</div></div>`;
   return renderPage(env, rc, {
     title: '任务进度',
     active: 'system',
