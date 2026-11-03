@@ -60,13 +60,14 @@ type cache struct {
 }
 type domMessage struct{ ID, Content, Direction string }
 type snapshot struct {
-	Login                  bool
-	Own                    []string
-	Peer, Nickname, Header string
-	RoutePeer              string
-	Messages               []domMessage
-	Top                    bool
-	Busy                   bool
+	Login, Challenge, Error bool
+	ChatReady               bool
+	Own                     []string
+	Peer, Nickname, Header  string
+	RoutePeer               string
+	Messages                []domMessage
+	Top                     bool
+	Busy                    bool
 }
 
 var uidPattern = regexp.MustCompile(`^[0-9a-f]{24}$`)
@@ -154,10 +155,11 @@ func main() {
 			return
 		}
 		s, e := readSnapshot(page)
-		if e == nil && s.Login && len(s.Own) == 0 {
-			out.Status = "requires_auth"
-			out.Reason = "login required"
-			return
+		if e == nil {
+			if status, reason := s.sessionFailure(); status != "" {
+				out.Status, out.Reason = status, reason
+				return
+			}
 		}
 		// No verified terminal marker exists for conversation-list pagination or the
 		// stranger folder. Never report a partial list as a successful empty inbox.
@@ -282,9 +284,8 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (s
 			reason = "could not read inbox DOM"
 			return
 		}
-		if s.Login && len(s.Own) == 0 {
-			status = "requires_auth"
-			reason = "login required"
+		if failureStatus, detail := s.sessionFailure(); failureStatus != "" {
+			status, reason = failureStatus, detail
 			return
 		}
 		if e = validateSnapshotIdentity(state, s, peer); e != nil {
@@ -337,7 +338,8 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (s
 // route alone is never enough to verify a thread or promote observations.
 func historyFailureScope(state *cache, peer string, read func() (snapshot, error)) failureScope {
 	s, err := read()
-	if err != nil || s.Login || !ownIdentity(state, s) {
+	status, _ := s.sessionFailure()
+	if err != nil || status != "" || !ownIdentity(state, s) {
 		return failureAccount
 	}
 	if validateSnapshotIdentity(state, s, peer) == nil || (s.Peer == "" && s.RoutePeer == peer) {
@@ -349,6 +351,9 @@ func historyFailureScope(state *cache, peer string, read func() (snapshot, error
 // Promotion time is the durable first verified observation, never an earlier
 // incomplete scan time that might precede a successfully advanced watermark.
 func promoteHistory(state *cache, s snapshot, seen map[string]domMessage, h historySnapshot, peer string, now time.Time) (bool, error) {
+	if status, reason := s.sessionFailure(); status != "" {
+		return false, errors.New(reason)
+	}
 	if err := validateSnapshotIdentity(state, s, peer); err != nil {
 		return false, err
 	}
@@ -462,8 +467,9 @@ func pause(ctx context.Context, d time.Duration) bool {
 }
 
 const snapshotJS = `() => {
- const q=s=>document.querySelector(s), text=e=>(e?.textContent||'').trim();
+ const text=e=>(e?.textContent||'').trim();
  const visible=e=>!!e && e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0;
+ const anyVisible=selector=>[...document.querySelectorAll(selector)].some(visible);
  const active=document.querySelectorAll('.xhs-im-conv-item--active[data-conv-kind="c2c"]');
  const row=active.length===1?active[0]:null;
  const windows=document.querySelectorAll('.xhs-im-chat-window');
@@ -481,7 +487,16 @@ const snapshotJS = `() => {
   return {ID:el.getAttribute('data-message-id')||'',Content:el.querySelector('.xhs-im-bubble__text')?.textContent||'',Direction:right&&mine?'outgoing':verifiedIncoming&&!right&&!mine&&peerAvatar?'incoming':'unknown'};
  });
  const trusted=location.origin==='https://www.xiaohongshu.com',chat=trusted&&location.pathname==='/chat';
- return JSON.stringify({Login:chat&&document.readyState==='complete'&&visible(q('.login-container'))&&!visible(q('.captcha-modal-content'))&&!visible(q('.access-wrapper,.error-wrapper,.not-found-wrapper,.blocked-wrapper')),Own:trusted?[...document.querySelectorAll('a[href^="/user/profile/"]')].filter(a=>text(a)==='我').map(a=>new URL(a.href).pathname.replace(/\/$/,'').split('/').pop()):[],RoutePeer:chat&&active.length===0?new URLSearchParams(location.search).get('openUid')||'':'',Peer:row?.getAttribute('data-conv-id')||'',Nickname:nick,Header:text(win?.querySelector('.xhs-im-chat-window__header-name')),Messages:messages,Top:!!list&&list.scrollTop<=1,Busy:!!win&&[...win.querySelectorAll('[class*="loading"],[aria-busy="true"]')].some(visible)});
+ return JSON.stringify({
+  Login:anyVisible('.login-container'),
+  Challenge:anyVisible('.captcha-modal-content'),
+  Error:anyVisible('.access-wrapper,.error-wrapper,.not-found-wrapper,.blocked-wrapper'),
+  ChatReady:chat&&document.readyState==='complete',
+  Own:trusted?[...document.querySelectorAll('a[href^="/user/profile/"]')].filter(a=>text(a)==='我').map(a=>new URL(a.href).pathname.replace(/\/$/,'').split('/').pop()):[],
+  RoutePeer:chat&&active.length===0?new URLSearchParams(location.search).get('openUid')||'':'',
+  Peer:row?.getAttribute('data-conv-id')||'',Nickname:nick,Header:text(win?.querySelector('.xhs-im-chat-window__header-name')),
+  Messages:messages,Top:!!list&&list.scrollTop<=1,Busy:!!win&&[...win.querySelectorAll('[class*="loading"],[aria-busy="true"]')].some(visible)
+ });
 }`
 
 func readSnapshot(p *rod.Page) (snapshot, error) {
@@ -493,6 +508,24 @@ func readSnapshot(p *rod.Page) (snapshot, error) {
 	e = json.Unmarshal([]byte(r.Value.Str()), &s)
 	return s, e
 }
+
+// Login chrome only proves logout on complete, trusted chat with no own links.
+// Visible blockers can coexist with retained identity and conversation markup.
+func (s snapshot) sessionFailure() (status, reason string) {
+	switch {
+	case s.Challenge:
+		return "unavailable", "inbox challenge visible"
+	case s.Error:
+		return "unavailable", "inbox access error visible"
+	case s.Login && s.ChatReady && len(s.Own) == 0:
+		return "requires_auth", "login required"
+	case s.Login:
+		return "unavailable", "inbox login state unconfirmed"
+	default:
+		return "", ""
+	}
+}
+
 func ownIdentity(c *cache, s snapshot) bool {
 	if len(s.Own) == 0 {
 		return false

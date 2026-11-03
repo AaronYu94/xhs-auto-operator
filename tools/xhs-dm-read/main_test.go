@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -318,6 +319,67 @@ func TestReaderFailureScopeRequiresFreshAccountAndPeerProof(t *testing.T) {
 		if status != "unavailable" || scope != failureAccount {
 			t.Fatal("cache write failure narrowed to peer", status, scope)
 		}
+	}
+}
+
+func TestReaderSurfacePreventsHistoryPublication(t *testing.T) {
+	for _, surface := range []string{"Challenge", "Error", "Login"} {
+		t.Run(surface, func(t *testing.T) {
+			state, s := fixture()
+			prior := s
+			prior.Messages = []domMessage{{"prior", "previously observed", "incoming"}}
+			if _, err := ingest(&state, prior, peer, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			before := append([]message(nil), state.Messages...)
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{"%s":true,"ChatReady":true}`, surface)), &s); err != nil {
+				t.Fatal(err)
+			}
+			dom := s.Messages[0]
+			seen := map[string]domMessage{dom.ID: dom}
+			history := historySnapshot{Complete: true, MaxStoreID: 1, Messages: map[string]historyMessage{
+				dom.ID: {ID: dom.ID, SenderID: peer, ReceiverID: own, StoreID: 1, ContentType: 1, Content: dom.Content},
+			}}
+			scope := historyFailureScope(&state, peer, func() (snapshot, error) { return s, nil })
+			if scope != failureAccount {
+				t.Errorf("blocked snapshot localized to %s", scope)
+			}
+			path := filepath.Join(t.TempDir(), "cache.json")
+			status, _, messages, coverage := pollBatch(&state, []string{peer}, time.Time{}, path, 1, func(string) (string, string, failureScope) {
+				if promoted, _ := promoteHistory(&state, s, seen, history, peer, time.Now()); promoted {
+					return "ok", "", ""
+				}
+				return "unavailable", "blocked inbox", scope
+			}, time.Now)
+			if status != "unavailable" || messages != nil || coverage != nil {
+				t.Errorf("blocked snapshot returned freshness: status=%s, coverage=%+v", status, coverage)
+			}
+			saved, err := loadCache(path, state.AccountID, own)
+			if err != nil || !reflect.DeepEqual(saved.Messages, before) || !reflect.DeepEqual(state.Messages, before) {
+				t.Fatalf("blocked snapshot changed cached observations: saved=%+v, err=%v", saved.Messages, err)
+			}
+		})
+	}
+}
+
+func TestReaderSessionFailureRequiresPositiveLogoutEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		snapshot snapshot
+		want     string
+	}{
+		{"healthy", snapshot{ChatReady: true, Own: []string{own}}, ""},
+		{"confirmed logout", snapshot{ChatReady: true, Login: true}, "requires_auth"},
+		{"unconfirmed logout", snapshot{Login: true}, "unavailable"},
+		{"retained identity", snapshot{ChatReady: true, Login: true, Own: []string{own}}, "unavailable"},
+		{"challenge with login", snapshot{ChatReady: true, Login: true, Challenge: true}, "unavailable"},
+		{"error with login", snapshot{ChatReady: true, Login: true, Error: true}, "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, reason := tc.snapshot.sessionFailure(); got != tc.want {
+				t.Fatalf("status = %q (%s), want %q", got, reason, tc.want)
+			}
+		})
 	}
 }
 
