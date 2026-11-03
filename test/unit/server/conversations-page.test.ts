@@ -15,8 +15,9 @@ import { assignLead } from '../../../src/skills/acquisition/account-assignment/i
 import { createTestContext, type TestContext } from '../../helpers/context.ts';
 import { dealerIdByKey, loadDealerFixture, seedLead, seedOutreach, seedAppointment, seedAssignment } from '../../helpers/fixtures.ts';
 
-function render(ctx: TestContext, dealerId: string, query: Record<string, string> = {}): string {
-  const env = { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv;
+function render(ctx: TestContext, dealerId: string, query: Record<string, string> = {}, dmReader = false): string {
+  const xhs = dmReader ? { kind: 'mcp', mcp: { dm_reader: { helper_path: '/fixture/reader', data_dir: '/fixture' } } } : undefined;
+  const env = { runtime: { ctx, config: { warnings: [], xhs } }, options: { auth_enabled: true } } as unknown as PageEnv;
   const rc = { query: new URLSearchParams({ dealer: dealerId, ...query }), params: {}, req: { headers: {} }, operator: 'op' } as unknown as RequestContext;
   return String(conversationsPage(env, rc).html);
 }
@@ -612,6 +613,16 @@ it('provider reply details show customer DM evidence and WeChat follow-up withou
     const manualHeader = manualHtml.slice(manualHtml.indexOf('<div class="lead-top">'), manualHtml.indexOf('<div class="primary lead-client-name">'));
     assert.match(manualHeader, /人工录入/, 'manual replies must not be presented as verified platform reads');
     assert.doesNotMatch(manualHeader, /客户私信/);
+  } finally { ctx.db.close(); }
+});
+
+it('describes partial list discovery in the conversations help', () => {
+  const ctx = createTestContext();
+  try {
+    const dealerId = dealerIdByKey(loadDealerFixture(ctx), 'hz-bmw');
+    const html = render(ctx, dealerId, {}, true);
+    assert.match(html, /从会话列表查找新客户.*陌生人文件夹尚未核查.*该客户的读取记录/);
+    assert.doesNotMatch(html, /只检查已知客户|跟客户的私信都在这里/);
   } finally { ctx.db.close(); }
 });
 
