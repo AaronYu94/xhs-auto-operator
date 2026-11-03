@@ -72,6 +72,7 @@ import { defineSkill } from '../../registry.ts';
 import { getActiveAppointment, upsertAppointment, vehicleInterestFor } from '../appointment/index.ts';
 import { qualifyLead } from '../qualification/index.ts';
 import { recordInboxCoverage, invalidateInboxPeers, holdInboxUntilCompleteRead, inboxPollHealth, inboxPollReason, recordInboxPollFailure, recordInboxPollSuccess } from './inbox-health.ts';
+import { INBOX_REPLAY_OVERLAP_MS } from '../../../providers/xhs/dm-read.ts';
 import { analyzeConversationMessage, contactPhoneCandidates, detectContactInfo, extractSlots } from './nlu.ts';
 
 export const CONVERSATION_AGENT = 'conversation-agent';
@@ -82,7 +83,7 @@ export const DM_MAX_LENGTH = DEFAULT_MAX_LENGTH.dm;
 /** Same content typed in twice within this window is treated as one inbound message (manual entry). */
 export const MANUAL_DUPLICATE_WINDOW_MS = 120_000;
 /** Replay recent timestamps to tolerate equal timestamps and modest provider delivery delay. */
-export const INBOX_REPLAY_OVERLAP_MS = 5 * 60_000;
+export { INBOX_REPLAY_OVERLAP_MS };
 
 export const HANDOFF_REASONS = {
   non_owner: '非负责账号收到回复',
@@ -1156,6 +1157,16 @@ async function pollInboxBatch(ctx: AppContext, account: XhsAccount): Promise<Inb
       recordInboxPollSuccess(ctx, account.id);
     }
     if (res.coverage) recordInboxCoverage(ctx, account.id, res.coverage, failedPeers);
+    if (res.coverage && res.seed_replay) {
+      const at = new Date(Math.min(Date.parse(res.coverage.checked_at), ctx.clock.now().getTime())).toISOString();
+      for (const peer of res.seed_replay.peer_ids) {
+        if (failedPeers.has(peer)) continue;
+        // This acknowledges cached observations that made it through ingestion, not a fresh thread scan.
+        ctx.db.run(`INSERT INTO inbox_seed_replay(account_id,sender_uid,peer_id,replayed_at) VALUES (?,?,?,?)
+          ON CONFLICT(account_id,sender_uid,peer_id) DO UPDATE SET replayed_at=MAX(inbox_seed_replay.replayed_at,excluded.replayed_at)`,
+        account.id, res.seed_replay.sender_user_id, peer, at);
+      }
+    }
     ctx.audit.event({
       actor: AGENT_ACTOR,
       action: 'inbox.polled',

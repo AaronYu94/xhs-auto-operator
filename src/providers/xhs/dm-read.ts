@@ -14,20 +14,60 @@ export interface DmReadRequest {
   peerPlatformUserIds: string[];
   /** Active business conversations, a validated subset of known seeds. */
   priorityPeerPlatformUserIds?: string[];
+  /** Per-seed replay floors for a rotating known scope; null requests full verified replay for that seed. */
+  seedReplaySince?: Record<string, string | null>;
   since: string | null;
   timeoutMs: number;
 }
 export type DmReadOutcome = ({ ok: true; senderPlatformUserId: string; messages: XhsInboundMessage[] } | { ok: false; status: 'UNAVAILABLE' | 'REQUIRES_AUTH'; reason: string }) & { coverage?: XhsInboxCoverage };
 export type DmReadRunner = (request: DmReadRequest) => Promise<DmReadOutcome>;
 export const DEFAULT_DM_READ_TIMEOUT_MS = 120_000;
+export const MAX_DM_READ_SEEDS = 1000;
+export const DM_READ_WINDOW_LANE_SIZE = 3;
+export const INBOX_REPLAY_OVERLAP_MS = 5 * 60_000;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
+const MAX_PATH_BYTES = 4096;
 const failed = (reason: string): DmReadOutcome => ({ ok: false, status: 'UNAVAILABLE', reason });
+export const inboxUid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{24}$/.test(value);
+const pathArg = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && !value.includes('\0') && Buffer.byteLength(value) <= MAX_PATH_BYTES;
 const id = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_:.-]{0,255}$/.test(value);
 const timestamp = (value: unknown): value is string => {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)) return false;
   const ms = Date.parse(value);
   return Number.isFinite(ms) && ms > 0 && new Date(ms).toISOString() === value.replace(/(?<=:\d{2})Z$/, '.000Z');
 };
+
+/** Validate the raw count before deduplication, so duplicate input cannot inflate either transport. */
+export function normalizeDmReadRequest(req: DmReadRequest): DmReadRequest | null {
+  if (!Array.isArray(req.peerPlatformUserIds) || req.peerPlatformUserIds.length > MAX_DM_READ_SEEDS
+    || !pathArg(req.helperPath) || !pathArg(req.cookiesPath)
+    || !inboxUid(req.senderPlatformUserId) || !Number.isSafeInteger(req.timeoutMs) || req.timeoutMs < 1 || req.timeoutMs > 2_147_483_647
+    || !id(req.accountId) || (req.since !== null && !timestamp(req.since))) return null;
+  const priority = req.priorityPeerPlatformUserIds ?? [];
+  if (req.priorityPeerPlatformUserIds !== undefined && (!Array.isArray(req.priorityPeerPlatformUserIds) || priority.length > MAX_DM_READ_SEEDS)) return null;
+  const peers = new Set<string>();
+  for (const peer of req.peerPlatformUserIds) {
+    if (!inboxUid(peer) || peer === req.senderPlatformUserId) return null;
+    peers.add(peer);
+  }
+  const active = new Set<string>();
+  for (const peer of priority) {
+    if (!inboxUid(peer) || !peers.has(peer)) return null;
+    active.add(peer);
+  }
+  const floors = req.seedReplaySince;
+  if (floors !== undefined && (!floors || typeof floors !== 'object' || Array.isArray(floors)
+    || !peers.size || active.size > DM_READ_WINDOW_LANE_SIZE || peers.size - active.size > DM_READ_WINDOW_LANE_SIZE
+    || Object.keys(floors).length !== peers.size
+    || [...peers].some(peer => !Object.hasOwn(floors, peer) || (floors[peer] !== null && !timestamp(floors[peer]))))) return null;
+  return {
+    helperPath: req.helperPath, cookiesPath: req.cookiesPath, accountId: req.accountId,
+    senderPlatformUserId: req.senderPlatformUserId, timeoutMs: req.timeoutMs, since: req.since,
+    peerPlatformUserIds: [...peers], priorityPeerPlatformUserIds: [...active],
+    ...(floors ? { seedReplaySince: { ...floors } } : {}),
+  };
+}
 /** Stdout is exactly one complete JSON result. Stderr never supplies evidence. */
 export function parseReaderOutput(output: string, exitCode: number | null, accountId: string, senderPlatformUserId: string): DmReadOutcome {
   if (exitCode !== 0 || Buffer.byteLength(output) > MAX_OUTPUT_BYTES) return failed('Inbox reader exited unsuccessfully or exceeded its output limit');
@@ -91,16 +131,15 @@ export function parseReaderOutput(output: string, exitCode: number | null, accou
 }
 
 /** Bounded wall-clock deadline, including children holding inherited stdout open. Never throws. */
-export const runDmReadHelper: DmReadRunner = (req) => new Promise((resolve) => {
-  if (!Array.isArray(req.peerPlatformUserIds) || req.peerPlatformUserIds.some((uid) => !/^[a-f0-9]{24}$/.test(uid)) || !/^[a-f0-9]{24}$/.test(req.senderPlatformUserId) || !Number.isSafeInteger(req.timeoutMs) || req.timeoutMs < 1 || req.timeoutMs > 2_147_483_647 || !id(req.accountId) || (req.since !== null && !timestamp(req.since))) {
-    resolve(failed('Invalid inbox reader request')); return;
-  }
-  if (req.priorityPeerPlatformUserIds !== undefined && (!Array.isArray(req.priorityPeerPlatformUserIds) || req.priorityPeerPlatformUserIds.some(peer => !req.peerPlatformUserIds.includes(peer)))) { resolve(failed('Invalid priority inbox scope')); return; }
+export const runDmReadHelper: DmReadRunner = (request) => new Promise((resolve) => {
+  const req = normalizeDmReadRequest(request);
+  if (!req) { resolve(failed('Invalid inbox reader request or priority scope')); return; }
   const env: NodeJS.ProcessEnv = { ...process.env, COOKIES_PATH: req.cookiesPath, XHS_ACCOUNT_ID: req.accountId };
   delete env.XHS_PROXY; delete env.XHS_FP_SEED;
   const args = ['-account-id', req.accountId, '-sender-uid', req.senderPlatformUserId, '-timeout', connectorTimeoutArg(req.timeoutMs)];
-  for (const peer of new Set(req.peerPlatformUserIds)) args.push('-peer-uid', peer);
-  for (const peer of new Set(req.priorityPeerPlatformUserIds ?? [])) args.push('-priority-peer-uid', peer);
+  for (const peer of req.peerPlatformUserIds) args.push('-peer-uid', peer);
+  for (const peer of req.priorityPeerPlatformUserIds ?? []) args.push('-priority-peer-uid', peer);
+  for (const [peer, since] of Object.entries(req.seedReplaySince ?? {})) args.push('-seed-replay-since', `${peer}=${since ?? ''}`);
   if (req.since !== null) args.push('-since', req.since);
   let settled = false;
   let output = '';

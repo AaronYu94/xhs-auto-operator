@@ -254,3 +254,9 @@ validated subset of known peers with recent non-baseline provider inbound or cur
 replies. Three-peer batches reserve active, newly observed/message-changed and fair backlog capacity, with
 separate durable cursors. Historical lead creation alone never makes a peer active. Discovery metadata is only
 a scheduling hint; message identity/history/cutover verification and per-peer freshness remain unchanged.
+
+Large known scopes use durable account/sender seed windows (migration 29), independently of the browser
+discovery cache. Active and historical seeds advance through verified attempts, including local failures;
+such progress is separate from both freshness and successful message ingestion. Per-seed replay acknowledgments
+are written with the ingestion outcome and do not move on a failed message for that seed. See ARCHITECTURE.md
+for the seed limits, fairness and replay contract.

@@ -55,20 +55,22 @@ type coverage struct {
 	DiscoveryEvidence *discoveryEvidence `json:"discovery_evidence,omitempty"`
 }
 type cache struct {
-	NextActive          string                    `json:"next_active,omitempty"`
-	NextLane            int                       `json:"next_lane,omitempty"`
-	DiscoveryGeneration int64                     `json:"discovery_generation,omitempty"`
-	DiscoveryStamps     map[string]discoveryStamp `json:"discovery_stamps,omitempty"`
-	PendingRecent       map[string]discoveryStamp `json:"pending_recent,omitempty"`
-	DiscoveredPeers     []string                  `json:"discovered_peers,omitempty"`
-	DiscoveryOffset     float64                   `json:"discovery_offset,omitempty"`
-	Baselines           map[string]int64          `json:"history_baselines,omitempty"`
-	LastReads           map[string]string         `json:"last_complete_reads,omitempty"`
-	NextPeer            string                    `json:"next_peer,omitempty"`
-	Version             int                       `json:"version"`
-	AccountID           string                    `json:"account_id"`
-	SenderUID           string                    `json:"sender_user_id"`
-	Messages            []message                 `json:"messages"`
+	PreferDiscoveryBacklog bool                      `json:"prefer_discovery_backlog,omitempty"`
+	SeedReplaySince        map[string]string         `json:"seed_replay_since,omitempty"`
+	NextActive             string                    `json:"next_active,omitempty"`
+	NextLane               int                       `json:"next_lane,omitempty"`
+	DiscoveryGeneration    int64                     `json:"discovery_generation,omitempty"`
+	DiscoveryStamps        map[string]discoveryStamp `json:"discovery_stamps,omitempty"`
+	PendingRecent          map[string]discoveryStamp `json:"pending_recent,omitempty"`
+	DiscoveredPeers        []string                  `json:"discovered_peers,omitempty"`
+	DiscoveryOffset        float64                   `json:"discovery_offset,omitempty"`
+	Baselines              map[string]int64          `json:"history_baselines,omitempty"`
+	LastReads              map[string]string         `json:"last_complete_reads,omitempty"`
+	NextPeer               string                    `json:"next_peer,omitempty"`
+	Version                int                       `json:"version"`
+	AccountID              string                    `json:"account_id"`
+	SenderUID              string                    `json:"sender_user_id"`
+	Messages               []message                 `json:"messages"`
 }
 type domMessage struct{ ID, Content, Direction string }
 type snapshot struct {
@@ -86,13 +88,49 @@ var uidPattern = regexp.MustCompile(`^[0-9a-f]{24}$`)
 
 type peers []string
 
+const maxKnownSeeds = 1000
+const seedWindowLaneSize = 3
+
 func (p *peers) String() string { return strings.Join(*p, ",") }
 func (p *peers) Set(s string) error {
-	if !uidPattern.MatchString(s) {
+	if len(*p) >= maxKnownSeeds || !uidPattern.MatchString(s) {
 		return errors.New("invalid peer UID")
 	}
 	*p = append(*p, s)
 	return nil
+}
+
+type seedFloors map[string]string
+
+func (f *seedFloors) String() string { return "" }
+func (f *seedFloors) Set(arg string) error {
+	peer, since, ok := strings.Cut(arg, "=")
+	if !ok || !uidPattern.MatchString(peer) || len(*f) >= 2*seedWindowLaneSize {
+		return errors.New("invalid known seed replay floor")
+	}
+	if _, duplicate := (*f)[peer]; duplicate {
+		return errors.New("duplicate known seed replay floor")
+	}
+	if since != "" {
+		at, err := time.Parse(time.RFC3339Nano, since)
+		if err != nil || !strings.HasSuffix(since, "Z") || at.UnixMilli() <= 0 {
+			return errors.New("invalid known seed replay floor")
+		}
+	}
+	(*f)[peer] = since
+	return nil
+}
+
+func orderedUniquePeers(input []string) []string {
+	result := []string{}
+	seen := map[string]bool{}
+	for _, peer := range input {
+		if !seen[peer] {
+			seen[peer] = true
+			result = append(result, peer)
+		}
+	}
+	return result
 }
 
 func main() {
@@ -104,8 +142,10 @@ func main() {
 	timeout := flag.Duration("timeout", 60*time.Second, "overall timeout")
 	headless := flag.Bool("headless", true, "run headless")
 	var targets, priority peers
+	floors := seedFloors{}
 	flag.Var(&priority, "priority-peer-uid", "active known peer (repeatable)")
 	flag.Var(&targets, "peer-uid", "known-contact peer scope (repeatable)")
+	flag.Var(&floors, "seed-replay-since", "rotating seed replay floor, UID=UTC RFC3339 (repeatable)")
 	flag.Parse()
 	out := result{Version: 1, AccountID: *account, SenderUID: *sender, Status: "unavailable", Messages: []message{}}
 	defer func() {
@@ -141,6 +181,40 @@ func main() {
 		out.Reason = "account-id, sender-uid, UTC since and positive timeout required"
 		return
 	}
+	targets, priority = orderedUniquePeers(targets), orderedUniquePeers(priority)
+	known := map[string]bool{}
+	for _, p := range targets {
+		if p == *sender {
+			out.Reason = "peer must differ from sender"
+			return
+		}
+		known[p] = true
+	}
+	active := map[string]bool{}
+	for _, p := range priority {
+		if !known[p] {
+			out.Reason = "priority peer outside known scope"
+			return
+		}
+		active[p] = true
+	}
+	var window *seedWindow
+	if len(floors) > 0 {
+		if len(floors) != len(known) || len(priority) > seedWindowLaneSize || len(known)-len(priority) > seedWindowLaneSize {
+			out.Reason = "invalid known seed window"
+			return
+		}
+		window = &seedWindow{floors: floors}
+		for _, p := range targets {
+			if _, ok := floors[p]; !ok {
+				out.Reason = "missing known seed replay floor"
+				return
+			}
+			if !active[p] {
+				window.backlog = append(window.backlog, p)
+			}
+		}
+	}
 	ctx, lifetime, cancel := browser.HelperContexts(*timeout)
 	defer cancel()
 	cookiePath := cookies.GetCookiesFilePath()
@@ -161,19 +235,6 @@ func main() {
 		return
 	}
 	page.MustSetViewport(1440, 900, 1, false)
-	for _, p := range priority {
-		found := false
-		for _, known := range targets {
-			if p == known {
-				found = true
-				break
-			}
-		}
-		if !found {
-			out.Reason = "priority peer outside known scope"
-			return
-		}
-	}
 	discoveryStatus, discoveryReason, discovered := discoverPeers(ctx, page, &state, cpath)
 	if discoveryStatus != "ok" {
 		out.Status, out.Reason = discoveryStatus, discoveryReason
@@ -181,20 +242,14 @@ func main() {
 	}
 	targets = append(targets, state.DiscoveredPeers...)
 	targets = normalizedPeers(targets)
-	for _, peer := range targets {
-		if peer == *sender {
-			out.Reason = "peer must differ from sender"
-			return
-		}
-	}
 	const maxPeersPerRead = 3
-	out.Status, out.Reason, out.Messages, out.Coverage = pollBatch(&state, targets, since, cpath, maxPeersPerRead,
+	out.Status, out.Reason, out.Messages, out.Coverage = pollReaderBatch(&state, targets, since, cpath, maxPeersPerRead,
 		func(peer string) (string, string, failureScope) {
 			if ctx.Err() != nil {
 				return "unavailable", "inbox read deadline reached", failureAccount
 			}
 			return scanPeer(ctx, page, &state, peer)
-		}, time.Now, priority)
+		}, time.Now, priority, window)
 	if out.Coverage != nil {
 		out.Coverage.Discovery = "partial_conversation_list"
 		out.Coverage.DiscoveryEvidence = discovered
@@ -225,10 +280,21 @@ func coverageForPoll(status string, scope failureScope, targets, batch []string,
 // A peer-local failure cannot block another selected peer. An account-wide
 // failure discards current freshness but still keeps durable observations.
 func pollBatch(state *cache, targets []string, since time.Time, cpath string, limit int, scan func(string) (string, string, failureScope), now func() time.Time, priority ...[]string) (string, string, []message, *coverage) {
+	var active []string
+	if len(priority) > 0 {
+		active = priority[0]
+		if active == nil {
+			active = []string{}
+		}
+	}
+	return pollReaderBatch(state, targets, since, cpath, limit, scan, now, active, nil)
+}
+
+func pollReaderBatch(state *cache, targets []string, since time.Time, cpath string, limit int, scan func(string) (string, string, failureScope), now func() time.Time, active []string, window *seedWindow) (string, string, []message, *coverage) {
 	batch := selectBatch(targets, state.NextPeer, limit)
 	selected := []scheduledPeer{}
-	if len(priority) > 0 {
-		selected = selectScheduledBatch(state, targets, priority[0], limit)
+	if active != nil || window != nil {
+		selected = scheduleInboxPeers(state, targets, active, limit, window)
 		batch = []string{}
 		for _, item := range selected {
 			batch = append(batch, item.peer)
@@ -237,12 +303,20 @@ func pollBatch(state *cache, targets []string, since time.Time, cpath string, li
 	if len(batch) == 0 {
 		return "unavailable", "no verified conversation candidates; inbox discovery remains partial", nil, nil
 	}
+	if window != nil {
+		if state.SeedReplaySince == nil {
+			state.SeedReplaySince = map[string]string{}
+		}
+		for peer, floor := range window.floors {
+			state.SeedReplaySince[peer] = floor
+		}
+	}
 	out := &coverage{Requested: targets, Checked: []string{}, Failed: []string{}, Discovery: "known_peers_only", PeerCheckedAt: map[string]string{}}
 	reason := "incomplete peer history"
 	for index, peer := range batch {
 		status, detail, scope := scan(peer)
-		if len(priority) > 0 {
-			advanceScheduled(state, targets, priority[0], selected[index])
+		if active != nil || window != nil {
+			advanceInboxSchedule(state, targets, active, selected[index], window)
 		} else {
 			advancePeer(state, targets, peer)
 		}
@@ -265,7 +339,20 @@ func pollBatch(state *cache, targets []string, since time.Time, cpath string, li
 	if len(out.Checked) == 0 {
 		return "unavailable", reason, nil, out
 	}
-	return "ok", "", replay(*state, since, targets), out
+	floors := seedFloors{}
+	if window != nil {
+		for peer, floor := range window.floors {
+			floors[peer] = floor
+		}
+	}
+	for _, peer := range out.Checked {
+		// An independently discovered seed can be freshly checked outside its
+		// current DB window. Its last supplied floor still protects pending replay.
+		if floor, ok := state.SeedReplaySince[peer]; ok {
+			floors[peer] = floor
+		}
+	}
+	return "ok", "", replay(*state, since, targets, floors), out
 }
 
 // Kept for existing unit checks of the one-peer rotation boundary.
@@ -666,6 +753,16 @@ func loadCache(path, account, sender string) (cache, error) {
 			return c, errors.New("invalid completed read cache")
 		}
 	}
+	for peer, floor := range c.SeedReplaySince {
+		if !uidPattern.MatchString(peer) || peer == sender {
+			return c, errors.New("invalid known seed replay cache")
+		}
+		if floor != "" {
+			if _, err := time.Parse(time.RFC3339Nano, floor); err != nil {
+				return c, errors.New("invalid known seed replay cache")
+			}
+		}
+	}
 	ids := map[string]bool{}
 	for i, m := range c.Messages {
 		_, e = time.Parse(time.RFC3339Nano, m.SentAt)
@@ -733,19 +830,29 @@ func saveCache(path string, c cache) error {
 	defer d.Close()
 	return d.Sync()
 }
-func replay(c cache, since time.Time, targets []string) []message {
+func replay(c cache, since time.Time, targets []string, overrides ...seedFloors) []message {
 	allowed := map[string]bool{}
 	for _, p := range targets {
 		allowed[p] = true
 	}
 	out := []message{}
+	floors := map[string]time.Time{}
+	if len(overrides) > 0 {
+		for peer, value := range overrides[0] {
+			floors[peer], _ = time.Parse(time.RFC3339Nano, value)
+		}
+	}
 	for _, m := range c.Messages {
 		at := m.ObservedAt
 		if at == "" {
 			at = m.SentAt
 		}
 		t, _ := time.Parse(time.RFC3339Nano, at)
-		if !t.Before(since) && (len(allowed) == 0 || allowed[m.From]) {
+		floor, ok := floors[m.From]
+		if !ok {
+			floor = since
+		}
+		if !t.Before(floor) && (len(allowed) == 0 || allowed[m.From]) {
 			out = append(out, m)
 		}
 	}

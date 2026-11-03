@@ -1635,5 +1635,29 @@ still require their existing independent evidence. Static retained list observat
 At the 5,000-candidate cap, new/changed admissions replace older retained candidates; current-generation
 recency selects among a single oversized batch. This prevents a full historical cache permanently refusing
 new recent or unknown-time candidates. Eviction changes discovery scope only; baseline/history observations
-are retained and known DB peers remain in requested scope. Discovery stays explicitly partial. Finite read
+are retained and known DB peers remain eligible for the seed window below. Discovery stays explicitly partial. Finite read
 capacity does not promise five-minute freshness if genuinely active demand itself exceeds available slots.
+
+### Bounded known inbox seeds (migration 29)
+
+Direct-process and privileged-agent reads accept at most 1,000 entries per seed or priority list, including
+duplicates in the input bound. Both deduplicate before sending, validate fixed-size UIDs and require priorities
+to be a subset of known seeds. The Go CLI enforces the same seed limit. The transport and output limits
+remain independent of the DB conversation count and discovery's 5,000-candidate cache cap.
+
+After known scope exceeds 1,000 UIDs, a durable account/sender window supplies up to three active and three
+historical seeds in independent keyset order. Once started, this mode persists even if the account's known
+scope shrinks. The helper retains the three-attempt cap and dedicated active and changed-message slots.
+When there is both known and discovered backlog, the remaining slot alternates between them; spare slots
+go to other available work without duplicate attempts. Durable application cursors advance only through
+the contiguous attempted prefix of each sent lane, including verified peer-local failures. They do not
+advance on account failures without coverage or establish freshness. Result scope is exactly the sent
+seed batch union account-bound discovery evidence. Known DB peers outside the batch are not implicitly
+authorized, and evicted discovery entries remain eligible through their own durable DB seed rotation.
+
+The account watermark at window activation fixes the initial replay floor for rotated seeds. Subsequent
+successful ingestion acknowledges cached replay separately per account/sender/seed, with the existing
+five-minute overlap. Failed ingestion does not acknowledge that peer. A freshly checked discovery peer
+that was previously sent as a seed still uses its last supplied seed floor when it is outside the current
+window. This keeps older pending cache observations in scope without treating replay as fresh coverage.
+All receipt, identity, complete-history, cutover, DNC and per-peer freshness checks continue to apply.

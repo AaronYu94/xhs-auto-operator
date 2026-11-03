@@ -149,3 +149,73 @@ func TestObservedChatMessageChangeQueuesOnceAndIgnoresUpdateOnlyChanges(t *testi
 		t.Fatal("new StoreID did not receive priority")
 	}
 }
+
+func TestWindowedSeedsPreserveActualActiveRecentAndBothBacklogsAfterRestart(t *testing.T) {
+	c, _ := fixture()
+	path := filepath.Join(t.TempDir(), "cache")
+	active := "aaaaaaaaaaaaaaaaaaaaaaaa"
+	for i := 0; i < maxDiscoveredPeers; i++ {
+		c.DiscoveredPeers = append(c.DiscoveredPeers, fmt.Sprintf("%024x", i+1))
+	}
+	for i := 0; i < 6; i++ {
+		known := fmt.Sprintf("%024x", maxDiscoveredPeers+1+i/2)
+		recent := fmt.Sprintf("%024x", maxDiscoveredPeers-i)
+		c.PendingRecent = map[string]discoveryStamp{recent: {Generation: 1}}
+		window := &seedWindow{floors: seedFloors{active: "", known: ""}, backlog: []string{known}}
+		targets := append(append([]string{}, c.DiscoveredPeers...), active, known)
+		expectedBacklog := known
+		if i%2 == 1 {
+			expectedBacklog = fmt.Sprintf("%024x", 1+i/2)
+		}
+		attempted := []string{}
+		status, _, _, coverage := pollReaderBatch(&c, targets, time.Time{}, path, 3, func(peer string) (string, string, failureScope) {
+			attempted = append(attempted, peer)
+			if peer == known {
+				return "unavailable", "fixture peer failure", failurePeer
+			}
+			return "ok", "", failurePeer
+		}, time.Now, []string{active}, window)
+		if status != "ok" || !reflect.DeepEqual(attempted, []string{active, recent, expectedBacklog}) {
+			t.Fatalf("window starved active/recent/one of the backlogs: %v", attempted)
+		}
+		if i%2 == 0 && !reflect.DeepEqual(coverage.Failed, []string{known}) {
+			t.Fatal("peer failure was not retained as a failed attempt")
+		}
+		var err error
+		c, err = loadCache(path, c.AccountID, own)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestWindowedSeedReplaysOldObservationWhenIndependentlyRediscoveredOutsideWindow(t *testing.T) {
+	c, _ := fixture()
+	path := filepath.Join(t.TempDir(), "cache")
+	at := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC)
+	old := at.Format(time.RFC3339)
+	c.Messages = []message{{AccountID: c.AccountID, ID: "old", From: peer, Content: "fixture", SentAt: old,
+		ObservedAt: old, TimestampSource: "observed", HistoryBaseline: true, Sequence: "1"}}
+	scan := func(string) (string, string, failureScope) { return "ok", "", failurePeer }
+	since := at.Add(time.Hour)
+	firstWindow := &seedWindow{floors: seedFloors{peer: ""}, backlog: []string{peer}}
+	_, _, msgs, _ := pollReaderBatch(&c, []string{peer}, since, path, 3, scan, time.Now, nil, firstWindow)
+	if len(msgs) != 1 || msgs[0].ID != "old" {
+		t.Fatal("advancing global watermark erased replay in current seed")
+	}
+	c, err := loadCache(path, c.AccountID, own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := "aaaaaaaaaaaaaaaaaaaaaaaa"
+	otherWindow := &seedWindow{floors: seedFloors{other: ""}, backlog: []string{other}}
+	_, _, msgs, _ = pollReaderBatch(&c, []string{other}, since, path, 3, scan, time.Now, nil, otherWindow)
+	if len(msgs) != 0 {
+		t.Fatal("cached seed escaped current request scope")
+	}
+	c.DiscoveredPeers = []string{peer}
+	_, _, msgs, coverage := pollReaderBatch(&c, []string{peer, other}, since, path, 3, scan, time.Now, nil, otherWindow)
+	if len(msgs) != 1 || msgs[0].ID != "old" || len(coverage.Checked) != 2 {
+		t.Fatal("freshly checked discovered peer omitted pending replay")
+	}
+}

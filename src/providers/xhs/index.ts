@@ -1,6 +1,7 @@
 import { resolve as resolvePath } from 'node:path';
 import type { Clock } from '../../core/clock.ts';
 import { ValidationError } from '../../core/errors.ts';
+import type { InboxSeedStore } from './inbox-seed-window.ts';
 import { DEFAULT_INSTANCE_BIND } from './local-instance.ts';
 import { McpXhsProvider, type McpEndpointConfig, type McpProviderConfig } from './mcp-provider.ts';
 import { DEFAULT_SIMULATION_CORPUS_PATH, SimulationXhsProvider, type SimulationOptions } from './simulation.ts';
@@ -103,6 +104,7 @@ export type XhsProviderConfig =
       /** Internal account id → known customers from sent outreach or existing conversations. */
       resolveInboxPeers?: (internalAccountId: string) => string[];
       resolvePriorityInboxPeers?: (internalAccountId: string) => string[];
+      inboxSeedStore?: InboxSeedStore;
       fetchImpl?: typeof fetch;
     };
 
@@ -114,7 +116,7 @@ export function createXhsProvider(clock: Clock, cfg: XhsProviderConfig): XhsProv
     case 'simulation':
       return SimulationXhsProvider.fromFile(clock, cfg.corpus_path, cfg.options ?? {});
     case 'mcp':
-      return new McpXhsProvider(clock, cfg.mcp, { resolveAccount: cfg.resolveAccount, resolveAccountUid: cfg.resolveAccountUid, resolveEndpoint: cfg.resolveEndpoint, fetchImpl: cfg.fetchImpl, resolveInboxPeers: cfg.resolveInboxPeers, resolvePriorityInboxPeers: cfg.resolvePriorityInboxPeers });
+      return new McpXhsProvider(clock, cfg.mcp, { resolveAccount: cfg.resolveAccount, resolveAccountUid: cfg.resolveAccountUid, resolveEndpoint: cfg.resolveEndpoint, fetchImpl: cfg.fetchImpl, resolveInboxPeers: cfg.resolveInboxPeers, resolvePriorityInboxPeers: cfg.resolvePriorityInboxPeers, inboxSeedStore: cfg.inboxSeedStore });
     default: {
       const kind = (cfg as { kind?: unknown }).kind;
       throw new ValidationError('xhs.kind', `unknown Xiaohongshu provider kind ${JSON.stringify(kind)} (none|simulation|mcp)`);

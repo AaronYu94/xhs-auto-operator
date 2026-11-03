@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -10,6 +10,9 @@ import { newId } from '../../../src/core/ids.ts';
 import { silentLogger } from '../../../src/core/logger.ts';
 import { DEFAULT_DAILY_SCHEDULE } from '../../../src/operator/scheduler.ts';
 import { INTERRUPTED_ERROR } from '../../../src/operator/workflow-engine.ts';
+import { startDmAgent } from '../../../src/providers/xhs/dm-agent.ts';
+import type { DmReadRequest } from '../../../src/providers/xhs/dm-read.ts';
+import { pollInbox, processInboundMessage } from '../../../src/skills/sales/conversation/index.ts';
 import { TEST_NOW, createTestContext } from '../../helpers/context.ts';
 import { accountIdByPlatformId, dealerIdByKey, loadDealerFixture, seedLead, seedAssignment, seedOutreach } from '../../helpers/fixtures.ts';
 
@@ -233,6 +236,111 @@ console.log(JSON.stringify({version:1,account_id:value('-account-id'),sender_use
     assert.equal(args[args.indexOf('-sender-uid') + 1], sender);
     assert.equal(args[args.indexOf('-peer-uid') + 1], lead.platform_user_id);
   } finally { await runtime.close(); }
+});
+
+it('privileged inbox keeps active and newly discovered reads with >5000 known peers and resumes attempted history after restart', async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'xhs-inbox-window-'))); dirs.push(dir);
+  const slot = join(dir, 'slot1'); mkdirSync(slot);
+  writeFileSync(join(slot, 'cookies.json'), '[]');
+  const helper = join(dir, 'reader'); writeFileSync(helper, '', { mode: 0o700 });
+  const socketPath = join(dir, 'dm.sock');
+  const sender = '687f3220000000001d00a4e4';
+  const active = 'e'.repeat(24);
+  const discovered = 'f'.repeat(24);
+  const uid = (n: number) => n.toString(16).padStart(24, '0');
+  const clock = new ManualClock(TEST_NOW);
+  const requests: DmReadRequest[] = [];
+  const attemptedHistory: string[] = [];
+  let mode: 'ok' | 'peer-failure' | 'forged' = 'ok';
+  const server = await startDmAgent({
+    socketPath, dataDir: dir, allowedInstances: ['slot1'], sendHelperPath: helper, readHelperPath: helper,
+    readRunner: async r => {
+      requests.push(r);
+      assert.equal(r.helperPath, helper);
+      assert.deepEqual(r.priorityPeerPlatformUserIds, [active]);
+      assert.ok(r.peerPlatformUserIds.length <= 4);
+      assert.deepEqual(Object.keys(r.seedReplaySince ?? {}), r.peerPlatformUserIds);
+      const history = r.peerPlatformUserIds.find(peer => peer !== active)!;
+      attemptedHistory.push(history);
+      const at = clock.iso();
+      const coverage = {
+        discovery: 'partial_conversation_list' as const, requested_peer_ids: [...new Set([...r.peerPlatformUserIds, discovered])],
+        checked_peer_ids: mode === 'peer-failure' ? [] : [active, discovered, history],
+        failed_peer_ids: mode === 'peer-failure' ? [history] : [], checked_at: at,
+        discovery_evidence: { sender_user_id: sender, peer_ids: [discovered], source: 'browser_conversation_list' as const,
+          checked_at: at, stranger_folder: 'unverified' as const },
+      };
+      if (mode === 'peer-failure') return { ok: false, status: 'UNAVAILABLE', reason: 'incomplete peer history', coverage };
+      return { ok: true, senderPlatformUserId: sender, coverage, messages: requests.length === 1 || mode === 'forged' ? [{
+        account_id: r.accountId, provider_message_id: 'window-fixture-message', from_user_id: mode === 'forged' ? uid(5001) : discovered,
+        from_nickname: null, content: 'fixture inquiry', sent_at: at, observed_at: at, timestamp_source: 'observed',
+        provider_sequence: '1', history_baseline: true,
+      }] : [] };
+    },
+  });
+  const config = loadConfig({ APP_ENV: 'test', DATABASE_PATH: join(dir, 'operator.db'), XHS_PROVIDER: 'none' });
+  const endpoint = 'http://127.0.0.1:18061/mcp';
+  config.xhs = {
+    kind: 'mcp', mcp: { account_endpoints: {}, instance_pool: { slot1: { url: endpoint } },
+      dm_reader: { helper_path: helper, data_dir: dir }, dm_agent_socket: socketPath, dm_agent_instances: ['slot1'] },
+    fetchImpl: (async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (body.id === undefined) return new Response(null, { status: 202 });
+      const result = body.method === 'initialize' ? { protocolVersion: '2025-06-18', serverInfo: { name: 'test' }, capabilities: {} }
+        : body.method === 'tools/list' ? { tools: [{ name: 'get_my_identity' }] }
+        : { content: [{ type: 'text', text: JSON.stringify({ userId: sender, userBasicInfo: { nickname: 'own' } }) }] };
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }), { headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch,
+  };
+  let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
+  try {
+    runtime = await createRuntime(config, { clock, logger: silentLogger });
+    const ctx = runtime.ctx;
+    const fixture = loadDealerFixture(ctx);
+    const accountId = accountIdByPlatformId(fixture, 'xhs-hz-sales-wang');
+    const account = ctx.db.table('xhs_accounts').update(accountId, { mcp_endpoint_url: endpoint });
+    await processInboundMessage(ctx, { account_id: accountId, platform_user_id: active, content: 'fixture inquiry',
+      provider_message_id: 'active-fixture', received_at: clock.iso(), source: 'provider' }, { deferAutomaticDispatch: true });
+    ctx.db.tx(() => {
+      for (let i = 1; i <= 5001; i++) {
+        const lead = seedLead(ctx, { dealer_id: account.dealer_id, platform_user_id: uid(i) });
+        ctx.db.table('conversations').insert({
+          id: newId('conv'), lead_id: lead.id, account_id: accountId, status: 'open', slots: {}, ai_turns: 0,
+          needs_human: false, handoff_reason: null, last_message_at: clock.iso(), created_at: clock.iso(), updated_at: clock.iso(),
+        });
+      }
+    });
+    assert.equal(resolveKnownInboxPeers(ctx.db, accountId).length, 5002);
+    const first = await pollInbox(ctx, accountId);
+    assert.equal(first.status, 'AVAILABLE');
+    assert.equal(first.processed, 1);
+    assert.deepEqual(first.coverage?.checked_peer_ids, [active, discovered, uid(1)]);
+    const checkpoint = ctx.db.get('SELECT last_message_at FROM inbox_poll_checkpoints WHERE account_id=?', accountId);
+    assert.ok(checkpoint);
+    assert.equal(ctx.db.get<{ replayed_at: string }>('SELECT replayed_at FROM inbox_seed_replay WHERE account_id=? AND sender_uid=? AND peer_id=?',
+      accountId, sender, uid(1))?.replayed_at, clock.iso());
+
+    mode = 'forged';
+    assert.equal((await ctx.xhs.listInboundMessages(accountId, null)).ok, false, 'a known DB peer outside this seed batch is not in scope');
+    mode = 'peer-failure';
+    const failed = await pollInbox(ctx, accountId);
+    assert.equal(failed.status, 'UNAVAILABLE');
+    assert.deepEqual(failed.coverage?.failed_peer_ids, [uid(2)]);
+    assert.deepEqual(ctx.db.get('SELECT last_message_at FROM inbox_poll_checkpoints WHERE account_id=?', accountId), checkpoint);
+    assert.deepEqual({ ...ctx.db.get<{ needs_complete_read: number; last_success_at: string | null }>('SELECT needs_complete_read,last_success_at FROM inbox_peer_health WHERE account_id=? AND peer_id=?',
+      accountId, uid(2)) }, { needs_complete_read: 1, last_success_at: null });
+    await runtime.close();
+    runtime = await createRuntime(config, { clock, logger: silentLogger });
+    mode = 'ok';
+    const recovered = await runtime.ctx.xhs.listInboundMessages(accountId, clock.iso());
+    assert.ok(recovered.ok);
+    assert.deepEqual(recovered.coverage?.checked_peer_ids, [active, discovered, uid(3)]);
+    assert.deepEqual(attemptedHistory, [uid(1), uid(2), uid(2), uid(3)]);
+    assert.equal(requests[3].seedReplaySince?.[uid(4)], null, 'the advancing account watermark does not erase the original floor for previously omitted seeds');
+  } finally {
+    await runtime?.close();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });
 
 it('isolated inbox polling is sequential, sales-only, never sends, and stops on close', async (t) => {

@@ -10,8 +10,26 @@ type discoveryStamp struct {
 	Generation int64  `json:"generation"`
 }
 type scheduledPeer struct{ peer, lane string }
+type seedWindow struct {
+	floors  seedFloors
+	backlog []string
+}
 
 func selectScheduledBatch(c *cache, targets, active []string, limit int) []scheduledPeer {
+	return scheduleInboxPeers(c, targets, active, limit, nil)
+}
+
+func discoveryBacklog(c *cache, window *seedWindow) []string {
+	discovered := []string{}
+	for _, peer := range c.DiscoveredPeers {
+		if _, isSeed := window.floors[peer]; !isSeed {
+			discovered = append(discovered, peer)
+		}
+	}
+	return discovered
+}
+
+func scheduleInboxPeers(c *cache, targets, active []string, limit int, window *seedWindow) []scheduledPeer {
 	if limit <= 0 {
 		return nil
 	}
@@ -25,7 +43,7 @@ func selectScheduledBatch(c *cache, targets, active []string, limit int) []sched
 			filtered = append(filtered, p)
 		}
 	}
-	active = normalizedPeers(filtered)
+	active = orderedUniquePeers(filtered)
 	recent := []string{}
 	for p := range c.PendingRecent {
 		if allowed[p] {
@@ -44,6 +62,15 @@ func selectScheduledBatch(c *cache, targets, active []string, limit int) []sched
 	})
 	queues := [][]string{selectBatch(active, c.NextActive, len(active)), recent, selectBatch(targets, c.NextPeer, len(targets))}
 	names := []string{"active", "recent", "backlog"}
+	seedBacklog := []string{}
+	preferDiscovery := c.PreferDiscoveryBacklog
+	if window != nil {
+		// Application keyset order is authoritative for both known lanes.
+		queues[0] = active
+		discovered := discoveryBacklog(c, window)
+		queues[2] = selectBatch(discovered, c.NextPeer, len(discovered))
+		seedBacklog = window.backlog
+	}
 	used := map[string]bool{}
 	out := []scheduledPeer{}
 	start := 0
@@ -56,6 +83,19 @@ func selectScheduledBatch(c *cache, targets, active []string, limit int) []sched
 			lane := (start + n) % 3
 			for len(queues[lane]) > 0 && used[queues[lane][0]] {
 				queues[lane] = queues[lane][1:]
+			}
+			if lane == 2 && window != nil {
+				for len(seedBacklog) > 0 && used[seedBacklog[0]] {
+					seedBacklog = seedBacklog[1:]
+				}
+				if len(seedBacklog) > 0 && (!preferDiscovery || len(queues[lane]) == 0) {
+					peer := seedBacklog[0]
+					seedBacklog = seedBacklog[1:]
+					used[peer], added, preferDiscovery = true, true, true
+					out = append(out, scheduledPeer{peer, "seed_backlog"})
+					continue
+				}
+				preferDiscovery = false
 			}
 			if len(queues[lane]) == 0 {
 				continue
@@ -73,13 +113,25 @@ func selectScheduledBatch(c *cache, targets, active []string, limit int) []sched
 	return out
 }
 func advanceScheduled(c *cache, targets, active []string, selected scheduledPeer) {
+	advanceInboxSchedule(c, targets, active, selected, nil)
+}
+
+func advanceInboxSchedule(c *cache, targets, active []string, selected scheduledPeer, window *seedWindow) {
 	switch selected.lane {
 	case "active":
-		tmp := cache{NextPeer: c.NextActive}
-		advancePeer(&tmp, active, selected.peer)
-		c.NextActive = tmp.NextPeer
+		if window == nil {
+			tmp := cache{NextPeer: c.NextActive}
+			advancePeer(&tmp, active, selected.peer)
+			c.NextActive = tmp.NextPeer
+		}
 	case "backlog":
+		if window != nil {
+			targets = discoveryBacklog(c, window)
+			c.PreferDiscoveryBacklog = false
+		}
 		advancePeer(c, targets, selected.peer)
+	case "seed_backlog":
+		c.PreferDiscoveryBacklog = true
 	}
 	delete(c.PendingRecent, selected.peer)
 	c.NextLane = (c.NextLane + 1) % 3

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseReaderOutput, runDmReadHelper, validateReaderScope } from '../../../src/providers/xhs/dm-read.ts';
+import { MAX_DM_READ_SEEDS, parseReaderOutput, runDmReadHelper, validateReaderScope } from '../../../src/providers/xhs/dm-read.ts';
 import { xhsProviderConfigFromEnv } from '../../../src/providers/xhs/index.ts';
 const sender = '687f3220000000001d00a4e4';
 const peer = '5a5ad21f4eacab4fe4b19852';
@@ -66,8 +66,16 @@ test('reader validates timestamp provenance without inventing platform timestamp
 });
 
 test('reader refuses invalid scope before starting its helper', async () => {
-  for (const peerPlatformUserIds of [['synthetic'], [peer, 'invalid']]) {
-    const result = await runDmReadHelper({ helperPath: '/missing', cookiesPath: '/cookies', accountId: account, senderPlatformUserId: sender, peerPlatformUserIds, since: null, timeoutMs: 50 });
+  const repeated = Array<string>(MAX_DM_READ_SEEDS + 1).fill(peer);
+  for (const changes of [
+    { peerPlatformUserIds: ['synthetic'] }, { peerPlatformUserIds: [peer, 'invalid'] },
+    { peerPlatformUserIds: repeated }, { priorityPeerPlatformUserIds: repeated },
+    { priorityPeerPlatformUserIds: ['c'.repeat(24)] },
+    { cookiesPath: '/' + 'x'.repeat(4096) },
+    { seedReplaySince: { ['c'.repeat(24)]: null } },
+    { seedReplaySince: { [peer]: 'invalid' } },
+  ]) {
+    const result = await runDmReadHelper({ helperPath: '/missing', cookiesPath: '/cookies', accountId: account, senderPlatformUserId: sender, peerPlatformUserIds: [peer], since: null, timeoutMs: 50, ...changes });
     assert.ok(!result.ok && /Invalid/.test(result.reason));
   }
 });

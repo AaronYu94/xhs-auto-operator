@@ -1,6 +1,7 @@
 import type { XhsInboxResult } from './types.ts';
 import { runDmReadViaAgent, runDmSendViaAgent } from './dm-agent.ts';
-import { DEFAULT_DM_READ_TIMEOUT_MS, parseReaderOutput, validateReaderScope, runDmReadHelper, type DmReadRunner } from './dm-read.ts';
+import { DEFAULT_DM_READ_TIMEOUT_MS, MAX_DM_READ_SEEDS, inboxUid, parseReaderOutput, validateReaderScope, runDmReadHelper, type DmReadRunner } from './dm-read.ts';
+import { attemptedInboxSeedCursor, nextInboxSeedPeers, type InboxSeedCursor, type InboxSeedStore } from './inbox-seed-window.ts';
 import { constants as fsConstants, accessSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Clock } from '../../core/clock.ts';
@@ -182,6 +183,7 @@ export interface McpProviderOptions {
   /** Internal account id → known contacted customer UIDs; absent means an empty scope. */
   resolveInboxPeers?: (internalAccountId: string) => string[];
   resolvePriorityInboxPeers?: (internalAccountId: string) => string[];
+  inboxSeedStore?: InboxSeedStore;
   /** checks whether a port is free (tests inject a fake) */
   probePort?: PortProbe;
   /** internal account id → platform account id (bootstrap passes a DB lookup); default identity */
@@ -776,6 +778,7 @@ export class McpXhsProvider implements XhsProvider {
   private readonly runDmRead: DmReadRunner;
   private readonly resolveInboxPeers: (internalAccountId: string) => string[];
   private readonly resolvePriorityInboxPeers: (internalAccountId: string) => string[];
+  private readonly inboxSeedStore: InboxSeedStore;
   private readonly probePort: PortProbe;
   /** instance name → the start in flight (a second click waits for the first instead of starting a second process) */
   private readonly localStarts = new Map<string, Promise<ProviderResult<XhsLocalInstance>>>();
@@ -847,6 +850,12 @@ export class McpXhsProvider implements XhsProvider {
     this.runDmRead = options.runDmRead ?? (this.cfg.dm_agent_socket ? req => runDmReadViaAgent(this.cfg.dm_agent_socket!, req) : runDmReadHelper);
     this.resolveInboxPeers = options.resolveInboxPeers ?? (() => []);
     this.resolvePriorityInboxPeers = options.resolvePriorityInboxPeers ?? (() => []);
+    const cursors = new Map<string, InboxSeedCursor>();
+    this.inboxSeedStore = options.inboxSeedStore ?? {
+      load: (account, sender) => cursors.get(JSON.stringify([account, sender])),
+      save: (account, sender, cursor) => { cursors.set(JSON.stringify([account, sender]), cursor); },
+      replaySince: () => undefined,
+    };
     this.probePort = options.probePort ?? probePortFree;
     const visibleLogin: XhsVisibleLoginApi | undefined = this.cfg.visible_login
       ? {
@@ -1292,23 +1301,51 @@ export class McpXhsProvider implements XhsProvider {
         const sender = await this.dmSessionIdentity(ep, tools, this.expectedUid(accountId) ?? platformAccount);
         if (!sender.ok) return sender;
         const peers = this.resolveInboxPeers(accountId);
-        if (!Array.isArray(peers) || peers.some((uid) => !/^[a-f0-9]{24}$/.test(uid))) return fail('UNAVAILABLE', 'Invalid known-customer inbox scope');
-        const peerPlatformUserIds = [...new Set(peers)];
+        if (!Array.isArray(peers)) return fail('UNAVAILABLE', 'Invalid known-customer inbox scope');
+        const known = new Set(peers);
+        for (const peer of known) {
+          if (!inboxUid(peer) || peer === sender.data) return fail('UNAVAILABLE', 'Invalid known-customer inbox scope');
+        }
         const priorityPeers = this.resolvePriorityInboxPeers(accountId);
-        if (!Array.isArray(priorityPeers) || priorityPeers.some(peer => !peerPlatformUserIds.includes(peer))) return fail('UNAVAILABLE', 'Invalid active inbox scope');
-        const priorityPeerPlatformUserIds = [...new Set(priorityPeers)];
-        const rawOutcome = await this.runDmRead({ peerPlatformUserIds, priorityPeerPlatformUserIds, senderPlatformUserId: sender.data, helperPath: cfg.helper_path, cookiesPath: join(cfg.data_dir, ready, 'cookies.json'), accountId: platformAccount, since, timeoutMs: cfg.timeout_ms ?? DEFAULT_DM_READ_TIMEOUT_MS });
+        if (!Array.isArray(priorityPeers)) return fail('UNAVAILABLE', 'Invalid active inbox scope');
+        const active = new Set(priorityPeers);
+        for (const peer of active) {
+          if (!known.has(peer)) return fail('UNAVAILABLE', 'Invalid active inbox scope');
+        }
+        let cursor = this.inboxSeedStore.load(accountId, sender.data);
+        if (!cursor && known.size > MAX_DM_READ_SEEDS) {
+          cursor = { activeAfter: '', backlogAfter: '', initialSince: since };
+          // Persist the starting replay floor before any observation can be omitted by a later window.
+          this.inboxSeedStore.save(accountId, sender.data, cursor);
+        }
+        const priorityPeerPlatformUserIds = cursor ? nextInboxSeedPeers([...active].sort(), cursor.activeAfter) : [...active];
+        const backlog = cursor ? nextInboxSeedPeers([...known].filter(peer => !active.has(peer)).sort(), cursor.backlogAfter) : [];
+        const peerPlatformUserIds = cursor ? [...priorityPeerPlatformUserIds, ...backlog] : [...known];
+        const seedReplaySince = cursor && peerPlatformUserIds.length ? Object.fromEntries(peerPlatformUserIds.map(peer => [
+          peer, this.inboxSeedStore.replaySince(accountId, sender.data, peer) ?? cursor.initialSince,
+        ])) : undefined;
+        const rawOutcome = await this.runDmRead({ peerPlatformUserIds, priorityPeerPlatformUserIds, seedReplaySince, senderPlatformUserId: sender.data, helperPath: cfg.helper_path, cookiesPath: join(cfg.data_dir, ready, 'cookies.json'), accountId: platformAccount, since, timeoutMs: cfg.timeout_ms ?? DEFAULT_DM_READ_TIMEOUT_MS });
         const outcome = validateReaderScope(parseReaderOutput(JSON.stringify({ version: 1, account_id: platformAccount,
           sender_user_id: rawOutcome.ok ? rawOutcome.senderPlatformUserId : sender.data,
           status: rawOutcome.ok ? 'ok' : rawOutcome.status === 'REQUIRES_AUTH' ? 'requires_auth' : 'unavailable',
           ...(rawOutcome.ok ? { messages: rawOutcome.messages } : { reason: rawOutcome.reason }), coverage: rawOutcome.coverage,
         }), 0, platformAccount, sender.data), peerPlatformUserIds, sender.data);
         const coverage = outcome.coverage ? { ...outcome.coverage, discovery: outcome.coverage.discovery ?? 'known_peers_only' as const } : undefined;
+        if (cursor && coverage && (outcome.ok || outcome.status === 'UNAVAILABLE')) {
+          const attempted = new Set([...coverage.checked_peer_ids, ...coverage.failed_peer_ids]);
+          if (attempted.size > 3) return fail('UNAVAILABLE', 'Inbox reader exceeded its peer attempt limit');
+          const activeAfter = attemptedInboxSeedCursor(cursor.activeAfter, priorityPeerPlatformUserIds, attempted);
+          const backlogAfter = attemptedInboxSeedCursor(cursor.backlogAfter, backlog, attempted);
+          if (activeAfter !== cursor.activeAfter || backlogAfter !== cursor.backlogAfter) {
+            this.inboxSeedStore.save(accountId, sender.data, { ...cursor, activeAfter, backlogAfter });
+          }
+        }
         if (!outcome.ok) return { ...fail(outcome.status, outcome.reason), coverage };
         if (outcome.senderPlatformUserId !== sender.data || outcome.messages.some((message) => message.account_id !== platformAccount)) return fail('UNAVAILABLE', 'Inbox reader account identity or customer scope mismatch');
         if (!coverage?.checked_peer_ids.length) return fail('UNAVAILABLE', 'Inbox reader lacks verified peer coverage');
         // The helper validates platform identity; the provider API uses the caller’s internal account id.
-        return { ok: true, data: outcome.messages.map((message) => ({ ...message, account_id: accountId })), coverage };
+        return { ok: true, data: outcome.messages.map((message) => ({ ...message, account_id: accountId })), coverage,
+          ...(seedReplaySince ? { seed_replay: { sender_user_id: sender.data, peer_ids: peerPlatformUserIds } } : {}) };
       } catch (err) { return this.toFailure(ep, err); }
     });
   }

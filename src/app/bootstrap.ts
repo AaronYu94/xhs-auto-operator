@@ -29,6 +29,7 @@ import { buildWorkflows, missingScheduledWorkflows } from '../operator/workflows
 import { createDecisionProvider, type DecisionProvider } from '../providers/decision/index.ts';
 import { createLlmProvider, createStudioLlmProvider, type LlmProvider } from '../providers/llm/index.ts';
 import { createXhsProvider, type McpEndpointConfig, type XhsProvider, type XhsProviderConfig } from '../providers/xhs/index.ts';
+import { INBOX_REPLAY_OVERLAP_MS } from '../providers/xhs/dm-read.ts';
 import { registerAllSkills } from '../skills/index.ts';
 import { SkillRegistry } from '../skills/registry.ts';
 import { redactConfig, type AppConfig } from './config.ts';
@@ -135,6 +136,19 @@ function buildXhsProvider(config: AppConfig, db: Db, clock: Clock): XhsProvider 
       resolveInboxPeers: cfg.resolveInboxPeers ?? ((id) => resolveKnownInboxPeers(db, id)),
       resolvePriorityInboxPeers: cfg.resolvePriorityInboxPeers ?? ((id) => resolvePriorityInboxPeers(db, id, clock.now(),
         config.automatic_messaging?.enabled ? config.automatic_messaging.cutover_at ?? undefined : undefined)),
+      inboxSeedStore: cfg.inboxSeedStore ?? {
+        load: (account, sender) => db.get(`SELECT active_after AS activeAfter, backlog_after AS backlogAfter, initial_since AS initialSince
+          FROM inbox_seed_cursors WHERE account_id=? AND sender_uid=?`, account, sender),
+        save: (account, sender, cursor) => db.run(`INSERT INTO inbox_seed_cursors(account_id,sender_uid,active_after,backlog_after,initial_since)
+          VALUES (?,?,?,?,?) ON CONFLICT(account_id,sender_uid) DO UPDATE SET
+            active_after=excluded.active_after, backlog_after=excluded.backlog_after`,
+          account, sender, cursor.activeAfter, cursor.backlogAfter, cursor.initialSince),
+        replaySince: (account, sender, peer) => {
+          const replay = db.get<{ replayed_at: string }>(`SELECT replayed_at FROM inbox_seed_replay
+            WHERE account_id=? AND sender_uid=? AND peer_id=?`, account, sender, peer);
+          return replay ? new Date(Date.parse(replay.replayed_at) - INBOX_REPLAY_OVERLAP_MS).toISOString() : undefined;
+        },
+      },
     };
     return createXhsProvider(clock, withResolvers);
   }

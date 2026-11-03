@@ -152,7 +152,11 @@ export interface XhsInboxCoverage {
   /** Individual completion times, bounded by the batch completion timestamp. */
   peer_checked_at?: Record<string, string>;
 }
-export type XhsInboxResult = ProviderResult<XhsInboundMessage[]> & { coverage?: XhsInboxCoverage };
+export type XhsInboxResult = ProviderResult<XhsInboundMessage[]> & {
+  coverage?: XhsInboxCoverage;
+  /** Set by the provider after verifying the window's replay scope, never taken from helper output. */
+  seed_replay?: { sender_user_id: string; peer_ids: string[] };
+};
 
 export interface XhsInboundMessage {
   /** First complete thread scan's StoreIDs; factual history, never automatic activation. */

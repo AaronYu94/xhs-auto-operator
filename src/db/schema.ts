@@ -1094,4 +1094,22 @@ CREATE TABLE inbox_message_order (
  observed_at TEXT NOT NULL
 );
 ` },
+  { version: 29, name: 'inbox_seed_windows', sql: `
+CREATE TABLE inbox_seed_cursors (
+ account_id TEXT NOT NULL REFERENCES xhs_accounts(id) ON DELETE CASCADE,
+ sender_uid TEXT NOT NULL,
+ active_after TEXT NOT NULL,
+ backlog_after TEXT NOT NULL,
+ initial_since TEXT,
+ PRIMARY KEY(account_id,sender_uid)
+);
+CREATE TABLE inbox_seed_replay (
+ account_id TEXT NOT NULL,
+ sender_uid TEXT NOT NULL,
+ peer_id TEXT NOT NULL,
+ replayed_at TEXT NOT NULL,
+ PRIMARY KEY(account_id,sender_uid,peer_id),
+ FOREIGN KEY(account_id,sender_uid) REFERENCES inbox_seed_cursors(account_id,sender_uid) ON DELETE CASCADE
+);
+` },
 ];

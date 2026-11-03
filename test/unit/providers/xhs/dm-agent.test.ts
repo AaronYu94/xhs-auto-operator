@@ -7,6 +7,7 @@ import { createServer, createConnection } from 'node:net';
 import { startDmAgent, runDmSendViaAgent, runDmReadViaAgent } from '../../../../src/providers/xhs/dm-agent.ts';
 import type { DmAgentOptions } from '../../../../src/providers/xhs/dm-agent.ts';
 import type { DmSendRequest } from '../../../../src/providers/xhs/dm-send.ts';
+import { MAX_DM_READ_SEEDS } from '../../../../src/providers/xhs/dm-read.ts';
 const sender = 'a'.repeat(24);
 const peer = 'b'.repeat(24);
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -118,8 +119,25 @@ test('agent carries active priority seeds and rejects priorities outside known s
     calls++; assert.deepEqual(r.priorityPeerPlatformUserIds, [peer]);
     return { ok: true, senderPlatformUserId: sender, messages: [] };
   } });
-  const read = { ...req, accountId: 'one', peerPlatformUserIds: [peer], priorityPeerPlatformUserIds: [peer], since: null };
+  const read = { ...req, accountId: 'one', peerPlatformUserIds: [peer, peer], priorityPeerPlatformUserIds: [peer, peer], since: null };
   assert.equal((await runDmReadViaAgent(socketPath, read)).ok, true);
   assert.equal((await runDmReadViaAgent(socketPath, { ...read, priorityPeerPlatformUserIds: ['d'.repeat(24)] })).ok, false);
+  // Raw clients cannot bypass the same pre-dedup count checks at the server.
+  for (const request of [
+    { ...read, peerPlatformUserIds: Array<string>(MAX_DM_READ_SEEDS + 1).fill(peer) },
+    { ...read, priorityPeerPlatformUserIds: Array<string>(MAX_DM_READ_SEEDS + 1).fill(peer) },
+    { ...read, priorityPeerPlatformUserIds: ['d'.repeat(24)] },
+  ]) {
+    const response = await new Promise<string>(resolve => {
+      const socket = createConnection(socketPath, () => socket.write(JSON.stringify({
+        request_id: 'c'.repeat(36), operation: 'read', request,
+      }) + '\n'));
+      let received = '';
+      socket.on('data', chunk => { received += chunk; });
+      socket.on('error', () => {});
+      socket.on('close', () => resolve(received));
+    });
+    assert.equal(response, '');
+  }
   assert.equal(calls, 1);
 });

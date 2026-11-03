@@ -6,7 +6,7 @@ import { dirname, basename, join, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { runDmSendHelper } from './dm-send.ts';
 import type { DmSendRequest, DmSendOutcome, DmSendRunner } from './dm-send.ts';
-import { runDmReadHelper, parseReaderOutput, validateReaderScope } from './dm-read.ts';
+import { runDmReadHelper, normalizeDmReadRequest, parseReaderOutput, validateReaderScope } from './dm-read.ts';
 import type { DmReadRequest, DmReadOutcome, DmReadRunner } from './dm-read.ts';
 
 const MAX_BYTES = 1024 * 1024;
@@ -44,11 +44,9 @@ async function validate(value: unknown, options: DmAgentOptions): Promise<{ enve
       || typeof s.text !== 'string' || !s.text.trim() || [...s.text].length > 300
       || (s.dryRun !== undefined && typeof s.dryRun !== 'boolean')) throw new Error('Invalid send');
   } else {
-    const r = e.request as DmReadRequest;
-    if (typeof r.accountId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_:.-]{0,255}$/.test(r.accountId)
-      || !Array.isArray(r.peerPlatformUserIds) || r.peerPlatformUserIds.length > 1000 || !r.peerPlatformUserIds.every(uid)
-      || (r.priorityPeerPlatformUserIds !== undefined && (!Array.isArray(r.priorityPeerPlatformUserIds) || r.priorityPeerPlatformUserIds.some(peer => !r.peerPlatformUserIds.includes(peer))))
-      || (r.since !== null && (typeof r.since !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(r.since) || !Number.isFinite(Date.parse(r.since))))) throw new Error('Invalid read');
+    const normalized = normalizeDmReadRequest({ ...e.request as DmReadRequest, helperPath: options.readHelperPath });
+    if (!normalized) throw new Error('Invalid read');
+    return { envelope: { ...e, request: normalized }, instance };
   }
   return { envelope: e, instance };
 }
@@ -154,8 +152,10 @@ export async function runDmSendViaAgent(socketPath: string, request: DmSendReque
     return r;
   } catch { return unknownSend(); }
 }
-export async function runDmReadViaAgent(socketPath: string, request: DmReadRequest): Promise<DmReadOutcome> {
+export async function runDmReadViaAgent(socketPath: string, rawRequest: DmReadRequest): Promise<DmReadOutcome> {
   try {
+    const request = normalizeDmReadRequest(rawRequest);
+    if (!request) return unavailable();
     const r = await exchange(socketPath, 'read', request) as DmReadOutcome;
     if (!r || typeof r.ok !== 'boolean') return unavailable();
     const parsed = parseReaderOutput(JSON.stringify({ version: 1,
