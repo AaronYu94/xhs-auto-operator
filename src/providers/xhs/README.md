@@ -87,7 +87,8 @@ Live detection details:
   session; logged out → `REQUIRES_AUTH`. Unreachable instances stay UNAVAILABLE (retryable), never REQUIRES_AUTH.
   A read that returns content renews a cached `logged_in` state (a logged-out session cannot return content), so a
   discovery batch probes the login once instead of every 60 s; it never turns an unknown or logged-out state into
-  logged in. Account status (`provider.auth.status`) still probes live every time.
+  logged in. Account status (`provider.auth.status`) still probes live every time, preferring dedicated identity
+  without loading notes. Use `auth.profile` when the full own-note list is needed.
 - **One page load per note.** `getNoteWithComments` returns the detail and comments from one `get_feed_detail`
   (`load_all_comments: true`); a note with an empty comment section is not re-verified (the note proves the page
   loaded). lead-discovery also skips notes it fetched within `REFETCH_AFTER_MS` (12 h), including notes an earlier

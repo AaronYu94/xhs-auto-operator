@@ -115,9 +115,26 @@ func selectedSite() string {
 }
 
 func verifyLogin(b *browser.Browser, expected string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), browser.SessionEvidenceBudget)
 	defer cancel()
 	return b.PublishSession(ctx, expected, selectedSite())
+}
+
+func verifyExistingSession(ctx context.Context, verify func(context.Context) error) error {
+	err := verify(ctx)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	switch err.Error() {
+	case "connector session page-open: unavailable", "connector session cookie-read: unavailable":
+		// The browser still holds the same jar and lease. A transient CDP
+		// failure gets one retry inside the original verification budget.
+		retry, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return verify(retry)
+	default:
+		return err
+	}
 }
 
 // qrScript finds the QR code the page currently asks for: the identity check Xiaohongshu shows after the scan of a
@@ -226,9 +243,14 @@ func run(timeout time.Duration, qrPath, expected string) (code int) {
 	}()
 
 	if hasSavedSession(store) {
-		if (expected != "" || store.Binding().UID != "") && verifyLogin(b, expected) == nil {
-			logrus.Info("LOGIN_OK: already logged in")
-			return 0
+		if expected != "" || store.Binding().UID != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), browser.SessionEvidenceBudget)
+			err := verifyExistingSession(ctx, func(ctx context.Context) error { return b.PublishSession(ctx, expected, selectedSite()) })
+			cancel()
+			if err == nil {
+				logrus.Info("LOGIN_OK: already logged in")
+				return 0
+			}
 		}
 		b = b.NewLoginCandidate()
 		defer b.Close()

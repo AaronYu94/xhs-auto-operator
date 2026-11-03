@@ -141,7 +141,7 @@ func main() {
 	account := flag.String("account-id", "", "configured account ID")
 	sender := flag.String("sender-uid", "", "actual logged-in user UID")
 	sinceArg := flag.String("since", "", "inclusive UTC RFC3339 observation watermark")
-	timeout := flag.Duration("timeout", 60*time.Second, "overall timeout")
+	timeout := flag.Duration("timeout", 120*time.Second, "overall timeout")
 	headless := flag.Bool("headless", true, "run headless")
 	var targets, priority peers
 	floors := seedFloors{}
@@ -219,9 +219,13 @@ func main() {
 	}
 	ctx, lifetime, cancel := browser.HelperContexts(*timeout)
 	defer cancel()
+	if ctx.Err() != nil {
+		out.Reason = "inbox reader deadline leaves no time for verified browser cleanup"
+		return
+	}
 	cookiePath := cookies.GetCookiesFilePath()
 	cpath := filepath.Join(filepath.Dir(cookiePath), ".dm-inbox-observed.json")
-	b := browser.NewBrowser(*headless, browser.MainlandOnly(), browser.WithAccountFingerprint(), browser.WithCleanupContext(lifetime))
+	b := browser.NewBrowser(*headless, browser.MainlandOnly(), browser.WithAccountFingerprint(), browser.WithStartupContext(ctx), browser.WithCleanupContext(lifetime))
 	defer b.Close()
 	state, err := loadCache(cpath, *account, *sender)
 	if err != nil {

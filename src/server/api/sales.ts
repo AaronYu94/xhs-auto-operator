@@ -221,7 +221,7 @@ export function registerSalesRoutes(router: Router, runtime: ServerRuntime, opti
   router.post('/api/research-session/status', async () => {
     if (!ctx.xhs.auth) return json({ applicable: false, reason: `${ctx.xhs.name} 不需要扫码登录` });
     const res = await ctx.xhs.auth.status(null);
-    if (!res.ok) return json({ applicable: true, logged_in: false, status: res.status, reason: res.reason, message: loginWaitMessage(res.reason) });
+    if (!res.ok) return json({ applicable: true, logged_in: false, auth_state: res.status === 'REQUIRES_AUTH' ? 'requires_auth' : 'unknown', status: res.status, reason: res.reason, message: loginWaitMessage(res.reason) });
     return json({
       applicable: true,
       logged_in: res.data.logged_in,

@@ -65,7 +65,7 @@ func command() int {
 	dryRun := flag.Bool("dry-run", false, "stop before sending and report the surfaces found")
 	headless := flag.Bool("headless", true, "run headless")
 	shotDir := flag.String("shot", "", "directory for screenshots (optional)")
-	timeout := flag.Duration("timeout", 90*time.Second, "overall deadline")
+	timeout := flag.Duration("timeout", 120*time.Second, "overall deadline")
 	flag.Parse()
 
 	// The message body comes through the environment, never argv: a DM belongs in this process, not in `ps` output.
@@ -76,8 +76,12 @@ func command() int {
 	}
 	ctx, lifetime, cancel := browser.HelperContexts(*timeout)
 	defer cancel()
+	if ctx.Err() != nil {
+		fmt.Println("SEND_FAILED: deadline leaves no time for verified browser cleanup")
+		return 2
+	}
 
-	b := browser.NewBrowser(*headless, browser.MainlandOnly(), browser.WithAccountFingerprint(), browser.WithCleanupContext(lifetime))
+	b := browser.NewBrowser(*headless, browser.MainlandOnly(), browser.WithAccountFingerprint(), browser.WithStartupContext(ctx), browser.WithCleanupContext(lifetime))
 	return withBrowserLifetime(b.Close, func() int {
 		if *verifyID != "" {
 			p, err := b.NewPageContext(ctx)

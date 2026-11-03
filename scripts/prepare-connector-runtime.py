@@ -23,7 +23,53 @@ if f"{headless_module} {headless_version} {dependency['Sum']}" not in (src/'go.s
 headless = src/'browser/headless'
 shutil.copytree(root/'tools/connector-runtime/headless',headless)
 for filename in ('headless_browser.go','LICENSE'):
-    shutil.copy(pathlib.Path(dependency['Dir'])/filename,headless/filename)
+    shutil.copyfile(pathlib.Path(dependency['Dir'])/filename,headless/filename)
+
+# The pinned factory panics before its caller can install a Close defer.
+# Track whether we crossed the launch boundary, and bound launch and CDP setup.
+edit('browser/headless/headless_browser.go', '"encoding/json"', '"encoding/json"\n "context"')
+edit('browser/headless/headless_browser.go', 'func New(options ...Option) *Browser {', '''func startBrowser(ctx context.Context, options ...Option) (out *Browser, attempted bool, phase string) {
+ phase = "configure"
+ defer func(){ if recover()!=nil { out=nil } }()
+ if ctx.Err()!=nil { return nil,false,"deadline" }''')
+edit('browser/headless/headless_browser.go', 'l := launcher.New().', 'l := launcher.New().Context(ctx).')
+edit('browser/headless/headless_browser.go', '''url := l.MustLaunch()
+
+	browser := rod.New().
+		ControlURL(url).
+		Trace(cfg.Trace).
+		MustConnect()''', '''var loaded []*proto.NetworkCookie
+ if cfg.Cookies!="" {
+   if json.Unmarshal([]byte(cfg.Cookies),&loaded)!=nil || loaded==nil {return nil,false,"cookies"}
+   for _, c:=range loaded {if c==nil {return nil,false,"cookies"}}
+ }
+ if ctx.Err()!=nil { return nil,false,"deadline" }
+ // Once Launch was entered, only a containment proof may authorize release.
+ attempted,phase=true,"launch"
+ url,err:=l.Launch()
+ if err!=nil {return nil,true,"launch"}
+ defer func(){
+   if out==nil || ctx.Err()!=nil { l.Kill() }
+ }()
+ phase="connect"
+ // Preserve Rod's event context for the life of a successful browser while
+ // ensuring canceled startup cannot leave a Connect waiting indefinitely.
+ browserCtx,stopBrowser:=context.WithCancel(context.Background())
+ stopStartup:=context.AfterFunc(ctx,stopBrowser)
+ defer func(){ if !stopStartup() || out==nil {stopBrowser()} }()
+ browser:=rod.New().ControlURL(url).Trace(cfg.Trace).Context(browserCtx)
+ if err=browser.Connect();err!=nil {return nil,true,"connect"}
+ phase="cookies"''')
+edit('browser/headless/headless_browser.go', '''if cfg.Cookies != "" {
+		var cookies []*proto.NetworkCookie
+		if err := json.Unmarshal([]byte(cfg.Cookies), &cookies); err != nil {
+			logrus.Warnf("failed to unmarshal cookies: %v", err)
+		} else {
+			browser.MustSetCookies(cookies...)
+		}
+	}''', 'if loaded!=nil {browser.Context(ctx).MustSetCookies(loaded...)}')
+edit('browser/headless/headless_browser.go', 'buildUAOverride(browser, cfg.Language)', 'buildUAOverride(browser.Context(ctx), cfg.Language)')
+edit('browser/headless/headless_browser.go', '\n\treturn b\n}', '\n if ctx.Err()!=nil {return nil,true,"deadline"}\n return b,true,""\n}')
 
 shutil.copytree(root/'tools/connector-runtime/accountlock',src/'accountlock',dirs_exist_ok=True)
 shutil.copy(root/'tools/connector-runtime/browser/owned.go',src/'browser/owned.go')
@@ -32,28 +78,37 @@ for item in (root/'tools/connector-runtime/cookies').glob('*.go'):
 for item in (root/'tools/connector-runtime/browser').glob('session*.go'):
     shutil.copy(item, src/'browser'/item.name)
 edit('browser/browser.go','func NewBrowser(headless bool, options ...Option) *headless_browser.Browser {', '''func NewBrowser(headless bool, options ...Option) *Browser {
- return newOwnedBrowser(headless, acquireOperation(), options...)
+ // On an unprovisioned workstation downloading the pinned browser can
+ // outlive a helper watchdog. Do it before creating an account lease.
+ binPath,err:=EnsureBrowser()
+ if err!=nil {panic("connector browser binary unavailable")}
+ return newOwnedBrowser(headless, acquireOperation(), binPath, options...)
 }
-func newOwnedBrowser(headless bool, lease *accountlock.Lease, options ...Option) *Browser {''')
-edit('browser/browser.go','"fmt"','"fmt"\n "github.com/xpzouying/xiaohongshu-mcp/accountlock"')
+func newOwnedBrowser(headless bool, lease *accountlock.Lease, binPath string, options ...Option) *Browser {
+ opening := false
+ defer func(){if !opening {if err:=lease.Release();err!=nil{panic(err)}}}()
+''')
+edit('browser/browser.go','binPath, err := EnsureBrowser()\n\tif err != nil {\n\t\tpanic(fmt.Sprintf("内置浏览器不可用，拒绝启动: %v", err))\n\t}', '')
+edit('browser/browser.go','"fmt"','"errors"\n "io/fs"')
+edit('browser/browser.go','"errors"','"errors"\n "github.com/xpzouying/xiaohongshu-mcp/accountlock"')
 edit('browser/browser.go','"github.com/xpzouying/headless_browser"','"github.com/xpzouying/xiaohongshu-mcp/browser/headless"')
 edit('browser/browser.go','cookies.NewLoadCookie(cookiePath)','cookies.NewLoadCookie(cookiePath, lease)')
-edit('browser/browser.go','return headless_browser.New(opts...)','return openOwned(opts, lease, cookieLoader, cfg)')
-edit('browser/browser.go','proxy string\n}', 'proxy string\n skipRefresh bool\n mainlandOnly bool\n candidateSeed bool\n transientJar []byte\n cleanupContext context.Context\n}')
+edit('browser/browser.go','return headless_browser.New(opts...)','opening=true\n return openOwned(opts, lease, cookieLoader, cfg, binPath)')
+edit('browser/browser.go','proxy string\n}', 'proxy string\n skipRefresh bool\n mainlandOnly bool\n candidateSeed bool\n transientJar []byte\n startupContext context.Context\n cleanupContext context.Context\n}')
 edit('browser/browser.go','\n\t// 只用内置浏览器', '''
  if cfg.mainlandOnly && cookies.AccountSite(cookies.GetCookiesFilePath())!="mainland" {
-  if err:=lease.Release();err!=nil{panic(err)}
   panic("Rednote session supports own-profile reads only")
  }
  if cfg.candidateSeed {cfg.fingerprintSeed=cookies.AccountFingerprint(cookies.GetCookiesFilePath(),configs.NewCandidateSeed)}
 \t// 只用内置浏览器''')
-edit('browser/browser.go','"fmt"', '"fmt"\n "context"\n "github.com/xpzouying/xiaohongshu-mcp/configs"')
+edit('browser/browser.go','"errors"', '"errors"\n "context"\n "github.com/xpzouying/xiaohongshu-mcp/configs"')
 with (src/'configs/seed.go').open('a') as f:
     f.write('''
 // NewCandidateSeed is used by the account browser before verified publication.
 func NewCandidateSeed() int { return newSeed() }
 ''')
 edit('browser/browser.go','if data, err := cookieLoader.LoadCookies(); err == nil {','if len(cfg.transientJar)>0 { opts=append(opts,headless_browser.WithCookies(string(cfg.transientJar))) } else if data, err := cookieLoader.LoadCookies(); err == nil {')
+edit('browser/browser.go','} else {\n\t\tlogrus.Warnf("failed to load cookies: %v", err)\n\t}', '} else if !errors.Is(err, fs.ErrNotExist) {panic("connector session cookie-load: unavailable")}')
 edit('xiaohongshu/site.go','b, err := os.ReadFile(cookies.GetCookiesFilePath() + ".site")\n\treturn err == nil && strings.TrimSpace(string(b)) == "rednote"', 'return cookies.AccountSite(cookies.GetCookiesFilePath()) == "rednote"')
 edit('xiaohongshu/site.go','\t"os"\n','')
 # Session writes during login carry the precise owner capability. Other writes
@@ -87,7 +142,12 @@ func openServiceBrowser(options ...browser.Option) *browser.Browser {''')
 edit('service.go','return browser.NewBrowser(configs.IsHeadless(),\n\t\tbrowser.WithFingerprintSeed(configs.FingerprintSeed()),\n\t\tbrowser.WithProxy(configs.Proxy()),\n\t)', '''return browser.NewBrowser(configs.IsHeadless(),append(options,
  browser.WithAccountFingerprint(),browser.WithProxy(configs.Proxy()))...)''')
 edit('service.go','func withBrowserPage(fn func(*rod.Page) error) error {\n\tb := newBrowser()', 'func withBrowserPage(fn func(*rod.Page) error) error {\n b := openServiceBrowser()')
-edit('identity.go','b := newBrowser()', 'b := openServiceBrowser()')
+edit('identity.go','ctx, cancel := context.WithTimeout(ctx, 35*time.Second)\n\tdefer cancel()\n\tb := newBrowser()\n\tdefer b.Close()', '''b := openServiceBrowser(browser.WithStartupContext(ctx))
+ defer b.Close()
+ ctx,cancel:=context.WithTimeout(ctx,browser.SessionEvidenceBudget)
+ defer cancel()''')
+edit('identity.go','"github.com/xpzouying/xiaohongshu-mcp/xiaohongshu"', '"github.com/xpzouying/xiaohongshu-mcp/xiaohongshu"\n "github.com/xpzouying/xiaohongshu-mcp/browser"')
+edit('identity.go','\n\t"time"','')
 edit('identity.go','page := b.NewPage()\n\tdefer page.Close()\n\treturn sessionidentity.Read(ctx, page, xiaohongshu.SiteURL("https://www.xiaohongshu.com/explore"))', 'return b.ReadIdentity(ctx, expectedUID, cookies.AccountSite(cookies.GetCookiesFilePath()))')
 edit('identity.go','"github.com/xpzouying/xiaohongshu-mcp/xiaohongshu"', '"github.com/xpzouying/xiaohongshu-mcp/cookies"')
 edit('main.go','\tconfigs.SetFingerprintSeed(configs.ResolveFingerprintSeed(\n\t\tcookies.NewLoadCookie(cookies.GetCookiesFilePath())))\n','')

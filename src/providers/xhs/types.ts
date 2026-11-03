@@ -286,11 +286,11 @@ export interface XhsLoginStatus {
   logged_in: boolean;
   /** nickname reported by the session (null when logged out or unknown) */
   username: string | null;
-  /** Xiaohongshu user id of the logged-in user when it could be verified (own notes on get_my_profile) */
+  /** Xiaohongshu user id of the logged-in user when verified. */
   platform_user_id: string | null;
   /** 小红书号 (redId) of the logged-in user when readable */
   red_id: string | null;
-  /** the session's own profile (get_my_profile) when it was read; null when logged out / unreadable */
+  /** The session's basic or full own profile; null when logged out or unreadable. */
   profile: XhsOwnProfile | null;
   detail: string;
   /** which instance answered, e.g. 'account xhs-hz-i3' / 'research' (no URL token) */
@@ -312,7 +312,7 @@ export interface XhsAuthApi {
   identity?(accountId: string): Promise<ProviderResult<XhsLoginStatus>>;
   /** Full own profile, intended for background loading after binding. */
   profile?(accountId: string): Promise<ProviderResult<XhsLoginStatus>>;
-  /** Fresh login probe of the account's instance (accountId null = research instance). */
+  /** Fresh login probe, without waiting for notes when dedicated identity is supported (null = research instance). */
   status(accountId: string | null, options?: { freshIdentity?: boolean }): Promise<ProviderResult<XhsLoginStatus>>;
   /** Request a login QR code on the account's instance (replaces any pending QR login there). */
   loginQrcode(accountId: string | null): Promise<ProviderResult<XhsLoginQrcode>>;

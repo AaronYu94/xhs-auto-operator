@@ -930,7 +930,7 @@ export class McpXhsProvider implements XhsProvider {
       status = fail('UNAVAILABLE', 'account connection unavailable', true);
       probe = { endpoint: ep, tools, unreachable: status.reason, login: 'unknown', loginDetail: '', username: null };
     } else if (tools.some(t => t.name === 'get_my_identity')) {
-      status = await this.accountIdentity(accountId);
+      status = await this.readAccountIdentity(ep, accountId, tools);
       probe = { endpoint: ep, tools, unreachable: null, login: status.ok ? 'logged_in' : status.status === 'REQUIRES_AUTH' ? 'logged_out' : 'unknown',
         loginDetail: status.ok ? status.data.detail : status.reason, username: status.ok ? status.data.username : null };
     } else {
@@ -1416,7 +1416,7 @@ export class McpXhsProvider implements XhsProvider {
       const response = await ep.client.callTool(tool, tool === 'get_my_profile' ? { tab: 'note' } : identityArgs(tools, configuredAccount));
       payload = parseToolJson(response.text);
     } catch (err) {
-      if (tool === 'get_my_identity') return dedicatedIdentityFailure(err);
+      if (tool === 'get_my_identity') return this.identityFailure(ep, err);
       throw err;
     }
     const root = Array.isArray(payload) ? {} : isObject(payload.userBasicInfo) ? payload : obj(payload.data);
@@ -1508,41 +1508,69 @@ export class McpXhsProvider implements XhsProvider {
   /** Concurrent status requests for one instance (console polling, fleet sync) share a single live probe. */
   private identityReads = new Map<string, Promise<ProviderResult<XhsLoginStatus>>>();
   private accountIdentity(accountId: string, full = false): Promise<ProviderResult<XhsLoginStatus>> {
-    const ep=this.authEndpoint(accountId);if(!isEndpoint(ep))return Promise.resolve(ep);
-    const key=ep.key+(full?':profile':':identity');
-    const prior=this.identityReads.get(key);if(prior)return prior;
-    const read=(async(): Promise<ProviderResult<XhsLoginStatus>>=>{
-      const tool=full?'get_my_profile':'get_my_identity';
-      const tools=await this.tools(ep);
-      if(!tools.some(t=>t.name===tool))return this.authStatus(accountId,true);
+    const ep = this.authEndpoint(accountId);
+    if (!isEndpoint(ep)) return Promise.resolve(ep);
+    return this.tools(ep).then((tools) => {
+      const tool = full ? 'get_my_profile' : 'get_my_identity';
+      if (tools.some((t) => t.name === tool)) return this.readAccountIdentity(ep, accountId, tools, full);
+      if (full && tools.some((t) => t.name === 'get_my_identity')) return fail('UNAVAILABLE', '账号主页工具暂不可用');
+      return this.authStatus(accountId, true);
+    }).catch(() => fail('UNAVAILABLE', '账号连接暂不可用', true));
+  }
+
+  private readAccountIdentity(ep: Endpoint, accountId: string | null, tools: McpToolInfo[], full = false): Promise<ProviderResult<XhsLoginStatus>> {
+    const expected = accountId ? this.expectedUid(accountId) : null;
+    const key = JSON.stringify([ep.key, full ? 'profile' : 'identity', expected]);
+    const prior = this.identityReads.get(key);
+    if (prior) return prior;
+    const read = (async (): Promise<ProviderResult<XhsLoginStatus>> => {
+      const tool = full ? 'get_my_profile' : 'get_my_identity';
       let payload: ReturnType<typeof parseToolJson>;
       try {
-        payload = parseToolJson(await this.call(ep, tool, full ? { tab: 'note' } : identityArgs(tools, this.expectedUid(accountId)), 'read'));
+        payload = parseToolJson(await this.call(ep, tool, full ? { tab: 'note' } : identityArgs(tools, expected), 'read'));
       } catch (err) {
-        if (!full) return dedicatedIdentityFailure(err);
-        throw err;
+        if (!full) return this.identityFailure(ep, err);
+        return fail('UNAVAILABLE', '暂时无法读取小红书账号主页', true);
       }
       const identity=identityFromMyProfile(payload);
       const profile=profileFromMyProfile(payload);
       const root=Array.isArray(payload)?{}:isObject(payload.userBasicInfo)?payload:obj(payload.data);
       const id=full?identity.platform_user_id:strOrNull(root.userId);
-      if(!id||!profile.nickname||(!full&&!/^[a-f0-9]{24}$/.test(id)))return full ? fail('REQUIRES_AUTH','真实账号身份尚未确认') : dedicatedIdentityFailure(null);
+      if (!id || !profile.nickname || (!full && !/^[a-f0-9]{24}$/.test(id))) {
+        return full ? fail('UNAVAILABLE', '暂时无法核实账号主页身份', true) : dedicatedIdentityFailure(null);
+      }
+      if (expected && id !== expected) return fail('REQUIRES_AUTH', '当前登录身份与该账号不符');
       profile.site=this.isRednoteEndpoint(ep.url)?'rednote':'mainland';
       if(profile.site==='rednote')profile.notes=profile.notes.map(n=>({...n,url:n.url.replace('https://www.xiaohongshu.com/explore/','https://www.rednote.com/discovery/item/')}));
       return {ok:true,data:{logged_in:true,username:profile.nickname,platform_user_id:id,red_id:profile.red_id,profile,detail:full?'Own profile loaded':'Identity verified without notes',endpoint_label:ep.label}};
-    })().catch((e:unknown)=>fail('UNAVAILABLE',e instanceof Error?e.message:'身份读取失败',true)).finally(()=>this.identityReads.delete(key));
+    })().catch(() => fail('UNAVAILABLE', '身份读取失败', true)).finally(() => this.identityReads.delete(key));
     this.identityReads.set(key,read);return read;
   }
 
   private authStatus(accountId: string | null, freshIdentity = false): Promise<ProviderResult<XhsLoginStatus>> {
     const ep = this.authEndpoint(accountId);
     if (!isEndpoint(ep)) return Promise.resolve(ep);
-    if (freshIdentity) return (this.statusInFlight.get(ep.key) ?? Promise.resolve()).then(() => this.probeAuthStatus(ep, true));
+    if (freshIdentity) return (this.statusInFlight.get(ep.key) ?? Promise.resolve()).then(() => this.probeAccountStatus(ep, accountId, true));
     const inFlight = this.statusInFlight.get(ep.key);
     if (inFlight) return inFlight;
-    const probe = this.probeAuthStatus(ep).finally(() => this.statusInFlight.delete(ep.key));
+    const probe = this.probeAccountStatus(ep, accountId).finally(() => this.statusInFlight.delete(ep.key));
     this.statusInFlight.set(ep.key, probe);
     return probe;
+  }
+
+  private async probeAccountStatus(ep: Endpoint, accountId: string | null, freshIdentity = false): Promise<ProviderResult<XhsLoginStatus>> {
+    const tools = await this.tools(ep).catch(() => null);
+    if (!tools) return fail('UNAVAILABLE', '账号连接暂不可用', true);
+    if (tools.some((t) => t.name === 'get_my_identity')) {
+      const status = await this.readAccountIdentity(ep, accountId, tools);
+      if (status.ok) this.pendingLogin.delete(ep.key);
+      return status;
+    }
+    return this.probeAuthStatus(ep, freshIdentity, await this.checkLogin(ep, true, tools));
+  }
+
+  private identityFailure(ep: Endpoint, err: unknown): ProviderFailure {
+    return dedicatedIdentityFailure(err, this.isRednoteEndpoint(ep.url) ? 'https://www.rednote.com' : 'https://www.xiaohongshu.com');
   }
 
   private loginPending(ep: Endpoint): boolean {
@@ -2081,8 +2109,9 @@ export class McpXhsProvider implements XhsProvider {
       }
       this.loginCache.delete(ep.key);
       if (err instanceof McpError && err.kind === 'tool' && err.message.startsWith('检查登录状态失败: ')) {
-        return dedicatedIdentityFailure(new McpError('tool', err.message.slice('检查登录状态失败: '.length), { method: 'tools/call' }));
+        return this.identityFailure(ep, new McpError('tool', err.message.slice('检查登录状态失败: '.length), { method: 'tools/call' }));
       }
+      if (err instanceof McpError && err.kind === 'tool' && err.message.startsWith('工具 check_login_status 执行时发生内部错误: connector ')) return this.identityFailure(ep, err);
       return this.toFailure(ep, err);
     }
   }
@@ -2257,9 +2286,22 @@ function identityArgs(tools: McpToolInfo[], expected: string | null): Record<str
 }
 
 /** Only a failed dedicated own-identity tool can supply this diagnostic. */
-function dedicatedIdentityFailure(err: unknown): ProviderFailure {
+function dedicatedIdentityFailure(err: unknown, expectedOrigin = 'https://www.xiaohongshu.com'): ProviderFailure {
   const unavailable = fail('UNAVAILABLE', '暂时无法核实小红书账号身份', true);
   if (!(err instanceof McpError) || err.kind !== 'tool' || err.method !== 'tools/call' || err.message.length > 4096) return unavailable;
+  const panicDetail = /^工具 (?:get_my_identity|check_login_status) 执行时发生内部错误: ([^\r\n]+)\n\n请查看服务端日志获取详细信息。$/.exec(err.message)?.[1];
+  const detail = panicDetail ?? err.message;
+  if (detail === 'account operation unavailable: active or unverified browser cleanup'
+      || detail === 'connector account operation unavailable: active or unverified browser cleanup'
+      || /^connector browser startup (?:configure|deadline|launch|connect|cookies|startup-unconfirmed): (?:cleanup|lease release) unconfirmed$/.test(detail)) {
+    return fail('UNAVAILABLE', '账号浏览器暂不可用，正在等待连接恢复', true);
+  }
+  if (/^connector browser startup (?:configure|deadline|launch|connect|cookies): cleanup verified$/.test(detail)) {
+    return fail('UNAVAILABLE', '账号浏览器未能启动，系统会自动重试', true);
+  }
+  if (detail === 'connector browser binary unavailable' || /^connector session (?:verify|page-open|identity|cookie-load|cookie-read|publish|browser-close): (?:deadline|canceled|unavailable)$/.test(detail)) {
+    return fail('UNAVAILABLE', '小红书身份检查暂未完成，系统会自动重试', true);
+  }
   if (err.message === 'verified login is for a different account' || err.message === 'configured account does not match the saved session') return fail('REQUIRES_AUTH', '当前登录身份与该账号不符');
   const match = /^(?:signed-in own-profile identity unavailable|account basic identity unavailable) \(diagnostic=(\{[^\r\n]+\})\)$/.exec(err.message);
   if (!match) return unavailable;
@@ -2267,7 +2309,7 @@ function dedicatedIdentityFailure(err: unknown): ProviderFailure {
   try { diagnostic = obj(JSON.parse(match[1])); } catch { return unavailable; }
   const snapshot = obj(diagnostic.snapshot);
   if (diagnostic.snapshotError !== undefined || snapshot.readyState !== 'complete'
-      || (snapshot.origin !== 'https://www.xiaohongshu.com' && snapshot.origin !== 'https://www.rednote.com')
+      || snapshot.origin !== expectedOrigin
       || !(snapshot.pathKind === 'explore' && (snapshot.routeShape === '/' || snapshot.routeShape === '/explore')
         || snapshot.pathKind === 'other' && (snapshot.routeShape === '/login' || snapshot.routeShape === '/website-login'))
       || snapshot.ownLinks !== 0 || snapshot.uniqueOwnUIDs !== 0 || snapshot.foreignLinks !== 0

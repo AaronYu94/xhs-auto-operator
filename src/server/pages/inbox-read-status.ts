@@ -1,7 +1,8 @@
 import type { AppContext } from '../../app/context.ts';
 import type { XhsStrangerFolderStatus } from '../../providers/xhs/types.ts';
-import { inboxPollHealth, inboxPollHoldReason } from '../../skills/sales/conversation/inbox-health.ts';
+import { inboxPollHealth, inboxPollHoldReason, inboxSessionIssuePredates } from '../../skills/sales/conversation/inbox-health.ts';
 import { esc, fmtTime } from '../render.ts';
+import { isRecentCheck } from './connection-state.ts';
 
 const folderStatusCopy: Record<XhsStrangerFolderStatus, string> = {
   partial: '上次打开了陌生人文件夹，并查看了部分列表。',
@@ -47,6 +48,11 @@ export function inboxReadStatus(ctx: AppContext, accountId: string, tz: string, 
   const humanAction = health?.reason === 'requires_auth' || health?.reason === 'challenge';
   const next = health?.next_attempt_at ? Date.parse(health.next_attempt_at) : NaN;
   const retry = !humanAction && Number.isFinite(next) ? (next > now ? '最早可重试：' + fmtTime(health?.next_attempt_at, tz) : '已可重试，等待下一轮') : null;
-  const hold = inboxPollHoldReason(health) ?? (peerId && read && 'needs_complete_read' in read && read.needs_complete_read ? '该客户的私信等待再次读取' : null);
+  const account = humanAction ? ctx.db.table('xhs_accounts').get(accountId) : undefined;
+  const historicalLoginHold = account?.auth_state === 'unknown' && isRecentCheck(account.auth_checked_at, now)
+    && inboxSessionIssuePredates(health, account.auth_checked_at);
+  const hold = historicalLoginHold
+    ? (health?.reason === 'challenge' ? '上次读取遇到安全验证' : '上次读取需要登录') + '；本次连接未能确认，系统会再次检查。'
+    : inboxPollHoldReason(health) ?? (peerId && read && 'needs_complete_read' in read && read.needs_complete_read ? '该客户的私信等待再次读取' : null);
   return [scope, lastRead, hold, retry].filter(Boolean).map(line => '<p class="tiny muted">' + esc(line) + '</p>').join('');
 }

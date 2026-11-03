@@ -19,6 +19,7 @@ Environment=XDG_CACHE_HOME=/opt/xhs-mcp/cache
 Environment=COOKIES_PATH=/var/lib/xhs-mcp/%i/cookies.json
 Environment=TMPDIR=/var/lib/xhs-mcp/%i/tmp
 Environment=TZ=Asia/Shanghai
+Environment=XHS_MCP_MANAGED_SLOT=%i
 UnsetEnvironment=XHS_PROXY XHS_FP_SEED
 StateDirectory=xhs-mcp/%i
 StateDirectoryMode=0700
@@ -27,6 +28,8 @@ ExecStartPre=/usr/bin/mkdir -p /var/lib/xhs-mcp/%i/config /var/lib/xhs-mcp/%i/tm
 ExecStart=/opt/xhs-mcp/bin/xiaohongshu-mcp -port 127.0.0.1:${XHS_MCP_PORT} -headless=true
 Restart=on-failure
 RestartSec=10
+Delegate=no
+KillMode=control-group
 TimeoutStopSec=20
 UMask=0077
 # Chromium can briefly exceed 2 GiB while rendering the QR login page.

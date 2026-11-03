@@ -43,6 +43,15 @@ accounts' login/DM work. The command reports and retires any remaining leases ow
 verified empty. Leases owned by other accounts' running MCP units stay held. Account session files and the records
 for unknown outbound deliveries stay in place for ordinary audited reconciliation.
 
+Before starting Chromium the runtime prepares its binary outside the account lease. The constructor then
+bounds startup and CDP setup. A failure before launch can release the lease without checking processes. For a
+completed post-launch failure only the dedicated systemd MCP instance can release it automatically: the unit
+explicitly opts in, is loaded and active with `Delegate=no` and `KillMode=control-group`, and its exact kernel
+cgroup matches its configured slot and main PID. That group must contain only the server itself with no child
+groups. This assumes the root-owned deployment keeps all Chromium descendants in the undelegated cgroup.
+Shared agents, abandoned constructor calls and any unverified process state keep the lease for the recovery
+command above.
+
 Use this command only for the documented systemd layout, with every producer contained in the selected MCP
 unit, console or the two shared agents. A version 1, missing, malformed or unmanaged owner record cannot prove
 that boundary. Keep its lease held and investigate the entire host or external runtime before attempting recovery.
@@ -56,9 +65,11 @@ snapshot only after a changed jar passes a fresh own-identity probe for that sam
 bound snapshot with an empty jar retaining only site policy and fingerprint seed. No browser profile or other site
 cookie domains are shared. Build and deploy the same four binaries to every connector slot and agent.
 
-Refresh bounds the full browser probe, including the initial cookie read, tab creation and tab close. DM helpers
-reserve part of the configured wall-clock budget for closing the browsers before the process watchdog expires. A
-late transport or launcher result cannot publish credentials or release a lease after its deadline.
+Refresh gives a changed jar the same 35-second evidence window as the dedicated identity probe, including
+fallback navigation. DM helpers reserve 51 seconds for the changed-jar read, one renewal, and all browser and
+page cleanup. A helper exits before ownership if its remaining deadline leaves less than five seconds for
+work. Keep the default 120-second watchdog for normal workloads. A late transport or launcher result cannot
+publish credentials or release a lease after its deadline.
 
 If rolling back to a version that reads site only from `cookies.json.site`, stop all connector producers
 first. Restore that marker from the validated `verified_site` metadata for any account that changed sites

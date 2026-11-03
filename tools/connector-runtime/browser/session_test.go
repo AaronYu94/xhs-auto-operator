@@ -113,7 +113,47 @@ func TestHelperWorkDeadlineReservesCleanupTime(t *testing.T) {
 	defer cancel()
 	workDeadline, _ := work.Deadline()
 	hardDeadline, _ := lifetime.Deadline()
-	if hardDeadline.Sub(workDeadline) != 24*time.Second {
+	// One primary renewal, two launcher closes, and all sender tabs.
+	minimum := SessionEvidenceBudget + cookieReadBudget + 2*browserCloseBudget + 3*pageCloseBudget
+	if hardDeadline.Sub(workDeadline) <= minimum || work.Err() != nil {
 		t.Fatal("work did not reserve time for cleanup")
+	}
+	short, _, stop := HelperContexts(minimum)
+	defer stop()
+	if short.Err() == nil {
+		t.Fatal("an undersized watchdog admitted work")
+	}
+}
+
+func TestStartupFailureKeepsLeaseOnlyWhenCleanupUnconfirmed(t *testing.T) {
+	for _, clean := range []bool{true, false} {
+		path := filepath.Join(t.TempDir(), "cookies.json")
+		lease, err := accountlock.Acquire(context.Background(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("startup failure was reported as success")
+				}
+			}()
+			openUnderLease(lease, func() (*headless_browser.Browser, bool, string) {
+				return nil, clean, "launch"
+			})
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		next, err := accountlock.Acquire(ctx, path)
+		cancel()
+		if clean {
+			if err != nil {
+				t.Fatalf("verified startup failure blocked the next attempt: %v", err)
+			}
+			if err := next.Release(); err != nil {
+				t.Fatal(err)
+			}
+		} else if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("unconfirmed startup failure released the lease: %v", err)
+		}
 	}
 }

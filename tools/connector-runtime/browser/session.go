@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/go-rod/rod/lib/proto"
+	"github.com/sirupsen/logrus"
 	"github.com/xpzouying/xiaohongshu-mcp/accountlock"
 	"github.com/xpzouying/xiaohongshu-mcp/browser/headless"
 	"github.com/xpzouying/xiaohongshu-mcp/cookies"
@@ -20,20 +22,51 @@ func WithoutSessionRefresh() Option  { return func(c *browserConfig) { c.skipRef
 func MainlandOnly() Option           { return func(c *browserConfig) { c.mainlandOnly = true } }
 func WithAccountFingerprint() Option { return func(c *browserConfig) { c.candidateSeed = true } }
 
-func openOwned(opts []headless_browser.Option, lease *accountlock.Lease, store cookies.Cookier, cfg *browserConfig) *Browser {
+func openOwned(opts []headless_browser.Option, lease *accountlock.Lease, store cookies.Cookier, cfg *browserConfig, binPath string) *Browser {
 	ctx := cfg.cleanupContext
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	b := &Browser{Browser: headless_browser.New(opts...), lease: lease, seed: cfg.fingerprintSeed, cleanupContext: ctx}
+	startParent := cfg.startupContext
+	if startParent == nil {
+		startParent = ctx
+	}
+	start, stopStart := context.WithTimeout(startParent, browserStartupBudget)
+	defer stopStart()
+	startDeadline, _ := start.Deadline()
+	settle, stopSettle := context.WithDeadline(ctx, startDeadline.Add(browserCloseBudget))
+	defer stopSettle()
+	opened := openUnderLease(lease, func() (*headless_browser.Browser, bool, string) {
+		return headless_browser.OpenContext(start, settle, opts...)
+	})
+	b := &Browser{Browser: opened, lease: lease, seed: cfg.fingerprintSeed, cleanupContext: ctx, binPath: binPath}
 	binding := store.Binding()
 	if !cfg.skipRefresh && binding.UID != "" {
 		b.refreshBinding = binding
-		initialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		initialCtx, cancel := context.WithTimeout(startParent, cookieReadBudget)
 		defer cancel()
 		b.initialJar, _ = b.cookieJar(initialCtx, binding.Site)
 	}
 	return b
+}
+
+// Diagnostics describe only the stage and known category. Raw CDP/IO errors
+// can include a URL, browser profile, credential path or page text.
+func sessionStage(stage string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var evidence *sessionidentity.EvidenceError
+	if errors.As(err, &evidence) {
+		return evidence
+	}
+	category := "unavailable"
+	if errors.Is(err, context.DeadlineExceeded) {
+		category = "deadline"
+	} else if errors.Is(err, context.Canceled) {
+		category = "canceled"
+	}
+	return fmt.Errorf("connector session %s: %s", stage, category)
 }
 
 func sessionOrigin(site string) (string, error) {
@@ -108,7 +141,9 @@ func (b *Browser) PublishSession(ctx context.Context, expected, site string) err
 		data, jar, err := b.sessionEvidence(ctx, site)
 		uid, _ := data["userId"].(string)
 		return uid, jar, err
-	}, func(jar []byte, binding cookies.Binding) error { return store.SaveVerified(jar, binding, b.seed) })
+	}, func(jar []byte, binding cookies.Binding) error {
+		return sessionStage("publish", store.SaveVerified(jar, binding, b.seed))
+	})
 }
 
 func (b *Browser) sessionEvidence(ctx context.Context, site string) (map[string]any, []byte, error) {
@@ -120,6 +155,9 @@ func (b *Browser) sessionEvidence(ctx context.Context, site string) (map[string]
 		data, jar, err := b.readSessionPage(ctx, site)
 		return evidence{data, jar}, err
 	})
+	if ctx.Err() != nil {
+		return nil, nil, sessionStage("verify", ctx.Err())
+	}
 	return result.data, result.jar, err
 }
 
@@ -131,28 +169,30 @@ func (b *Browser) readSessionPage(ctx context.Context, site string) (data map[st
 	probeCtx := ctx
 	if deadline, ok := ctx.Deadline(); ok {
 		var cancel context.CancelFunc
-		probeCtx, cancel = context.WithDeadline(ctx, deadline.Add(-time.Second))
+		probeCtx, cancel = context.WithDeadline(ctx, deadline.Add(-pageCloseBudget-200*time.Millisecond))
 		defer cancel()
 	}
 	p, err := b.Browser.NewPageContext(probeCtx)
 	if p != nil {
 		defer func() {
-			closeCtx, cancel := context.WithTimeout(ctx, time.Second)
+			closeCtx, cancel := context.WithTimeout(ctx, pageCloseBudget)
 			defer cancel()
-			if closeErr := closePage(closeCtx, p); err == nil && closeErr != nil {
-				err = closeErr
+			if closeErr := closePage(closeCtx, p); closeErr != nil {
+				// The verified identity and jar came from the fresh page.
+				// Closing Chromium still owns the lease and proves cleanup.
+				logrus.Error(sessionStage("page-close", closeErr))
 			}
 		}()
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, sessionStage("page-open", err)
 	}
 	data, err = sessionidentity.Read(probeCtx, p, origin)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, sessionStage("identity", err)
 	}
 	raw, err = b.cookieJar(probeCtx, site)
-	return data, raw, err
+	return data, raw, sessionStage("cookie-read", err)
 }
 
 // An assigned UID can adopt a legacy cookie file only after the platform
@@ -176,7 +216,7 @@ func (b *Browser) ReadIdentity(ctx context.Context, expected, site string) (map[
 			return nil
 		}
 		if err := store.SaveVerified(jar, binding, b.seed); err != nil {
-			return err
+			return sessionStage("publish", err)
 		}
 		b.initialJar = jar
 		return nil
@@ -190,13 +230,28 @@ func (b *Browser) ReadIdentity(ctx context.Context, expected, site string) (map[
 // A changed jar may be a token rotation, logout or a redirect. Verify the
 // original UID and origin again before saving. A failure never replaces cookies.
 func (b *Browser) refreshSession(ctx context.Context) {
-	defer func() { _ = recover() }() // refresh failure must not skip browser cleanup
-	if ctx.Err() != nil || b.refreshBinding.UID == "" || len(b.initialJar) == 0 {
+	defer func() {
+		if recover() != nil {
+			logrus.Error("connector session refresh: unavailable")
+		}
+	}() // refresh failure must not skip browser cleanup
+	if ctx.Err() != nil || b.refreshBinding.UID == "" {
 		return
 	}
-	candidate, err := b.cookieJar(ctx, b.refreshBinding.Site)
-	if err != nil || bytes.Equal(candidate, b.initialJar) {
+	readCtx, cancel := context.WithTimeout(ctx, cookieReadBudget)
+	candidate, err := b.cookieJar(readCtx, b.refreshBinding.Site)
+	cancel()
+	if err != nil {
+		logrus.Error(sessionStage("refresh-cookie-read", err))
 		return
 	}
-	_ = b.PublishSession(ctx, b.refreshBinding.UID, b.refreshBinding.Site)
+	if bytes.Equal(candidate, b.initialJar) {
+		return
+	}
+	probeCtx, stop := context.WithTimeout(ctx, SessionEvidenceBudget)
+	defer stop()
+	if err := b.PublishSession(probeCtx, b.refreshBinding.UID, b.refreshBinding.Site); err != nil {
+		logrus.Error("connector session refresh: same-account publication did not complete")
+		logrus.Error(sessionStage("refresh", err))
+	}
 }

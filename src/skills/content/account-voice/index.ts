@@ -68,7 +68,8 @@ export async function collectAccountNotes(
   const empty = (status: VoiceLearnResult['status'], reason: string) => ({ samples: [], fetched: 0, skipped_own: 0, status, reason });
   if (!ctx.xhs.auth) return empty('UNAVAILABLE', `当前数据源（${ctx.xhs.name}）读不到账号自己的历史笔记`);
 
-  const status = await ctx.xhs.auth.status(account.id);
+  const auth = ctx.xhs.auth;
+  const status = await (auth.profile ? auth.profile(account.id) : auth.status(account.id));
   if (!status.ok) return empty(status.status === 'REQUIRES_AUTH' ? 'REQUIRES_AUTH' : 'UNAVAILABLE', status.reason);
   if (!status.data.logged_in) return empty('REQUIRES_AUTH', '账号没有登录，登录后才能读到它自己的历史笔记');
   const notes = status.data.profile?.notes ?? [];

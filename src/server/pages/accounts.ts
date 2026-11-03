@@ -6,7 +6,7 @@ import { maintenanceJob } from '../../operator/system-maintenance.ts';
 /** 账号: the dealer's own Xiaohongshu accounts — add, QR login, persona, focus, health, workload and performance. */
 import type { AppContext } from '../../app/context.ts';
 import { ACCOUNT_TYPES, type AuthState, type XhsCapability } from '../../core/types.ts';
-import { inboxPollHealth, inboxPollHoldReason } from '../../skills/sales/conversation/inbox-health.ts';
+import { inboxPollHealth, inboxPollHoldReason, inboxSessionIssuePredates } from '../../skills/sales/conversation/inbox-health.ts';
 import { getAccountVoice } from '../../skills/content/account-voice/index.ts';
 import { listFleet } from '../../skills/operations/account-brain/index.ts';
 import { getAccountSessions } from '../../skills/operations/account-sessions/index.ts';
@@ -87,10 +87,13 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
       const sales = account?.status === 'active' && account.duties?.includes('sales');
       const inbox = sales ? inboxPollHealth(ctx, s.account_id) : undefined;
       const readStatus = sales ? inboxReadStatus(ctx, s.account_id, tz, undefined, dmReader) : '';
-      const authJob = s.status === 'active' && s.auth_state === 'unknown' && !inbox?.reason ? maintenanceJob(ctx, 'auth:' + s.account_id) : undefined;
+      const authJob = s.status === 'active' && s.auth_state === 'unknown' ? maintenanceJob(ctx, 'auth:' + s.account_id) : undefined;
       const retryAt = authJob?.state === 'retrying' && s.auth_checked_at && authJob.updated_at >= s.auth_checked_at ? Date.parse(authJob.next_at) : NaN;
       const inboxHold = inboxPollHoldReason(inbox);
-      const needsLogin = inbox?.reason === 'requires_auth' || inbox?.reason === 'challenge';
+      // A recent unsuccessful connection recheck cannot confirm an older
+      // inbox login problem. Keep the inbox hold visible in its own record.
+      const staleInboxIssue = recent && s.auth_state === 'unknown' && inboxSessionIssuePredates(inbox, s.auth_checked_at);
+      const needsLogin = !staleInboxIssue && (inbox?.reason === 'requires_auth' || inbox?.reason === 'challenge');
       const [authLabel, authTone] = needsLogin
         ? [inbox.reason === 'challenge' ? '需要安全验证' : AUTH.requires_auth[0], 'amber'] as const
         : recent ? AUTH[s.auth_state] : ([s.auth_checked_at ? '登录待复检' : '登录未检测', 'neutral'] as const);

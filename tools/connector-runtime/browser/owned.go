@@ -12,7 +12,19 @@ import (
 )
 
 const browserCloseBudget = 5 * time.Second
-const refreshBudget = 12 * time.Second
+const pageCloseBudget = time.Second
+const cookieReadBudget = 2 * time.Second
+const browserStartupBudget = 20 * time.Second
+
+// SessionEvidenceBudget covers a fresh own-navigation read and its own-profile
+// fallback. A renewal gets the same budget as ordinary identity verification.
+const SessionEvidenceBudget = 35 * time.Second
+const refreshBudget = cookieReadBudget + SessionEvidenceBudget
+
+// The sender may still have to close two browsers and up to three pages when
+// work expires. Keep the complete refresh and cleanup inside the watchdog.
+const helperCleanupReserve = refreshBudget + 2*browserCloseBudget + 3*pageCloseBudget + time.Second
+const minimumHelperWork = 5 * time.Second
 
 type Browser struct {
 	*headless_browser.Browser
@@ -22,6 +34,7 @@ type Browser struct {
 	initialJar     []byte
 	seed           int
 	cleanupContext context.Context
+	binPath        string
 }
 
 func acquireOperation() *accountlock.Lease {
@@ -29,7 +42,7 @@ func acquireOperation() *accountlock.Lease {
 	defer cancel()
 	lease, err := accountlock.Acquire(ctx, cookies.GetCookiesFilePath())
 	if err != nil {
-		panic("account operation unavailable: active or unverified browser cleanup")
+		panic("connector account operation unavailable: active or unverified browser cleanup")
 	}
 	return lease
 }
@@ -47,7 +60,7 @@ func (b *Browser) Close() {
 			stopRefresh()
 			closeCtx, stopClose := context.WithTimeout(ctx, browserCloseBudget)
 			defer stopClose()
-			return b.Browser.CloseContext(closeCtx)
+			return sessionStage("browser-close", b.Browser.CloseContext(closeCtx))
 		})
 	})
 }
@@ -73,8 +86,11 @@ func finishOperation(lease *accountlock.Lease, closeBrowser func() error) {
 func HelperContexts(timeout time.Duration) (context.Context, context.Context, context.CancelFunc) {
 	start := time.Now()
 	lifetime, stopLifetime := context.WithDeadline(context.Background(), start.Add(timeout))
-	reserve := min(24*time.Second, timeout/3)
-	work, stopWork := context.WithDeadline(lifetime, start.Add(timeout-reserve))
+	workEnd := start.Add(timeout - helperCleanupReserve)
+	if timeout < helperCleanupReserve+minimumHelperWork {
+		workEnd = start
+	}
+	work, stopWork := context.WithDeadline(lifetime, workEnd)
 	return work, lifetime, func() {
 		stopWork()
 		stopLifetime()
@@ -85,9 +101,35 @@ func WithCleanupContext(ctx context.Context) Option {
 	return func(c *browserConfig) { c.cleanupContext = ctx }
 }
 
+func WithStartupContext(ctx context.Context) Option {
+	return func(c *browserConfig) { c.startupContext = ctx }
+}
+
+func openUnderLease(lease *accountlock.Lease, open func() (*headless_browser.Browser, bool, string)) *headless_browser.Browser {
+	resolved := false
+	defer func() {
+		if !resolved {
+			lease.Poison()
+		}
+	}()
+	b, clean, phase := open()
+	if b != nil {
+		resolved = true
+		return b
+	}
+	if !clean {
+		panic("connector browser startup " + phase + ": cleanup unconfirmed")
+	}
+	if err := lease.Release(); err != nil {
+		panic("connector browser startup " + phase + ": lease release unconfirmed")
+	}
+	resolved = true
+	panic("connector browser startup " + phase + ": cleanup verified")
+}
+
 // Use a fresh bounded context for closing a page after its work has expired.
 func (b *Browser) ClosePage(page *rod.Page) {
-	ctx, cancel := context.WithTimeout(b.cleanupContext, time.Second)
+	ctx, cancel := context.WithTimeout(b.cleanupContext, pageCloseBudget)
 	defer cancel()
 	_ = closePage(ctx, page)
 }
@@ -107,7 +149,7 @@ func (b *Browser) NewSibling(ctx context.Context, headless bool) *Browser {
 		panic("account receipt verifier session unavailable")
 	}
 	b.lease.Retain()
-	return newOwnedBrowser(headless, b.lease, WithoutSessionRefresh(), WithFingerprintSeed(b.seed), MainlandOnly(), WithCleanupContext(b.cleanupContext), func(c *browserConfig) { c.transientJar = jar })
+	return newOwnedBrowser(headless, b.lease, b.binPath, WithoutSessionRefresh(), WithFingerprintSeed(b.seed), MainlandOnly(), WithStartupContext(ctx), WithCleanupContext(b.cleanupContext), func(c *browserConfig) { c.transientJar = jar })
 }
 
 // Replace a checked but unusable login browser with a clean candidate under
@@ -115,5 +157,5 @@ func (b *Browser) NewSibling(ctx context.Context, headless bool) *Browser {
 func (b *Browser) NewLoginCandidate() *Browser {
 	b.lease.Retain()
 	b.Close()
-	return newOwnedBrowser(false, b.lease, WithoutSessionRefresh(), WithFingerprintSeed(b.seed), func(c *browserConfig) { c.transientJar = []byte("[]") })
+	return newOwnedBrowser(false, b.lease, b.binPath, WithoutSessionRefresh(), WithFingerprintSeed(b.seed), func(c *browserConfig) { c.transientJar = []byte("[]") })
 }

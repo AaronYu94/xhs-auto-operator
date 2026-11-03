@@ -25,6 +25,12 @@ export function inboxPollHoldReason(health: InboxPollHealth | undefined): string
   return health?.needs_complete_read ? '等待读取相关客户私信后继续跟进' : null;
 }
 
+/** Session holds always have the fixed account backoff, so their check time is the retry time minus that delay. */
+export function inboxSessionIssuePredates(health: InboxPollHealth | undefined, checkedAt: string | null | undefined): boolean {
+  if (!checkedAt || !health?.next_attempt_at || (health.reason !== 'requires_auth' && health.reason !== 'challenge')) return false;
+  return Date.parse(checkedAt) > Date.parse(health.next_attempt_at) - MAX_BACKOFF_MS;
+}
+
 /** Commit before reading so a restart cannot dispatch after only some inbound messages committed. */
 export function holdInboxUntilCompleteRead(ctx: AppContext, accountId: string): void {
   ctx.db.tx(() => {

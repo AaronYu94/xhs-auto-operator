@@ -4,11 +4,54 @@ package headless_browser
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/proto"
 	"github.com/go-rod/stealth"
 )
+
+// OpenContext observes startup through the end of the constructor. A canceled
+// launcher may need a short grace period to return after stopping Chrome. An
+// abandoned constructor might still start a process later and cannot release
+// the account lease, even if it happens to be the only PID when inspected.
+func OpenContext(ctx, settle context.Context, opts ...Option) (*Browser, bool, string) {
+	return observeStartup(ctx, settle, managedStartupCleanup, func() (*Browser, bool, string) {
+		return startBrowser(ctx, opts...)
+	})
+}
+
+type startupResult struct {
+	browser   *Browser
+	attempted bool
+	phase     string
+}
+
+func observeStartup(ctx, settle context.Context, verifyCleanup func(context.Context) bool, start func() (*Browser, bool, string)) (*Browser, bool, string) {
+	if ctx.Err() != nil || settle.Err() != nil {
+		return nil, true, "deadline"
+	}
+	r, err := RunWithin(settle, func() (startupResult, error) {
+		b, attempted, phase := start()
+		return startupResult{b, attempted, phase}, nil
+	})
+	if err != nil {
+		return nil, false, "startup-unconfirmed"
+	}
+	if r.browser != nil && ctx.Err() == nil {
+		return r.browser, false, ""
+	}
+	if r.browser != nil {
+		closeCtx, cancel := context.WithTimeout(settle, time.Second)
+		defer cancel()
+		_ = r.browser.CloseContext(closeCtx)
+		r.phase = "deadline"
+	}
+	if !r.attempted {
+		return nil, true, r.phase
+	}
+	return nil, verifyCleanup(settle), r.phase
+}
 
 func (b *Browser) GetCookiesContext(ctx context.Context) ([]*proto.NetworkCookie, error) {
 	return RunWithin(ctx, b.browser.Context(ctx).GetCookies)

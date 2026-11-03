@@ -67,7 +67,9 @@ function network(servers: Record<string, Server>) {
     if (body.id === undefined) return new Response(null, { status: 202 });
     const reply = (result: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }), { status: 200, headers: { 'content-type': 'application/json' } });
     if (body.method === 'initialize') return reply({ protocolVersion: '2025-06-18', serverInfo: { name: 'xiaohongshu-mcp' }, capabilities: {} });
-    if (body.method === 'tools/list') return reply({ tools: (server.tools ?? TOOLS).map((name) => ({ name })) });
+    if (body.method === 'tools/list') return reply({ tools: (server.tools ?? TOOLS).map((name) => ({
+      name, ...(name === 'get_my_identity' ? { inputSchema: { properties: { expected_uid: { type: 'string' } } } } : {}),
+    })) });
     const tool = String(body.params.name);
     const args = (body.params.arguments ?? {}) as Record<string, unknown>;
     calls.push({ url, tool, args });
@@ -88,6 +90,7 @@ function setup(
     cfg?: Partial<McpProviderConfig>;
     resolveEndpoint?: (id: string) => McpEndpointConfig | null;
     resolveAccount?: (id: string) => string | null;
+    resolveAccountUid?: (id: string) => string | null;
     runVisibleLogin?: VisibleLoginRunner;
     runAgentLogin?: AgentLoginRunner;
     startLocalInstance?: LocalInstanceRunner;
@@ -108,6 +111,7 @@ function setup(
       fetchImpl: opts.fetchImpl ? opts.fetchImpl(net.fetchImpl) : net.fetchImpl,
       resolveEndpoint: opts.resolveEndpoint,
       resolveAccount: opts.resolveAccount,
+      resolveAccountUid: opts.resolveAccountUid,
       runVisibleLogin: opts.runVisibleLogin,
       runAgentLogin: opts.runAgentLogin,
       startLocalInstance: opts.startLocalInstance,
@@ -261,6 +265,29 @@ describe('logged-out honesty (payloads captured from a real xiaohongshu-mcp)', (
 });
 
 describe('auth API', () => {
+  it('uses fresh assigned identity for status without waiting for profile notes', async () => {
+    const uid = '5a5ad21f4eacab4fe4b19852';
+    let identity = text(JSON.stringify({ userId: uid, userBasicInfo: { nickname: 'Zero notes' } }));
+    const { provider, net } = setup({ [I3]: { loggedIn: false, tools: [...TOOLS, 'get_my_identity'], handlers: {
+      get_my_identity: () => identity,
+      get_my_profile: () => text('context deadline exceeded', true),
+    } } }, { resolveAccountUid: () => uid });
+    const result = await provider.auth.status('xhs-hz-i3');
+    assert.ok(result.ok && result.data.logged_in && result.data.platform_user_id === uid);
+    assert.deepEqual(net.calls, [{ url: I3, tool: 'get_my_identity', args: { expected_uid: uid } }]);
+    const full = await provider.auth.profile!('xhs-hz-i3');
+    assert.ok(!full.ok && full.status === 'UNAVAILABLE');
+
+    identity = text('工具 get_my_identity 执行时发生内部错误: connector browser startup launch: cleanup verified\n\n请查看服务端日志获取详细信息。', true);
+    const retry = await provider.auth.status('xhs-hz-i3', { freshIdentity: true });
+    assert.ok(!retry.ok && retry.status === 'UNAVAILABLE' && retry.retryable);
+    assert.match(retry.reason, /系统会自动重试/);
+    assert.doesNotMatch(retry.reason, /launch|cleanup|get_my_identity/);
+    assert.equal(net.count('get_my_identity'), 2);
+    assert.equal(net.count('check_login_status'), 0);
+    assert.equal(net.count('get_my_profile'), 1, 'only an explicit request reads notes');
+  });
+
   it('status: logged out → logged_in false; logged in → username + user id verified via get_my_profile (cached)', async () => {
     const out = setup({ [I3]: loggedOutServer() });
     const s1 = await out.provider.auth.status('xhs-hz-i3');
@@ -1567,7 +1594,7 @@ it('classifies structured identity failures on the own-identity and DM read path
       assert.fail('an identity failure must not invoke the helper');
     } });
     const check = async (status: string, kind?: string) => {
-      for (const result of [await provider.auth!.identity!('xhs-hz-i3'), await provider.listInboundMessages('xhs-hz-i3', null)]) {
+      for (const result of [await provider.auth!.identity!('xhs-hz-i3'), await provider.auth!.status('xhs-hz-i3'), await provider.listInboundMessages('xhs-hz-i3', null)]) {
         assert.equal(result.ok, false);
         if (!result.ok) {
           assert.equal(result.status, status);
@@ -1583,6 +1610,7 @@ it('classifies structured identity failures on the own-identity and DM read path
       text(diagnostic(), false),
       text(diagnostic({ loginVisible: 'true' }), true),
       text(diagnostic({ origin: 'https://untrusted.example' }), true),
+      text(diagnostic({ origin: 'https://www.rednote.com' }), true),
       text(diagnostic({ challengeVisible: true }), true),
       text(diagnostic({ ownLinks: 1 }), true),
       text(diagnostic({ uniqueOwnUIDs: 1 }), true),

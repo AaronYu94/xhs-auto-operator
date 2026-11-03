@@ -1,11 +1,39 @@
 package main
 
 import (
-	"github.com/xpzouying/xiaohongshu-mcp/cookies"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/xpzouying/xiaohongshu-mcp/cookies"
 )
+
+func TestExistingSessionRetriesOnlyTransientBrowserFailure(t *testing.T) {
+	for _, tc := range []struct {
+		err   string
+		retry bool
+	}{
+		{"connector session page-open: unavailable", true},
+		{"connector session cookie-read: unavailable", true},
+		{"verified login is for a different account", false},
+		{"signed-in own-profile identity unavailable (diagnostic={})", false},
+		{"connector session publish: unavailable", false},
+	} {
+		attempts := 0
+		err := verifyExistingSession(context.Background(), func(context.Context) error {
+			attempts++
+			if attempts == 1 {
+				return errors.New(tc.err)
+			}
+			return nil
+		})
+		if tc.retry != (attempts == 2 && err == nil) {
+			t.Fatalf("unexpected retry behavior for %s: %v", tc.err, err)
+		}
+	}
+}
 
 func TestMainlandVerificationOrigin(t *testing.T) {
 	for _, raw := range []string{"https://www.xiaohongshu.com/explore", "https://www.xiaohongshu.com/user/profile/123"} {

@@ -1535,12 +1535,20 @@ verified snapshot. Rednote tool restrictions are rechecked under browser ownersh
 
 Ordinary browser operations compare the account's cookie jar to its initial state. A changed jar can be saved
 only after the same trusted, fresh own-identity evidence matches the bound UID and site under the current lease.
-Cookie reads, refresh tab creation and cleanup have a deadline. DM helpers reserve time for browser cleanup
-inside their configured watchdog. Late results cannot publish a snapshot or release an operation lease.
+Cookie reads, refresh tab creation and cleanup have a deadline. A changed jar gets the same 35-second evidence
+budget as the dedicated identity probe, including its own-profile fallback. DM helpers reserve time for renewal,
+page and browser cleanup inside their configured watchdog and refuse to open a browser if the remaining budget
+cannot cover it. Late browser results cannot publish a snapshot or release an operation lease.
 Explicit logout owns the same lease and atomically clears the jar and UID while preserving site policy. A closed
 browser cannot publish. Missing selectors, timeouts, partial loading and contradictory identity evidence remain
 unknown; only positive, complete and trusted logout or challenge evidence can classify the session. The MCP
 status endpoint and dedicated identity tool use the same Go evidence probe as login verification.
+
+Browser startup is bounded separately from identity. Failure before any launch can release the acquired lease.
+A dedicated MCP instance can also release its lease after an observed, completed launch failure if its exact
+undelegated systemd cgroup contains only the service's main PID, with no child cgroups. Ambiguous cleanup,
+unobserved startup completion and post-spawn errors outside this verified layout leave the lease held.
+Such failures are unavailable and can never establish logout.
 
 Build a common MCP/login/DM artifact set from the pinned upstream source plus the tracked dual-site patch and
 runtime overlay. The generated SHA256 manifest identifies the exact source and artifacts for every slot. Stale
@@ -1553,15 +1561,18 @@ other accounts whose owners match those same verified-empty shared groups. See t
 ### Account recovery and read evidence
 
 The MCP account-session `auth.inspect(accountId)` operation returns account status and capability projections
-from one observation. Prepared runtimes use the dedicated fresh own-identity tool; legacy tools use one login
-check and an own-profile read. In-flight account synchronization is shared, but its completed result is not
+from one observation. Both `auth.inspect` and `auth.status` prefer the dedicated fresh own-identity tool and
+supply the assigned UID where supported. Legacy connectors use one login check and an own-profile read.
+Note consumers request `auth.profile` separately; a notes timeout on prepared runtimes is not a login decision.
+In-flight account synchronization is shared, but its completed result is not
 cached for subsequent checks. The actual DM operations still verify the assigned sender in their own lane.
 Identity-only synchronization preserves the last full profile. A confirmed login-window job triggers
 account synchronization in the background; the account login status API exposes that job's
 `confirmation` (`checking`, `verified`, `unverified` or null). A matching verified identity clears only
 the inbox's login/challenge delay and wakes the normal bounded inbox scheduler; prior checkpoints and
 per-peer send guards are preserved. Read disclosures use stored per-peer success times and the
-earliest account retry time, with scope explicitly limited to known customers.
+earliest account retry time, with scope explicitly limited to known customers. A newer inconclusive connection
+check describes an older inbox login hold as history while preserving that hold and all send gates.
 
 
 ### Unknown inbound discovery and safe first-read chronology (2026-11-03)

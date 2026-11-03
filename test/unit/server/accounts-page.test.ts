@@ -193,6 +193,28 @@ it('shows discovery is pending when the configured reader needs login and has no
   } finally { ctx.db.close(); }
 });
 
+it('keeps the inbox hold but reports an inconclusive newer connection check as retryable', () => {
+  const { ctx, dealerId } = ctxFor('pool');
+  try {
+    const account = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId })[0]!;
+    ctx.db.table('xhs_accounts').update(account.id, { status: 'active', duties: ['sales'] });
+    recordInboxPollFailure(ctx, account.id, 'REQUIRES_AUTH', 'requires_auth');
+    ctx.clock.advance({ ms: 60_000 });
+    ctx.db.table('xhs_accounts').update(account.id, { auth_state: 'unknown', auth_checked_at: ctx.clock.iso() });
+    const html = render(ctx, dealerId, true);
+    const row = html.match(new RegExp(`<tr class="account-row" data-account-row="${account.id}"[^>]*>(.*?)</tr>`))?.[1] ?? '';
+    assert.match(row, /私信待恢复/);
+    assert.doesNotMatch(row, /需要扫码|需要安全验证/);
+    assert.match(html, /上次读取需要登录；本次连接未能确认，系统会再次检查/);
+    assert.equal(inboxPollHealth(ctx, account.id)?.reason, 'requires_auth');
+    ctx.clock.advance({ ms: 60_000 });
+    recordInboxPollFailure(ctx, account.id, 'REQUIRES_AUTH', 'requires_auth');
+    const confirmed = render(ctx, dealerId, true);
+    assert.match(confirmed, /需要重新扫码登录，登录后会继续读取私信/);
+    assert.doesNotMatch(confirmed, /上次读取需要登录；本次连接未能确认/);
+  } finally { ctx.db.close(); }
+});
+
 it('shows historical known-customer coverage and the earliest retry in a quiet disclosure', () => {
   const { ctx, dealerId } = ctxFor('pool');
   const account = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId })[0]!;
