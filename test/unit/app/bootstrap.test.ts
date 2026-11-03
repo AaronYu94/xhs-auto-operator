@@ -171,16 +171,25 @@ it('known inbox peers include contacted customers and assigned pending first tou
   } finally { ctx.db.close(); }
 });
 
-it('runtime wires DB known-customer scope into reader arguments using the internal account id', async () => {
+it('runtime discovers without known leads and wires later DB peer seeds using the internal account id', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'xhs-inbox-scope-')); dirs.push(dir);
   const helper = join(dir, 'reader');
   const argsPath = join(dir, 'args.json');
   const sender = '687f3220000000001d00a4e4';
+  const discoveredPeer = 'c'.repeat(24);
   writeFileSync(helper, `#!${process.execPath}
 const fs = require('node:fs');
 fs.writeFileSync(${JSON.stringify(argsPath)}, JSON.stringify(process.argv.slice(2)));
 const value = flag => process.argv[process.argv.indexOf(flag) + 1];
-console.log(JSON.stringify({version:1,account_id:value('-account-id'),sender_user_id:value('-sender-uid'),status:'ok',messages:[],coverage:{requested_peer_ids:[value('-peer-uid')],checked_peer_ids:[value('-peer-uid')],failed_peer_ids:[],checked_at:'2026-09-12T02:00:00.000Z'}}));
+const known = process.argv.flatMap((arg, index) => arg === '-peer-uid' ? [process.argv[index + 1]] : []);
+const discovered = ${JSON.stringify(discoveredPeer)};
+const at = '2026-09-12T02:00:00.000Z';
+console.log(JSON.stringify({version:1,account_id:value('-account-id'),sender_user_id:value('-sender-uid'),status:'ok',messages:[{
+  account_id:value('-account-id'),provider_message_id:'discovered-inbound',from_user_id:discovered,from_nickname:null,content:'fixture inquiry',
+  sent_at:at,observed_at:at,timestamp_source:'platform',provider_sequence:'1',history_baseline:false
+}],coverage:{discovery:'partial_conversation_list',requested_peer_ids:[...new Set([...known,discovered])],checked_peer_ids:known.length?known:[discovered],failed_peer_ids:[],checked_at:at,
+  discovery_evidence:{sender_user_id:value('-sender-uid'),peer_ids:[discovered],source:'browser_conversation_list',checked_at:at,stranger_folder:'unverified'}
+}}));
 `);
   chmodSync(helper, 0o700);
   mkdirSync(join(dir, 'slot1'));
@@ -203,7 +212,15 @@ console.log(JSON.stringify({version:1,account_id:value('-account-id'),sender_use
     const fixture = loadDealerFixture(runtime.ctx);
     const accountId = accountIdByPlatformId(fixture, 'xhs-hz-sales-wang');
     runtime.ctx.db.table('xhs_accounts').update(accountId, { mcp_endpoint_url: endpoint });
-    assert.deepEqual(await runtime.ctx.xhs.listInboundMessages(accountId, null), { ok: true, data: [], coverage: { discovery: 'known_peers_only', requested_peer_ids: [], checked_peer_ids: [], failed_peer_ids: [], checked_at: '2026-09-12T02:00:00.000Z' } });
+    assert.deepEqual(resolveKnownInboxPeers(runtime.ctx.db, accountId), []);
+    const firstRead = await runtime.ctx.xhs.listInboundMessages(accountId, null);
+    assert.ok(firstRead.ok);
+    assert.equal(firstRead.coverage?.discovery, 'partial_conversation_list');
+    assert.deepEqual(firstRead.coverage?.checked_peer_ids, [discoveredPeer]);
+    assert.equal(firstRead.data[0].from_user_id, discoveredPeer);
+    assert.equal(firstRead.data[0].account_id, accountId, 'discovered inbound maps to internal receiving account');
+    const firstArgs = JSON.parse(readFileSync(argsPath, 'utf8')) as string[];
+    assert.equal(firstArgs.includes('-peer-uid'), false, 'helper must execute even without a known lead');
     const account = runtime.ctx.db.table('xhs_accounts').require(accountId);
     const lead = seedLead(runtime.ctx, { dealer_id: account.dealer_id, platform_user_id: '5a5ad21f4eacab4fe4b19852' });
     const assignment = seedAssignment(runtime.ctx, { lead_id: lead.id, account_id: accountId });
