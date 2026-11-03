@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -396,28 +395,15 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (s
 		return
 	}
 	defer monitor.Stop()
-	openChat := func(query string) bool {
-		page.MustNavigate("https://www.xiaohongshu.com/chat" + query).MustWaitLoad()
-		return pause(ctx, 3*time.Second)
+	// Start ordinary routing and shared list loading in the same monitored
+	// document. Reloading for a folder retry restarts the shared list paging.
+	page.MustNavigate("https://www.xiaohongshu.com/chat?openUid=" + url.QueryEscape(peer)).MustWaitLoad()
+	if !pause(ctx, 3*time.Second) {
+		reason = "conversation timeout"
+		return
 	}
-	// A folder-backed candidate can be absent from the ordinary active list,
-	// even if openUid showed a chat window. Load the shared list with the
-	// history monitor active so it can observe the peer's StoreID range.
-	folderSelection := "unavailable"
-	if slices.Contains(state.StrangerPeers, peer) {
-		if !openChat("") {
-			reason = "conversation timeout"
-			return
-		}
-		folderSelection = selectStrangerPeer(ctx, page, state, peer)
-	}
-	if folderSelection == "unavailable" {
-		if !openChat("?openUid=" + url.QueryEscape(peer)) {
-			reason = "conversation timeout"
-			return
-		}
-	}
-	triedFolder := folderSelection == "selected"
+	var nextFolderAction, ordinaryCheckAt time.Time
+	folderBlocked := false
 	seen := map[string]domMessage{}
 	for attempt := 0; attempt < 100; attempt++ {
 		s, e := readSnapshot(page)
@@ -429,7 +415,7 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (s
 			status, reason = failureStatus, detail
 			return
 		}
-		if folderSelection == "blocked" {
+		if folderBlocked {
 			reason = "conversation folder account identity or access unverified"
 			return
 		}
@@ -438,10 +424,27 @@ func scanPeer(ctx context.Context, page *rod.Page, state *cache, peer string) (s
 			if len(s.Own) > 0 && !ownIdentity(state, s) {
 				return // positive conflicting account evidence
 			}
-			if !triedFolder && s.ChatReady && ownIdentity(state, s) {
-				triedFolder = true
-				folderSelection = selectStrangerPeer(ctx, page, state, peer)
-				if folderSelection == "blocked" {
+			if now := time.Now(); s.ChatReady && ownIdentity(state, s) && !now.Before(nextFolderAction) {
+				if !ordinaryCheckAt.IsZero() && !now.Before(ordinaryCheckAt) {
+					// Give an ordinary row activated by the route a chance to bind
+					// if it arrived while the folder was shown.
+					folderBlocked = strangerAction(page, state, "back", "").State == "blocked"
+					ordinaryCheckAt = time.Time{}
+				} else {
+					switch selectStrangerPeer(page, state, peer) {
+					case "blocked":
+						folderBlocked = true
+					case "selected", "binding":
+						// Await active-row/header proof. A click alone cannot bind it.
+						nextFolderAction = now.Add(2 * time.Second)
+						ordinaryCheckAt = time.Time{}
+					case "waiting":
+						if ordinaryCheckAt.IsZero() {
+							ordinaryCheckAt = now.Add(2 * time.Second)
+						}
+					}
+				}
+				if folderBlocked {
 					continue // inspect blocker without reducing it to a peer-local timeout
 				}
 			}

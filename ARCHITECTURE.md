@@ -1582,9 +1582,9 @@ can be absent when the client places strangers in the ordinary list. The private
 persists separate ordinary scroll and folder row offsets, up to 5,000 total candidates, and the fair read
 cursor. Scroll stalls and folder cursor resets are traversal decisions. Loaded rows and captured pagination
 fields never prove terminal coverage. Each read attempts at most three threads with independent 15-second
-deadlines. A folder-backed thread loads the shared list with the history monitor active and prefers the
-exact c2c folder row, with the normal `openUid` route available if the peer moved. If the route fails to
-bind a thread, the exact folder row can provide the selected-thread DOM evidence.
+deadlines. A thread scan starts the history monitor before one normal `openUid` navigation. When the
+route lacks active-row and header proof, the reader retries the exact c2c folder row in that same document
+as shared pages arrive. The ordinary view remains available within the same deadline.
 
 `XhsInboxCoverage.discovery='partial_conversation_list'` carries `discovery_evidence` with the sender,
 candidate peer IDs, `source:'browser_conversation_list'`, and the fresh account check timestamp.

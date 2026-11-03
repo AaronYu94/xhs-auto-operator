@@ -58,6 +58,7 @@ const strangerFolderJS = `(action, sender, peer, offset, limit) => {
   if(!/^[0-9a-f]{24}$/.test(peer)||peer===sender) return answer('unavailable');
   const rows=shown(scroll,':scope > .xhs-im-conv-item[data-conv-kind="c2c"][data-conv-id="'+peer+'"]');
   if(rows.length!==1 || !text(rows[0].querySelector('.xhs-im-conv-item__name'))) return answer('unavailable');
+  if(rows[0].classList.contains('xhs-im-conv-item--active')) return answer('binding');
   rows[0].click();
   return answer('selected');
  }
@@ -90,7 +91,7 @@ func strangerAction(page *rod.Page, state *cache, action, peer string) strangerV
 	return view
 }
 
-// Keep transition waits inside the caller's discovery or history deadline.
+// Keep transition waits inside the caller's discovery deadline.
 func awaitStrangerAction(ctx context.Context, page *rod.Page, state *cache, action, peer string) strangerView {
 	for step := 0; step < 4; step++ {
 		view := strangerAction(page, state, action, peer)
@@ -131,13 +132,13 @@ func discoverStrangerFolder(ctx context.Context, page *rod.Page, state *cache) (
 	return view, page.WaitLoad() == nil && awaitStrangerAction(ctx, page, state, "ordinary", "").State == "ordinary"
 }
 
-func selectStrangerPeer(ctx context.Context, page *rod.Page, state *cache, peer string) string {
-	if opening := awaitStrangerAction(ctx, page, state, "open", "").State; opening != "opened" {
+func selectStrangerPeer(page *rod.Page, state *cache, peer string) string {
+	if opening := strangerAction(page, state, "open", "").State; opening != "opened" {
 		return opening
 	}
-	selected := awaitStrangerAction(ctx, page, state, "select", peer).State
-	if selected == "unavailable" && strangerAction(page, state, "back", "").State == "blocked" {
-		return "blocked"
+	selected := strangerAction(page, state, "select", peer).State
+	if selected == "unavailable" {
+		return "waiting"
 	}
 	return selected
 }

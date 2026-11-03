@@ -38,12 +38,13 @@ func TestIsolatedChromeFolderHistoryAndOrdinaryFallback(t *testing.T) {
 	defer browser.Close()
 	page := browser.MustPage()
 	router := page.HijackRequests()
-	var listCalls atomic.Int32
+	var documents, lateRanges, strangerReads atomic.Int32
 	if err := router.Add("*", "", func(h *rod.Hijack) {
 		url := h.Request.URL()
 		h.Response.SetHeader("Cache-Control", "no-store", "Access-Control-Allow-Origin", "*")
 		switch url.Host + url.Path {
 		case "www.xiaohongshu.com/chat":
+			firstDocument := documents.Add(1) == 1
 			h.Response.SetHeader("Content-Type", "text/html;charset=utf-8").SetBody(fmt.Sprintf(`<!doctype html><meta charset="utf-8">
 <a href="/user/profile/%s">我</a><div class="xhs-im-conv-list"></div><section></section>
 <script>
@@ -51,18 +52,27 @@ const list=document.querySelector('.xhs-im-conv-list');
 const win=document.querySelector('section');
 const stranger='%s', ordinary='%s', own='%s';
 const api='https://edith.xiaohongshu.com';
+const firstDocument=%t;
+let strangerLoaded=firstDocument, showingFolder=false;
 fetch(api+'/api/im/web/v3/chats').then(r=>r.json());
+if(!firstDocument) setTimeout(async () => {
+ await fetch(api+'/api/im/web/v3/chats?page=1').then(r=>r.json());
+ strangerLoaded=true;
+ if(showingFolder) folderView();
+}, 9000);
 function row(id, kind, name) {return '<div class="xhs-im-conv-item" data-conv-id="'+id+'" data-conv-kind="'+kind+'"><span class="xhs-im-conv-item__name">'+name+'</span></div>'}
 function root(content) {return '<div class="xhs-im-conv-list__scroll">'+content+'</div>'}
 function ordinaryView() {
+ showingFolder=false;
  list.innerHTML=root(row(ordinary,'c2c','普通会话')+row('__stranger_folder__','stranger-folder','陌生人消息'));
  list.querySelector('[data-conv-kind="stranger-folder"]').onclick=folderView;
  list.querySelector('[data-conv-kind="c2c"]').onclick=()=>choose(ordinary);
 }
 function folderView() {
- list.innerHTML='<div class="xhs-im-conv-list__stranger-header"><button class="xhs-im-conv-list__back-btn">返回</button><span class="xhs-im-conv-list__stranger-title">陌生人消息</span></div>'+root(row(stranger,'c2c','陌生会话'));
+ showingFolder=true;
+ list.innerHTML='<div class="xhs-im-conv-list__stranger-header"><button class="xhs-im-conv-list__back-btn">返回</button><span class="xhs-im-conv-list__stranger-title">陌生人消息</span></div>'+root(strangerLoaded?row(stranger,'c2c','陌生会话'):'<div class="xhs-im-conv-list__empty">暂无陌生人消息</div>');
  list.querySelector('button').onclick=ordinaryView;
- list.querySelector('[data-conv-kind="c2c"]').onclick=()=>choose(stranger);
+ if(strangerLoaded) list.querySelector('[data-conv-kind="c2c"]').onclick=()=>choose(stranger);
 }
 function choose(id) {
  const selected=list.querySelector('[data-conv-id="'+id+'"]');
@@ -75,17 +85,23 @@ function choose(id) {
 }
 ordinaryView();
 const route=new URLSearchParams(location.search).get('openUid');
-if(route) choose(route);
-</script>`, own, stranger, peer, own))
+if(route===stranger) {
+ // The route can show a chat without exposing a verified active row.
+ win.innerHTML='<div class="xhs-im-chat-window"><span class="xhs-im-chat-window__header-name">陌生会话</span></div>';
+} else if(route) choose(route);
+</script>`, own, stranger, peer, own, firstDocument))
 		case "edith.xiaohongshu.com/api/im/web/v3/chats":
 			chats := []map[string]any{{"user_id": own, "chat_user_id": peer, "start_store_id": 0, "max_store_id": 1}}
-			if listCalls.Add(1) > 1 {
-				// During discovery this peer is visible only in the rendered folder.
+			if url.Query().Get("page") == "1" {
+				lateRanges.Add(1)
 				chats = append(chats, map[string]any{"user_id": own, "chat_user_id": stranger, "start_store_id": 0, "max_store_id": 1})
 			}
 			h.Response.SetHeader("Content-Type", "application/json").SetBody(historyTestEnvelope(map[string]any{"chats": chats}))
 		case "edith.xiaohongshu.com/api/im/web/messages/history":
 			id := url.Query().Get("fixture")
+			if id == stranger {
+				strangerReads.Add(1)
+			}
 			h.Response.SetHeader("Content-Type", "application/json").SetBody(historyTestEnvelope(map[string]any{
 				"result": map[string]any{"success": true, "code": 0},
 				"out_message_list": []map[string]any{{
@@ -109,14 +125,17 @@ if(route) choose(route);
 	if got := strangerAction(page, &c, "ordinary", "").State; got != "ordinary" {
 		t.Fatalf("discovery view not restored: %s", got)
 	}
-	before := listCalls.Load()
+	before := documents.Load()
 	status, why, scope := scanPeer(ctx, page, &c, stranger)
-	if status != "ok" || len(c.Messages) != 1 || c.Messages[0].From != stranger || listCalls.Load() <= before {
-		t.Fatalf("folder scan: %s %s %s, list calls %d -> %d, messages=%+v", status, why, scope, before, listCalls.Load(), c.Messages)
+	if status != "ok" || len(c.Messages) != 1 || c.Messages[0].From != stranger || documents.Load() != before+1 ||
+		lateRanges.Load() != 1 || strangerReads.Load() != 1 {
+		t.Fatalf("folder scan: %s %s %s, documents %d -> %d, late ranges %d, stranger reads %d, messages=%+v",
+			status, why, scope, before, documents.Load(), lateRanges.Load(), strangerReads.Load(), c.Messages)
 	}
 	c.StrangerPeers = append(c.StrangerPeers, peer) // peer moved to ordinary; cache still remembers folder provenance
+	before = documents.Load()
 	status, why, scope = scanPeer(ctx, page, &c, peer)
-	if status != "ok" || len(c.Messages) != 2 || c.Messages[1].From != peer {
+	if status != "ok" || len(c.Messages) != 2 || c.Messages[1].From != peer || documents.Load() != before+1 {
 		t.Fatalf("ordinary fallback: %s %s %s, messages=%+v", status, why, scope, c.Messages)
 	}
 }

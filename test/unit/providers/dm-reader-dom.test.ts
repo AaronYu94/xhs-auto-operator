@@ -95,6 +95,7 @@ function folderSurface() {
   let selected: string | undefined;
   const makeRow = (id: string, kind = 'c2c', name = id, rectTop = 2500) => ({
     visibility: 'visible',
+    classList: { contains: (name: string) => name === 'xhs-im-conv-item--active' && selected === id },
     getBoundingClientRect: () => ({ width: 360, height: 62, top: rectTop }),
     getAttribute: (attr: string) => ({ 'data-conv-id': id, 'data-conv-kind': kind })[attr],
     querySelector: (selector: string) => selector === '.xhs-im-conv-item__name' ? { textContent: name } : null,
@@ -158,6 +159,7 @@ test('folder discovery enters the observed folder, reads offscreen folder-only p
   assert.deepEqual(fixture.run('snapshot'), { State: 'partial', Peers: [stranger], Next: 0 });
   assert.equal(fixture.run('select', peer).State, 'unavailable', 'the ordinary peer cannot be picked in the folder');
   assert.equal(fixture.run('select', stranger).State, 'selected');
+  assert.equal(fixture.run('select', stranger).State, 'binding');
   assert.equal(fixture.selected, stranger);
   assert.equal(fixture.run('back').State, 'returned');
   assert.equal(fixture.run('ordinary').State, 'ordinary');
