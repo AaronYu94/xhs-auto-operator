@@ -81,6 +81,14 @@ The confirmed implementation defects above are addressed in commits `6c295e7`, `
 
 External limits remain explicit: this is a known-customer/pending-outreach reader, not verified full conversation-list/stranger-folder discovery. A new empty thread only progresses with fresh, correctly bound, explicit complete zero-range history evidence; universal first-touch support has not been established on live accounts. Expired platform authorization still needs a valid login. Neither passing offline tests nor application readiness proves a real send/reply/contact-acquisition cycle.
 
+## Gateway and unknown inbound delivery — 2026-11-03
+
+This supersedes the earlier known-customer-only limitation above. The primary LLM now accepts the existing Vercel AI Gateway configuration; installed-provider synthetic text and strict JSON requests passed. The reader discovers previously unknown peers from authenticated browser conversation-list evidence and ingests verified inbound through the existing lead/contact flow. Recent validated platform-time messages can activate normal automatic follow-up; undated first history remains a non-sending baseline.
+
+Active/recent/backlog read capacity and durable bounded known-seed windows preserve progress beyond the former1,000-peer Unix-agent limit; a5,002-peer regression passes. Final Node suite:1,980 passed. Runtime manifest`1cdb8f21747ff046e647fd271a976f12be60629e8aa9afba2ed7159a16dcd86c` is deployed with migration29. See the gateway-stranger-inbox delivery plan for full release evidence.
+
+Live limits: both business accounts still require login. Unknown-peer discovery is implemented and fixture-tested, but a fresh authenticated positive stranger cycle is not claimed. Separate hidden-folder and complete-pagination coverage remain unverified; the console distinguishes capability/pending checks from historical coverage.
+
 ## Historical September headline (superseded where noted above)
 - **No open-source MCP server can send a DM or read the DM inbox.**
 - Official DM access exists only for **inbound** conversations via 私信通 (pro.xiaohongshu.com/im) and approved
