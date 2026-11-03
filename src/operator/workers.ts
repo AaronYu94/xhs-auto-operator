@@ -9,7 +9,7 @@ import { runDiscovery } from '../skills/acquisition/lead-discovery/index.ts';
 import { learnAccountVoice } from '../skills/content/account-voice/index.ts';
 import { generatePost } from '../skills/content/post-generation/index.ts';
 import { qualifyLead } from '../skills/sales/qualification/index.ts';
-import type { XhsProvider } from '../providers/xhs/types.ts';
+import type { XhsAuthApi, XhsProvider } from '../providers/xhs/types.ts';
 
 export type Worker = WorkerRecord & { account_ids: string[] };
 export type { WorkerTask } from '../core/types.ts';
@@ -148,7 +148,17 @@ export function scopedWorkerProvider(ctx: AppContext, task: WorkerTask): XhsProv
     replyToNotification: deny, likeNotificationComment: deny, listNotifications: deny,
   };
   if (source.getNoteWithComments) provider.getNoteWithComments = (ref, opts, id) => read(id, () => source.getNoteWithComments!(ref, opts, task.account_id));
-  if (source.auth) Object.defineProperty(provider, 'auth', { value: { status: (id: string | null) => read(id, () => source.auth!.status(task.account_id)), loginQrcode: deny, logout: deny } });
+  const auth = source.auth;
+  if (auth) {
+    const scopedAuth: XhsAuthApi = {
+      status: id => read(id, () => auth.status(task.account_id)),
+      loginQrcode: deny,
+      logout: deny,
+    };
+    const profile = auth.profile?.bind(auth);
+    if (profile) scopedAuth.profile = id => read(id, () => profile(task.account_id));
+    Object.defineProperty(provider, 'auth', { value: scopedAuth });
+  }
   if (source.endpointInfo) provider.endpointInfo = id => { check(id); return source.endpointInfo!(task.account_id); };
   return provider;
 }

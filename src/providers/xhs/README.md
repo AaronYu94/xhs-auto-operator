@@ -93,12 +93,12 @@ Live detection details:
   (`load_all_comments: true`); a note with an empty comment section is not re-verified (the note proves the page
   loaded). lead-discovery also skips notes it fetched within `REFETCH_AFTER_MS` (12 h), including notes an earlier
   query of the same batch already read.
-- **`provider.auth`** (live provider only; simulation / none leave it undefined):
-  `status(accountId | null)` → `{logged_in, username, platform_user_id, red_id, detail, endpoint_label}` (user id from the
-  author of the account's own notes via `get_my_profile`, cached 10 min per nickname);
-  `loginQrcode(accountId | null)` → `{already_logged_in, image_data_url, expires_at (now + 4 min), detail}`. An account id
-  never falls back to the research instance. Concurrent `status` calls for one instance share one probe; while a QR code
-  or login window is pending, a logged-out status skips `get_my_profile` (it hangs 60 s on a logged-out instance).
+- **`provider.auth`** is available in live mode. `status(accountId | null)` uses fresh `get_my_identity` evidence when
+  advertised, including for accounts with zero notes. Concurrent status calls for one instance share a probe.
+  Legacy connectors check login live and can reuse an identity derived from `get_my_profile` for up to 10 minutes
+  when the nickname still matches. During a pending login, a logged-out legacy status skips the profile read.
+  `profile(accountId)` fetches the full own profile and notes. `loginQrcode(accountId | null)` returns the QR image
+  and expiry for a new login. A specified account id always uses its own endpoint.
 - **`provider.auth.visibleLogin`** (only with `visible_login` configured): Xiaohongshu rejects QR logins scanned from the
   headless instance, so `start(accountId | null)` runs the login helper for a **loopback** instance, which opens a visible
   browser window and writes `<data_dir>/<instance>/cookies.json` (`instance` = `research` or the platform account id).

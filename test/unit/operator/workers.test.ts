@@ -5,6 +5,8 @@ import { loadDealerFixture, seedLead, seedAssignment, seedPublishedPost } from '
 import { createWorker, updateWorker, forkWorker, getWorker, listWorkerTasks, createWorkerTask, waitForWorkerTasks, retryWorkerTask, retryRecoverableWorkerTasks, recoverWorkerTasks, scopedWorkerProvider, assertWorkerTask } from '../../../src/operator/workers.ts';
 import { setAccountDuties, hasAccountDuty } from '../../../src/operator/account-duties.ts';
 import { buildReport } from '../../../src/providers/xhs/unavailable.ts';
+import { profileFromMyProfile } from '../../../src/providers/xhs/mcp-provider.ts';
+import type { XhsAuthApi, XhsLoginStatus } from '../../../src/providers/xhs/types.ts';
 import { generateQueries } from '../../../src/skills/acquisition/automotive-query-generation/index.ts';
 import { runDiscovery } from '../../../src/skills/acquisition/lead-discovery/index.ts';
 import { SimulationXhsProvider } from '../../../src/providers/xhs/simulation.ts';
@@ -198,6 +200,64 @@ describe('independent Workers', () => {
     retryWorkerTask(ctx, task.id, 'operator'); await waitForWorkerTasks(ctx);
     assert.equal(ctx.db.table('worker_tasks').require(task.id).status, 'SUCCEEDED');
     ctx.db.close();
+  });
+  it('learns voice from the selected account’s full profile when login status has no notes', async () => {
+    const { ctx, account, same, worker } = setup();
+    try {
+      updateWorker(ctx, worker.id, { account_ids: [account.id, same.id] }, 'operator');
+      const userBasicInfo = { nickname: account.nickname };
+      const feeds = [1, 2, 3].map(n => ({
+        id: `own-note-${n}`,
+        xsecToken: `fixture-${n}`,
+        noteCard: { displayTitle: `到店试驾记录 ${n}` },
+      }));
+      const login: XhsLoginStatus = {
+        logged_in: true, username: account.nickname, platform_user_id: '111111111111111111111111', red_id: null,
+        detail: 'Identity verified without notes', endpoint_label: 'fixture', profile: profileFromMyProfile({ userBasicInfo }),
+      };
+      const profileReads: string[] = [];
+      const detailReads: (string | null | undefined)[] = [];
+      let revokeDuringProfile = false;
+      const auth: XhsAuthApi = {
+        status: async () => ({ ok: true, data: login }),
+        profile: async id => {
+          profileReads.push(id);
+          if (revokeDuringProfile) updateWorker(ctx, worker.id, { account_ids: [] }, 'operator');
+          return { ok: true, data: { ...login, profile: profileFromMyProfile({ userBasicInfo, feeds }) } };
+        },
+        loginQrcode: async () => assert.fail('voice learning must not request a login'),
+      };
+      Object.defineProperty(ctx.xhs, 'auth', { value: auth });
+      ctx.xhs.getNote = async (ref, id) => {
+        detailReads.push(id);
+        return { ok: true, data: {
+          platform_post_id: ref.platform_post_id, xsec_token: ref.xsec_token ?? null,
+          url: `https://www.xiaohongshu.com/explore/${ref.platform_post_id}`, title: '到店试驾记录',
+          content: '今天分享试驾记录。我们先介绍了座椅和后备厢，再一起开了一段城市道路。欢迎留言交流用车体验。',
+          author: { platform_user_id: login.platform_user_id!, nickname: account.nickname },
+          ip_location: null, tags: [], like_count: 0, comment_count: 0, collect_count: 0,
+          published_at: ctx.clock.iso(), raw: {},
+        } };
+      };
+
+      const task = createWorkerTask(ctx, worker.id, { action: 'voice', account_id: account.id, request_key: 'voice-full-profile' }, 'operator');
+      await waitForWorkerTasks(ctx);
+      const done = ctx.db.table('worker_tasks').require(task.id);
+      assert.equal(done.status, 'SUCCEEDED', done.error ?? 'voice task did not finish');
+      const learned = ctx.db.table('account_voice_profiles').findOne({ account_id: account.id });
+      assert.equal(learned?.sample_count, 3);
+      assert.deepEqual(profileReads, [account.id]);
+      assert.deepEqual(detailReads, [account.id, account.id, account.id]);
+
+      const scoped = scopedWorkerProvider(ctx, task);
+      await assert.rejects(scoped.auth!.profile!(same.id), /明确选择/);
+      assert.deepEqual(profileReads, [account.id], 'a different granted account never reaches the provider');
+      revokeDuringProfile = true;
+      await assert.rejects(scoped.auth!.profile!(account.id), /未授权/);
+      assert.deepEqual(profileReads, [account.id, account.id], 'a profile response cannot survive grant revocation');
+    } finally {
+      ctx.db.close();
+    }
   });
   it('unavailable voice is failed and manually retryable with original result preserved', async () => {
     const { ctx, account, worker } = setup();
