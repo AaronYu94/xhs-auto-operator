@@ -32,7 +32,7 @@ Thus the approximately twenty-minute interval is between a verified login and th
 - Seven current account jars contained no pair sharing web_session, id_token, a1 or webId. This rules out present duplicate jars in those slots, not external logins or prior overwritten states.
 - The relevant logs contain no recorded platform rate-limit, risk-control, remote-login, explicit revocation, or HTTP 401/403/429 evidence. Those responses were not comprehensively captured, so absence of logs is not evidence that the platform did not restrict access.
 - Main login cookies have future browser expiry metadata; short-lived supporting cookies also exist. Browser expiry metadata cannot establish server acceptance or a universal twenty-minute lifetime.
-- Asked the user whether another web client logged in during the interval; no answer received at report time. No assumption was made.
+- The user subsequently confirmed no other computer browser, creator platform, or third-party tool logged into the account during the interval. External web-login displacement is therefore not supported by the user report; it is not an independent platform-device audit.
 
 ## Current verification and causal limit
 
