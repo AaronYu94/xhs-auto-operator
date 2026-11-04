@@ -1,3 +1,4 @@
+import { WINDOW_LOGIN_JS } from './window-login-js.ts';
 import { RUN_PROGRESS_JS } from './run-progress-js.ts';
 import { CONTACT_RESULTS_CSS, CONTACT_RESULTS_JS } from './contact-results-assets.ts';
 import { KNOWLEDGE_CSS, KNOWLEDGE_JS } from './knowledge-assets.ts';
@@ -1183,64 +1184,7 @@ export const CONSOLE_JS = `(() => {
       card.appendChild(closeBtn());
     }
   }
-  // Login window: a real browser window writes the instance's cookies, then we re-check the login. The window may be on
-  // this screen (data-here) or on a server nobody watches; either way the QR code it shows is copied into this dialog,
-  // including the identity check Xiaohongshu asks for after a login from a new device.
-  const QR_STEP = {
-    login: '第 1 步：用这个号本人的小红书 App 扫码，并在手机上点确认',
-    verify: '第 2 步：小红书要确认是本人登录，请用同一部手机再扫一次这个码',
-  };
-  async function windowLogin(btn) {
-    const here = Boolean(btn.dataset.here);
-    const card = modal();
-    card.appendChild(el('h3', {}, '扫码登录小红书'));
-    const info = el('p', { class: 'muted' }, here ? '正在打开登录窗口…' : '正在准备登录二维码…');
-    card.appendChild(info);
-    try {
-      const data = await call(btn.dataset.url, 'POST', {});
-      const job = data && data.job;
-      info.textContent = (btn.dataset.account || '') + (job && job.expires_at ? ' · 请在 ' + new Date(job.expires_at).toLocaleTimeString('zh-CN') + ' 前完成' : '');
-      const step = el('p', { class: 'primary' }, here ? '已经打开了一个登录窗口（可能被其他窗口挡住了），在那个窗口里扫码也可以。' : '二维码马上出来…');
-      card.appendChild(step);
-      const img = el('img', { class: 'qr-img', alt: '登录二维码', hidden: '' });
-      img.hidden = true;
-      card.appendChild(img);
-      card.appendChild(el('p', { class: 'small muted' }, '二维码只显示在这个窗口里，不会被保存。扫完不要关掉这个窗口，登录保存好以后会自动刷新。'));
-      const status = el('p', { class: 'small', id: 'qr-status' }, '正在准备二维码…');
-      card.appendChild(status);
-      card.appendChild(closeBtn());
-      const show = (j) => {
-        const qr = j && j.qr;
-        if (!qr || typeof qr.image_data_url !== 'string' || qr.image_data_url.indexOf('data:image/png;base64,') !== 0) return;
-        if (img.getAttribute('src') !== qr.image_data_url) img.setAttribute('src', qr.image_data_url);
-        img.hidden = false;
-        status.textContent = '等待扫码…';
-        step.textContent = QR_STEP[qr.stage] || QR_STEP.login;
-      };
-      show(job);
-      poll(async (signal) => {
-        try {
-          const r = await call(btn.dataset.statusUrl, 'POST', {}, signal);
-          const j = r && r.job;
-          if (!j || j.state === 'running') { show(j); return true; }
-          img.hidden = true;
-          if (j.state === 'failed') { step.textContent = '这次没登录上'; status.textContent = '二维码过期了或者手机上没确认，请关掉这个窗口再试一次'; return false; }
-          step.textContent = '扫码完成';
-          status.textContent = '登录已保存，正在检测登录状态…';
-          if (r.confirmation === 'checking') return true;
-          const s = !r.confirmation && btn.dataset.syncUrl ? await call(btn.dataset.syncUrl, 'POST', {}, signal) : null;
-          status.textContent = r.confirmation === 'verified' || s && s.auth_state === 'authenticated' ? '登录成功，正在刷新…' : '扫码已完成，账号连接还未确认，请稍后查看账号状态。';
-          setTimeout(() => location.reload(), 1500);
-          return false;
-        } catch (err) { if (!signal.aborted) status.textContent = err.message; return true; }
-      }, 2000);
-    } catch (err) {
-      card.textContent = '';
-      card.appendChild(el('h3', {}, here ? '无法打开登录窗口' : '无法准备登录二维码'));
-      card.appendChild(el('p', {}, err.message));
-      card.appendChild(closeBtn());
-    }
-  }
+${WINDOW_LOGIN_JS}
   // Keep native validity constraints, present their feedback in the console language.
   document.addEventListener('invalid', function(event) {
     const field=event.target;

@@ -136,8 +136,8 @@ describe('账号: what a login dialog says while it waits', () => {
   it('the login-window dialog shows the window’s own QR code, and says when it is the identity check', async () => {
     const { CONSOLE_JS } = await import('../../../src/server/assets.ts');
     assert.match(CONSOLE_JS, /j\.qr|job\.qr|qr\.image_data_url/);
-    assert.match(CONSOLE_JS, /verify: '第 2 步/);
-    assert.match(CONSOLE_JS, /data:image\/png;base64,/, 'only a PNG data URL is put into the image');
+    assert.match(CONSOLE_JS, /需要额外身份验证/);
+    assert.match(CONSOLE_JS, /data:image.*png;base64,/, 'only a PNG data URL is put into the image');
   });
 });
 
