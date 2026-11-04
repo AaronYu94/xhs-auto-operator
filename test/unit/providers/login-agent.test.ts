@@ -93,7 +93,7 @@ it('acknowledges cancellation only after the active helper stops and permits a f
 it('does not acknowledge an orphan helper after an unmanaged agent restart',async()=>{
  const {spool,data}=dirs();writeFileSync(join(spool,'slot1.running'),'');
  const stop=new AbortController();const agent=runLoginAgent({spoolDir:spool,dataDir:data,helperPath:'/opt/h',timeoutMs:1000,pollMs:5,signal:stop.signal});
- const outcome=await requestAgentCancel(spool,'slot1',150);assert.equal(outcome.ok,false);assert.equal(existsSync(join(spool,'slot1.running')),true);
+ const outcome=await requestAgentCancel(spool,'slot1',150,true);assert.equal(outcome.ok,false);assert.equal(existsSync(join(spool,'slot1.running')),true);
  stop.abort();await agent;
 });
 

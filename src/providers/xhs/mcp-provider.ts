@@ -786,11 +786,13 @@ export class McpXhsProvider implements XhsProvider {
   private readonly lanes = new Map<string, Promise<unknown>>();
   /** endpoint key → the login-status probe in flight (concurrent callers share it) */
   private readonly statusInFlight = new Map<string, Promise<ProviderResult<XhsLoginStatus>>>();
-  /** endpoint key → until when a login (QR or window) is pending: logged-out reports are expected, not stale */
+  /** Endpoint key → legacy QR deadline. Logged-out reports while pending are expected. */
   private readonly pendingLogin = new Map<string, number>();
-  /** instance name → latest login-window job */
-  private readonly visibleControllers = new Map<string, AbortController>();
-  private readonly visibleCompletions = new Map<string, Promise<void>>();
+  /** Normalized endpoints with a queued or active visible login. */
+  private readonly visibleLanes = new Set<string>();
+  private readonly cancellingVisibleJobs = new Set<string>();
+  private readonly activeVisibleJobs = new Map<string, { controller: AbortController; queued: boolean; completion: Promise<void> }>();
+  /** Instance name → latest login-window job. */
   private readonly visibleJobs = new Map<string, XhsVisibleLoginJob>();
   private readonly resolveAccount: (internalAccountId: string) => string | null;
   private readonly resolveAccountUid: (internalAccountId: string) => string | null;
@@ -991,6 +993,8 @@ export class McpXhsProvider implements XhsProvider {
           dmIdentity = !observed.ok ? observed : !observed.data.logged_in || (!dedicated && observation.probe.login !== 'logged_in')
             ? fail('REQUIRES_AUTH', 'DM transport requires a fresh authenticated session')
             : this.validateDmUid(observed.data.platform_user_id, configured);
+        } else if (this.visibleLanes.has(ep.lane)) {
+          dmIdentity = fail('UNAVAILABLE', 'visible login is in progress', true);
         } else {
           try {
             const tools = await this.tools(ep);
@@ -1519,6 +1523,7 @@ export class McpXhsProvider implements XhsProvider {
   }
 
   private readAccountIdentity(ep: Endpoint, accountId: string | null, tools: McpToolInfo[], full = false): Promise<ProviderResult<XhsLoginStatus>> {
+    if (this.visibleLanes.has(ep.lane)) return Promise.resolve(fail('UNAVAILABLE', 'visible login is in progress', true));
     const expected = accountId ? this.expectedUid(accountId) : null;
     const key = JSON.stringify([ep.key, full ? 'profile' : 'identity', expected]);
     const prior = this.identityReads.get(key);
@@ -1550,6 +1555,7 @@ export class McpXhsProvider implements XhsProvider {
   private authStatus(accountId: string | null, freshIdentity = false): Promise<ProviderResult<XhsLoginStatus>> {
     const ep = this.authEndpoint(accountId);
     if (!isEndpoint(ep)) return Promise.resolve(ep);
+    if (this.visibleLanes.has(ep.lane)) return Promise.resolve(fail('UNAVAILABLE', 'visible login is in progress', true));
     if (freshIdentity) return (this.statusInFlight.get(ep.key) ?? Promise.resolve()).then(() => this.probeAccountStatus(ep, accountId, true));
     const inFlight = this.statusInFlight.get(ep.key);
     if (inFlight) return inFlight;
@@ -1662,6 +1668,7 @@ export class McpXhsProvider implements XhsProvider {
     const ep = this.authEndpoint(accountId);
     if (!isEndpoint(ep)) return ep;
     const tools = await this.tools(ep).catch(() => [] as McpToolInfo[]);
+    if (this.visibleLanes.has(ep.lane)) return fail('UNAVAILABLE', 'visible login is in progress', true);
     if (!tools.some((t) => t.name === 'delete_cookies')) {
       return fail('UNAVAILABLE', `tool delete_cookies not exposed by this xiaohongshu-mcp server (${ep.label})`);
     }
@@ -1685,6 +1692,7 @@ export class McpXhsProvider implements XhsProvider {
     if (!isEndpoint(ep)) return ep;
     try {
       const tools = await this.tools(ep);
+      if (this.visibleLanes.has(ep.lane)) return fail('UNAVAILABLE', 'visible login is in progress', true);
       if (!tools.some((t) => t.name === 'get_login_qrcode')) {
         return fail('UNAVAILABLE', `tool get_login_qrcode not exposed by this xiaohongshu-mcp server (${ep.label})`);
       }
@@ -1746,20 +1754,31 @@ export class McpXhsProvider implements XhsProvider {
   private async cancelVisibleLogin(accountId: string): Promise<ProviderResult<{ detail: string }>> {
     const instance = this.instanceName(accountId);
     if (typeof instance !== 'string') return instance;
-    const cfg = this.cfg.visible_login!;
-    if (cfg.agent_dir) {
-      const stopped = await requestAgentCancel(cfg.agent_dir, instance);
-      if (!stopped.ok) return fail('UNAVAILABLE', stopped.detail, true);
-    } else {
-      const controller = this.visibleControllers.get(instance);
-      if (!controller && !this.visibleJobs.has(instance)) return fail('UNAVAILABLE', 'cannot confirm the old login process has stopped', true);
-      controller?.abort();
+    if (this.cancellingVisibleJobs.has(instance)) return fail('UNAVAILABLE', 'login cancellation is in progress', true);
+    this.cancellingVisibleJobs.add(instance);
+    try {
+      const cfg = this.cfg.visible_login!;
+      const job = this.visibleJobs.get(instance);
+      const active = this.activeVisibleJobs.get(instance);
+      const queued = active?.queued === true;
+      if (queued) active.controller.abort('login cancelled');
+      if (cfg.agent_dir) {
+        // A queued local job has not published a request. Still stop any request that predates this process.
+        const stopped = await requestAgentCancel(cfg.agent_dir, instance, undefined, queued);
+        if (!stopped.ok) return fail('UNAVAILABLE', stopped.detail, true);
+      } else if (!queued) {
+        if (!active && !job) return fail('UNAVAILABLE', 'cannot confirm the old login process has stopped', true);
+        active?.controller.abort();
+      }
+      await active?.completion;
+      if (this.visibleJobs.get(instance) === job) {
+        const now = this.clock.iso();
+        this.visibleJobs.set(instance, { ...(job ?? { instance, started_at: now, expires_at: now, qr: null }), state: 'failed', finished_at: now, detail: 'login cancelled' });
+      }
+      return { ok: true, data: { detail: 'previous login stopped' } };
+    } finally {
+      this.cancellingVisibleJobs.delete(instance);
     }
-    await this.visibleCompletions.get(instance);
-    const now = this.clock.iso();
-    const job = this.visibleJobs.get(instance);
-    this.visibleJobs.set(instance, { ...(job ?? { instance, started_at: now, expires_at: now, qr: null }), state: 'failed', finished_at: now, detail: 'login cancelled' });
-    return { ok: true, data: { detail: 'previous login stopped' } };
   }
 
   private async startVisibleLogin(accountId: string | null, onVerified?: (job: XhsVisibleLoginJob) => void): Promise<ProviderResult<XhsVisibleLoginJob>> {
@@ -1775,13 +1794,14 @@ export class McpXhsProvider implements XhsProvider {
         `the instance of ${ep.label} (${ep.url}) is not on this host; open the login window on the instance's host: scripts/xhs-mcp-fleet.sh login ${instance}`,
       );
     }
+    if (this.cancellingVisibleJobs.has(instance)) return fail('UNAVAILABLE', 'login cancellation is in progress', true);
     const running = this.visibleJobs.get(instance);
     if (running?.state === 'running') return { ok: true, data: this.jobView(running) };
+    if (this.visibleLanes.has(ep.lane)) return fail('UNAVAILABLE', 'another visible login owns this endpoint', true);
     const timeoutMs = cfg.timeout_ms ?? DEFAULT_VISIBLE_LOGIN_TIMEOUT_MS;
     const expectedPlatformUserId = accountId ? this.expectedUid(accountId) ?? undefined : undefined;
     const expected = expectedPlatformUserId ? { expectedPlatformUserId } : {};
     const controller = new AbortController();
-    this.visibleControllers.set(instance, controller);
     let qrPath: string;
     let window: () => Promise<{ ok: boolean; detail: string }>;
     if (cfg.agent_dir) {
@@ -1810,31 +1830,60 @@ export class McpXhsProvider implements XhsProvider {
       started_at: new Date(nowMs).toISOString(),
       finished_at: null,
       expires_at: new Date(nowMs + timeoutMs).toISOString(),
-      detail: `login window opened for ${ep.label}; scan the QR code it shows`,
+      detail: 'waiting for the account browser to become available',
       qr: null,
     };
     this.visibleJobs.set(instance, job);
     this.qrPaths.set(instance, qrPath);
-    this.pendingLogin.set(ep.key, nowMs + timeoutMs);
-    const completion = window()
-      .catch((err: unknown) => ({ ok: false, detail: `login helper failed: ${(err as Error)?.message ?? String(err)}` }))
-      .then((outcome) => {
-        job.state = outcome.ok ? 'succeeded' : 'failed';
-        job.finished_at = this.clock.iso();
-        job.detail = outcome.detail;
-        // The instance reads the new cookies on its next browser launch: re-probe instead of trusting caches.
-        this.loginCache.delete(ep.key);
-        this.identityCache.delete(ep.key);
-        this.pendingLogin.delete(ep.key);
-        if (outcome.ok) onVerified?.(this.jobView(job));
-      });
-    this.visibleCompletions.set(instance, completion);
+    this.visibleLanes.add(ep.lane);
+    const completion = Promise.withResolvers<void>();
+    const active = { controller, queued: true, completion: completion.promise };
+    this.activeVisibleJobs.set(instance, active);
+    const finish = (outcome: { ok: boolean; detail: string }) => {
+      job.state = outcome.ok ? 'succeeded' : 'failed';
+      job.finished_at = this.clock.iso();
+      job.detail = outcome.detail;
+      // Re-probe after the window finishes. The next browser reads the newly published cookies.
+      this.loginCache.delete(ep.key);
+      this.identityCache.delete(ep.key);
+      this.pendingLogin.delete(ep.key);
+      this.visibleLanes.delete(ep.lane);
+      this.activeVisibleJobs.delete(instance);
+      completion.resolve();
+      if (outcome.ok) onVerified?.(this.jobView(job));
+    };
+    const stopWaiting = () => {
+      clearTimeout(queueTimer);
+      active.queued = false;
+    };
+    const abortQueued = () => {
+      stopWaiting();
+      finish({ ok: false, detail: String(controller.signal.reason) });
+    };
+    // Queue wait has its own bound. The helper watchdog starts when the request is dispatched.
+    const queueTimer = setTimeout(() => controller.abort('timed out waiting for the account browser'), timeoutMs);
+    queueTimer.unref();
+    controller.signal.addEventListener('abort', abortQueued, { once: true });
+    void this.runOnLane(ep.lane, async () => {
+      if (controller.signal.aborted) return;
+      controller.signal.removeEventListener('abort', abortQueued);
+      stopWaiting();
+      job.expires_at = new Date(this.clock.now().getTime() + timeoutMs).toISOString();
+      job.detail = `login window opened for ${ep.label}; scan the QR code it shows`;
+      let outcome: { ok: boolean; detail: string };
+      try {
+        outcome = await window();
+      } catch (err) {
+        outcome = { ok: false, detail: `login helper failed: ${(err as Error)?.message ?? String(err)}` };
+      }
+      finish(outcome);
+    });
     return { ok: true, data: this.jobView(job) };
   }
 
   /** A copy of the job with the QR code its window shows right now (only while it runs). */
   private jobView(job: XhsVisibleLoginJob): XhsVisibleLoginJob {
-    const qrPath = this.qrPaths.get(job.instance);
+    const qrPath = this.activeVisibleJobs.get(job.instance)?.queued ? undefined : this.qrPaths.get(job.instance);
     const endpoint=Object.entries(this.cfg.instance_pool ?? {}).find(([name])=>name===job.instance)?.[1]?.url;
     return { ...job, site: (qrPath ? readLoginSite(qrPath+'.site') : null) ?? (endpoint ? this.actualSite(endpoint) : null), qr: job.state === 'running' && qrPath ? readLoginQr(qrPath) : null,
       progress: job.state === 'running' && qrPath ? readLoginProgress(qrPath) : null };
@@ -1930,14 +1979,7 @@ export class McpXhsProvider implements XhsProvider {
    */
   private callTool(ep: Endpoint, tool: string, args: Record<string, unknown>): ReturnType<McpHttpClient['callTool']> {
     if (this.isRednoteEndpoint(ep.url) && !['check_login_status','get_my_profile','get_my_identity','delete_cookies'].includes(tool)) return Promise.reject(new McpError('tool', 'Rednote test reader only permits account profile reads and session cleanup')); 
-    const prev = this.lanes.get(ep.lane) ?? Promise.resolve();
-    const run = prev.then(() => ep.client.callTool(tool, args));
-    const tail = run.catch(() => undefined);
-    this.lanes.set(ep.lane, tail);
-    void tail.then(() => {
-      if (this.lanes.get(ep.lane) === tail) this.lanes.delete(ep.lane);
-    });
-    return run;
+    return this.runOnLane(ep.lane, () => ep.client.callTool(tool, args));
   }
 
   private dmReviewReason(tools: string[]): string {
@@ -2082,12 +2124,14 @@ export class McpXhsProvider implements XhsProvider {
     if (!fresh && cached && nowMs - cached.at < LOGIN_CACHE_TTL_MS) {
       return { state: cached.state, username: cached.username, detail: cached.detail, live: false };
     }
+    if (this.visibleLanes.has(ep.lane)) return fail('UNAVAILABLE', 'visible login is in progress', true);
     let tools: McpToolInfo[];
     try {
       tools = knownTools ?? await this.tools(ep);
     } catch (err) {
       return this.toFailure(ep, err);
     }
+    if (this.visibleLanes.has(ep.lane)) return fail('UNAVAILABLE', 'visible login is in progress', true);
     if (!tools.some((t) => t.name === 'check_login_status')) {
       return { state: 'unknown', username: null, detail: 'check_login_status tool not exposed', live: true };
     }
@@ -2159,6 +2203,7 @@ export class McpXhsProvider implements XhsProvider {
    * Login-required text marks the endpoint's session logged out.
    */
   private async call(ep: Endpoint, tool: string, args: Record<string, unknown>, mode: CallMode): Promise<string> {
+    if (mode !== 'read' && this.visibleLanes.has(ep.lane)) throw new McpError('tool', 'visible login is in progress');
     try {
       const result = await this.callTool(ep, tool, args);
       const text = result.text.trim();

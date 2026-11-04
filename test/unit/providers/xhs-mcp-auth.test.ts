@@ -47,7 +47,7 @@ const LOGGED_IN_TEXT = '✅ 已登录\n用户名: i3电车研究所\n\n你可以
 const MY_PROFILE = { userBasicInfo: { nickname: 'i3电车研究所', redId: '950001' }, interactions: [], feeds: [{ ...FEED, id: 'own-1', noteCard: { ...FEED.noteCard, user: { userId: '687f3220000000001d00a4e4', nickname: 'i3电车研究所' } } }] };
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
-type Handler = (args: Record<string, unknown>) => RawResult;
+type Handler = (args: Record<string, unknown>) => RawResult | Promise<RawResult>;
 interface Server {
   loggedIn: boolean;
   tools?: string[];
@@ -73,7 +73,7 @@ function network(servers: Record<string, Server>) {
     const tool = String(body.params.name);
     const args = (body.params.arguments ?? {}) as Record<string, unknown>;
     calls.push({ url, tool, args });
-    if (server.handlers[tool]) return reply(server.handlers[tool](args));
+    if (server.handlers[tool]) return reply(await server.handlers[tool](args));
     if (tool === 'check_login_status') return reply(server.loggedIn ? text(LOGGED_IN_TEXT) : LOGGED_OUT.check_login_status);
     return reply(text(`unexpected tool ${tool}`, true));
   }) as typeof fetch;
@@ -650,7 +650,8 @@ describe('login window (visible browser)', () => {
     assert.equal(f.requests.length, 1, 'a running window is not opened twice');
 
     const pending = await provider.auth.status(null);
-    assert.ok(pending.ok && !pending.data.logged_in);
+    assert.ok(!pending.ok && pending.status === 'UNAVAILABLE' && pending.retryable);
+    assert.equal(net.count('check_login_status'), 0, 'no browser probe while the window waits for the scan');
     assert.equal(net.count('get_my_profile'), 0, 'no profile probing while the window waits for the scan');
 
     server.loggedIn = true; // the helper wrote the instance's cookies
@@ -672,6 +673,75 @@ describe('login window (visible browser)', () => {
     assert.equal(api.status('xhs-hz-i3')?.state, 'failed');
     assert.match(api.status('xhs-hz-i3')?.detail ?? '', /LOGIN_TIMEOUT/);
   });
+
+  it('waits for an active read and keeps later reads behind the login window on the same lane', async () => {
+    const f = fixture();
+    const readEntered = Promise.withResolvers<void>();
+    const readDone = Promise.withResolvers<RawResult>();
+    const own = () => text(JSON.stringify(MY_PROFILE));
+    const server = (handler: Handler): Server => ({ loggedIn: true, handlers: { get_my_profile: handler, search_feeds: () => text(JSON.stringify({ feeds: [FEED] })) } });
+    const { provider, net } = setup({ [I3]: server(() => { readEntered.resolve(); return readDone.promise; }), [RESEARCH]: server(own) }, {
+      cfg: { visible_login: { helper_path: f.helper, data_dir: f.dataDir } }, runVisibleLogin: f.runner,
+    });
+    const api = provider.auth.visibleLogin!;
+    // Warm the login cache so this public search reaches the lane without an auth probe.
+    assert.ok((await provider.searchNotes('warmup', {}, 'xhs-hz-i3')).ok);
+    const count = () => net.calls.filter(({ url }) => url === I3).length;
+    const before = count();
+    const active = provider.auth.profile!('xhs-hz-i3');
+    await readEntered.promise;
+    assert.ok((await api.start('xhs-hz-i3')).ok);
+    assert.ok((await api.start('xhs-hz-i3')).ok);
+    assert.equal(f.requests.length, 0, 'the active read owns the endpoint lane');
+    const later = provider.searchNotes('queued', {}, 'xhs-hz-i3');
+    const status = await provider.auth.status('xhs-hz-i3');
+    assert.ok(!status.ok && status.status === 'UNAVAILABLE' && status.retryable);
+    const logout = await provider.auth.logout!('xhs-hz-i3');
+    assert.ok(!logout.ok && logout.status === 'UNAVAILABLE' && logout.retryable);
+    assert.ok((await provider.auth.status(null)).ok, 'another endpoint remains available');
+    readDone.resolve(own());
+    assert.ok((await active).ok);
+    await settle();
+    assert.equal(f.requests.length, 1);
+    assert.equal(count(), before + 1, 'the window owns the lane until the helper exits');
+    f.finish({ ok: true, detail: 'LOGIN_OK' });
+    assert.ok((await later).ok);
+    assert.equal(count(), before + 2);
+    assert.equal(api.status('xhs-hz-i3')?.state, 'succeeded');
+  });
+
+  for (const stop of ['cancel', 'expire'] as const) {
+    it(`does not dispatch a queued agent login after ${stop} and hides its previous QR`, async (t) => {
+      if (stop === 'expire') t.mock.timers.enable({ apis: ['setTimeout'] });
+      const spool = mkdtempSync(join(tmpdir(), 'xhs-queued-login-'));
+      t.after(() => rmSync(spool, { recursive: true, force: true }));
+      const readEntered = Promise.withResolvers<void>();
+      const readDone = Promise.withResolvers<RawResult>();
+      let dispatched = 0;
+      const { provider } = setup({ [I3]: { loggedIn: true, handlers: {
+        get_my_profile: () => { readEntered.resolve(); return readDone.promise; },
+      } } }, {
+        cfg: { visible_login: { agent_dir: spool, timeout_ms: 1_000 } },
+        runAgentLogin: async () => { dispatched++; return { ok: false, detail: 'unexpected dispatch' }; },
+      });
+      const active = provider.auth.profile!('xhs-hz-i3');
+      await readEntered.promise;
+      writeFileSync(join(spool, 'xhs-hz-i3.qr.png'), PNG);
+      const api = provider.auth.visibleLogin!;
+      const job = await api.start('xhs-hz-i3');
+      assert.ok(job.ok);
+      assert.equal(job.data.qr, null);
+      assert.equal(api.status('xhs-hz-i3')?.qr, null);
+      if (stop === 'cancel') assert.ok((await api.cancel!('xhs-hz-i3')).ok);
+      else t.mock.timers.tick(1_000);
+      assert.equal(api.status('xhs-hz-i3')?.state, 'failed');
+      assert.match(api.status('xhs-hz-i3')?.detail ?? '', stop === 'cancel' ? /cancelled/ : /timed out/);
+      readDone.resolve(text(JSON.stringify(MY_PROFILE)));
+      assert.ok((await active).ok);
+      await settle();
+      assert.equal(dispatched, 0);
+    });
+  }
 
   it('refuses remote instances, missing helpers / state dirs and accounts without an instance — with the fix in the reason', async () => {
     const f = fixture();

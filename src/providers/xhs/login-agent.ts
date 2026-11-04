@@ -15,7 +15,7 @@
  * directories that already exist, at most MAX_WINDOWS at a time (each is a full browser).
  */
 import { randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, constants, existsSync, fstatSync, linkSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, closeSync, constants, existsSync, fstatSync, linkSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { INSTANCE_NAME_RE, readVerifiedLoginSite, runVisibleLoginHelper, type VisibleLoginOutcome, type VisibleLoginRunner } from './visible-login.ts';
 
@@ -123,9 +123,20 @@ export const requestAgentLogin: AgentLoginRunner = async (req) => {
 };
 
 /** Acknowledge only after the agent has stopped the old helper, including queued requests. */
-export async function requestAgentCancel(spoolDir: string, instance: string, timeoutMs = 15000): Promise<VisibleLoginOutcome> {
+export async function requestAgentCancel(
+  spoolDir: string,
+  instance: string,
+  timeoutMs = 15000,
+  onlyIfPending = false,
+): Promise<VisibleLoginOutcome> {
   if (!INSTANCE_NAME_RE.test(instance)) return { ok: false, detail: 'invalid instance' };
   const base = join(spoolDir, instance);
+  if (onlyIfPending) {
+    try { accessSync(spoolDir, constants.R_OK | constants.X_OK); } catch { return { ok: false, detail: 'could not inspect login agent requests' }; }
+    if (!existsSync(base + REQUEST) && !existsSync(base + RUNNING) && !existsSync(base + '.cancel')) {
+      return { ok: true, detail: 'no pending login agent request' };
+    }
+  }
   try { writeFileSync(base + '.cancel', '', { mode: 0o640 }); } catch { return { ok: false, detail: 'could not request login cancellation' }; }
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
