@@ -50,7 +50,11 @@ const identityBasicScript = `(expected, currentUserOnly = false) => {
 
 var identityPath = regexp.MustCompile(`^/user/profile/([a-f0-9]{24})/?$`)
 
-const linkReadLimit = 40
+const (
+	currentStateReadLimit = 40
+	linkReadLimit         = 80
+	snapshotPrefix        = "snapshot:"
+)
 
 // Failure-only projection: never return URLs, UIDs, page state or error text.
 const identityFailureScript = `() => {
@@ -63,6 +67,13 @@ const identityFailureScript = `() => {
  // These selectors are shared with the visible login helper and upstream page-access checks.
  const visible=selector=>[...document.querySelectorAll(selector)].some(el=>el.getClientRects().length>0);
  return JSON.stringify({readyState:document.readyState,origin:allowed?location.origin:'other',pathKind:['/','/explore','/explore/'].includes(location.pathname)?'explore':/^\/user\/profile\/[a-f0-9]{24}\/?$/.test(location.pathname)?'profile':'other',routeShape,loginVisible:visible('.login-container'),challengeVisible:visible('.captcha-modal-content'),errorVisible:visible('.access-wrapper, .error-wrapper, .not-found-wrapper, .blocked-wrapper'),ownLinks:Math.min(own.length,100),uniqueOwnUIDs:ids.size,foreignLinks:foreign,invalidLinks:invalid});
+}`
+
+// Keep the last link read and its failure evidence in the same browser task.
+// The prefix distinguishes a projection from every LinkScript result.
+const terminalIdentityLinkScript = `expected => {
+ const link=(` + LinkScript + `)(expected);
+ return link || '` + snapshotPrefix + `' + (` + identityFailureScript + `)();
 }`
 
 type identityFailureSnapshot struct {
@@ -108,14 +119,13 @@ func identityErrorCategory(err error) string {
 	return "transport"
 }
 
-func identityUnavailable(reason string, counts map[string]int, eval func(string, ...any) (string, error), origins ...string) error {
+func identityUnavailable(reason string, counts map[string]int, raw string, err error, origin string) error {
 	diagnostic := struct {
 		Counts        map[string]int           `json:"counts"`
 		Snapshot      *identityFailureSnapshot `json:"snapshot,omitempty"`
 		SnapshotError string                   `json:"snapshotError,omitempty"`
 	}{Counts: counts}
 	state, incomplete := Unknown, false
-	raw, err := eval(identityFailureScript)
 	if err != nil {
 		diagnostic.SnapshotError = identityErrorCategory(err)
 	} else {
@@ -123,12 +133,10 @@ func identityUnavailable(reason string, counts map[string]int, eval func(string,
 		if json.Unmarshal([]byte(raw), &snapshot) != nil {
 			diagnostic.SnapshotError = "invalid_projection"
 		} else {
-			if len(origins) == 1 {
-				if u, err := url.Parse(origins[0]); err == nil {
-					expected := u.Scheme + "://" + u.Host
-					state = classify(snapshot, expected)
-					incomplete = isIncompleteSnapshot(raw, snapshot, counts, expected)
-				}
+			if u, err := url.Parse(origin); err == nil {
+				expected := u.Scheme + "://" + u.Host
+				state = classify(snapshot, expected)
+				incomplete = isIncompleteSnapshot(raw, snapshot, counts, expected)
 			}
 			// Constrain even the failure projection before putting it in an MCP error.
 			if snapshot.ReadyState != "loading" && snapshot.ReadyState != "interactive" && snapshot.ReadyState != "complete" {
@@ -212,13 +220,22 @@ func decodeIdentity(raw, uid string) (map[string]any, error) {
 
 // All reads come from the fresh browser page; no cookie IDs or cached profiles.
 func readMyIdentity(ctx context.Context, origin string, navigate func(string) error, eval func(string, ...any) (string, error), wait func(context.Context) error) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := navigate(origin); err != nil {
 		return nil, err
 	}
 	var link string
+	var projection string
 	counts := map[string]int{}
 	read := func(kind, script string, args ...any) (string, error) {
 		r, err := eval(script, args...)
+		if script == terminalIdentityLinkScript && err == nil {
+			if snapshot, ok := strings.CutPrefix(r, snapshotPrefix); ok {
+				projection, r = snapshot, ""
+			}
+		}
 		counts[kind+"_reads"]++
 		if err != nil {
 			counts[kind+"_"+identityErrorCategory(err)]++
@@ -229,14 +246,22 @@ func readMyIdentity(ctx context.Context, origin string, navigate func(string) er
 		}
 		return r, err
 	}
-	for i := 0; i < linkReadLimit; i++ {
-		r, err := read("link", LinkScript, origin)
-		link = ""
-		if err == nil {
-			link = r
+	var uid string
+	for sample := 1; sample <= linkReadLimit; sample++ {
+		script := LinkScript
+		if sample == linkReadLimit {
+			script = terminalIdentityLinkScript
+		}
+		var err error
+		link, err = read("link", script, origin)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if err != nil {
+			link = ""
 		}
 		if link != "" {
-			uid, err := UID(link, origin)
+			uid, err = UID(link, origin)
 			if err != nil {
 				return nil, err
 			}
@@ -244,16 +269,18 @@ func readMyIdentity(ctx context.Context, origin string, navigate func(string) er
 			if err == nil && raw != "" {
 				return decodeIdentity(raw, uid)
 			}
+			if sample >= currentStateReadLimit {
+				break
+			}
+		}
+		if sample == linkReadLimit {
+			return nil, identityUnavailable("signed-in own-profile identity unavailable", counts, projection, err, origin)
 		}
 		if err := wait(ctx); err != nil {
 			return nil, err
 		}
 	}
-	if link == "" {
-		return nil, identityUnavailable("signed-in own-profile identity unavailable", counts, eval, origin)
-	}
-	uid, err := UID(link, origin)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if err := navigate(link); err != nil {
@@ -268,7 +295,8 @@ func readMyIdentity(ctx context.Context, origin string, navigate func(string) er
 			return nil, err
 		}
 	}
-	return nil, identityUnavailable("account basic identity unavailable", counts, eval, origin)
+	raw, err := eval(identityFailureScript)
+	return nil, identityUnavailable("account basic identity unavailable", counts, raw, err, origin)
 }
 
 // Read obtains evidence from a fresh navigation to the exact configured origin.

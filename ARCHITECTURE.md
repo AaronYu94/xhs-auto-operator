@@ -1536,7 +1536,11 @@ verified snapshot. Rednote tool restrictions are rechecked under browser ownersh
 Ordinary browser operations compare the account's cookie jar to its initial state. A changed jar can be saved
 only after the same trusted, fresh own-identity evidence matches the bound UID and site under the current lease.
 Cookie reads, refresh tab creation and cleanup have a deadline. A changed jar gets the same 35-second evidence
-budget as the dedicated identity probe, including its own-profile fallback. Renewal and direct identity reads with
+budget as the dedicated identity probe, including its own-profile fallback. The probe samples the home page
+up to 80 times at 200 ms intervals while the own link is absent. An own link available at or after
+sample 40 gets one current-user check before the bounded 60-sample profile fallback. The final home sample
+checks the same trusted link and, only when empty, captures its sanitized failure projection in the same browser
+evaluation. A missing projection or failed evaluation cannot authorize retry. Renewal and direct identity reads with
 an already verified binding may use one second fresh verification tab within that same deadline after the first
 tab has closed, only if the probe found a still-loading home/feed page on the expected site with empty own-link
 reads and no login, challenge or error evidence. A bound read uses its saved UID when the caller omits one and

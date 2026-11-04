@@ -30,6 +30,7 @@ type sessionBrowserCase struct {
 	name, secondUID          string
 	action, expected, site   string
 	legacy, skipRefresh      bool
+	lateOwnLink              bool
 	wantSave, wantIncomplete bool
 	wantDocuments            int32
 	wantError                string
@@ -54,6 +55,12 @@ func TestIsolatedChromeBoundIdentityRetry(t *testing.T) {
 		{name: "unbound read", action: "identity", legacy: true, wantIncomplete: true, wantDocuments: 1},
 		{name: "legacy adoption", action: "identity", expected: fixtureOwnUID, legacy: true, wantIncomplete: true, wantDocuments: 1},
 		{name: "visible login publication", action: "login", expected: fixtureOwnUID, skipRefresh: true, wantIncomplete: true, wantDocuments: 1},
+	})
+}
+
+func TestIsolatedChromeLateOwnLink(t *testing.T) {
+	testIsolatedChromeSession(t, []sessionBrowserCase{
+		{name: "late direct response", action: "identity", expected: fixtureOwnUID, secondUID: fixtureOwnUID, lateOwnLink: true, wantSave: true, wantDocuments: 1},
 	})
 }
 
@@ -117,6 +124,26 @@ func testIsolatedChromeSession(t *testing.T, cases []sessionBrowserCase) {
 				case "www.rednote.com/":
 					n := documents.Add(1)
 					h.Response.SetHeader("Content-Type", "text/html;charset=utf-8")
+					if n == 1 && tc.lateOwnLink {
+						h.Response.SetHeader("Set-Cookie", "test_session=renewed; Domain=rednote.com; Path=/; Secure")
+						// Hydrate during the wait that followed the old final sample.
+						h.Response.SetBody(fmt.Sprintf(`<!doctype html><meta charset="utf-8">
+<script defer src="/slow.js"></script><body><script>
+const query = document.querySelectorAll;
+let reads = 0;
+document.querySelectorAll = function(selector) {
+ const result = query.call(document, selector);
+ if (selector === '.main-container .user a[href]' && ++reads === 40) {
+  setTimeout(() => {
+   document.body.innerHTML = '<main class="main-container"><div class="user"><a href="/user/profile/%[1]s">我</a></div></main>';
+   window.__INITIAL_STATE__ = {user:{userInfo:{userId:"%[1]s",nickname:"Fixture"}}};
+  }, 40);
+ }
+ return result;
+};
+</script></body>`, tc.secondUID))
+						return
+					}
 					if n == 1 {
 						h.Response.SetHeader("Set-Cookie", "test_session=unverified; Domain=rednote.com; Path=/; Secure")
 						h.Response.SetBody(`<!doctype html><script defer src="/slow.js"></script>`)

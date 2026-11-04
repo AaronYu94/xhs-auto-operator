@@ -65,9 +65,12 @@ isolated instance before production rollout.
 page, requiring a non-guest UID matching the signed-in sidebar's own-profile
 link on the same allowlisted actual origin. Public feed authors and cached or
 cookie IDs cannot supply identity. Guest or conflicting IDs fail closed.
-Missing current-user state gets a bounded hydration wait, then the existing
-own-profile fallback, with exact URL and fresh sidebar verification; neither
-path waits for note feeds. Both support hydrated plain and Vue ref state.
+The probe samples the own link up to 80 times at 200 ms intervals. At or after
+sample 40, a verified own link gets one current-user check before the bounded
+own-profile fallback, with exact URL and fresh sidebar verification. An empty
+final sample captures its sanitized failure evidence in the same browser
+evaluation. Both identity paths support hydrated plain and Vue ref state
+without waiting for note feeds.
 The console uses it before ownership confirmation and for
 the fresh confirmation check; concurrent identical reads share in-flight work.
 `get_my_profile` includes the authenticated root `userId`, including zero-note
@@ -91,3 +94,8 @@ XHS_SESSION_TEST_CHROME_BIN=/absolute/path/to/chromium go test ./xiaohongshu -ru
 The fixtures use temporary profiles and locally fulfilled requests to exercise
 a held home image, hydrated profiles with and without notes, and rejection of
 public, malformed, cross-site and lookalike links.
+The late own-link fixture hydrates the signed-in sidebar after the old 40th
+sample and checks that bound identity succeeds on the original evidence page.
+Run it with the same Chromium setting using
+`go test ./browser -run '^TestIsolatedChromeLateOwnLink$' -count=1` in a source
+copy prepared with the connector runtime overlay.
