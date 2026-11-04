@@ -184,6 +184,41 @@ it('discovery cancellation waits for the active detail read and stops comments, 
   assert.equal(engine.getRun(ctx, run.id).steps[0].status, 'FAILED');
 });
 
+for (const outcome of ['reject', 'retryable'] as const) {
+  it(`cancels discovery without a new search after the active search returns ${outcome}`, async () => {
+    const { ctx, hz } = setup();
+    addQuery(ctx, hz, '宝马i3');
+    addQuery(ctx, hz, '宝马i5');
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let searches = 0;
+    ctx.xhs = new DelegatingProvider(ctx.xhs, {
+      searchNotes: async () => {
+        searches++;
+        entered.resolve();
+        await release.promise;
+        if (outcome === 'reject') throw new Error('provider failed');
+        return { ok: false, status: 'UNAVAILABLE', reason: 'timeout', retryable: true };
+      },
+    });
+    const engine = new WorkflowEngine([{ name: 'lead_discovery', description: '', steps: [discoverStep()] }]);
+    const pending = engine.start(ctx, 'lead_discovery', { dealer_id: hz }, { trigger: 'manual', dealer_id: hz });
+    await entered.promise;
+    const [run] = engine.listRuns(ctx);
+    try {
+      assert.equal(engine.cancel(ctx, run.id, { actor: 'operator', reason: 'stop' }).status, 'RUNNING');
+    } finally {
+      release.resolve();
+    }
+    assert.equal((await pending).status, 'CANCELLED');
+    assert.equal(searches, 1);
+    const queries = ctx.db.table('search_runs').findMany({ workflow_run_id: run.id });
+    assert.equal(queries.length, 1);
+    assert.equal(queries[0].status, 'FAILED');
+    assert.match(queries[0].error ?? '', /cancelled/);
+  });
+}
+
 describe('lead-discovery: search run over the simulation corpus', () => {
   it('creates ONE lead per buyer with verbatim signals, BUYER actor, simulation provenance and exact counters', async () => {
     const { ctx, hz, groupId } = setup();

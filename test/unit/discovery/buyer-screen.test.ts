@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { DecisionAnswer, DecisionProvider, DecisionRequest, DecisionResult, DecisionStatus } from '../../../src/providers/decision/types.ts';
 import { SimulationXhsProvider } from '../../../src/providers/xhs/simulation.ts';
+import { WorkflowEngine } from '../../../src/operator/workflow-engine.ts';
+import { discoverStep } from '../../../src/operator/workflows.ts';
 import { parseGoal } from '../../../src/operator/goal-parser.ts';
 import { LEAD_FRESH_DAYS, ingestPublicContent, runSearchQuery, targetAreaFor } from '../../../src/skills/acquisition/lead-discovery/index.ts';
 import { rescreenLeads } from '../../../src/skills/acquisition/lead-discovery/rescreen.ts';
@@ -15,6 +17,7 @@ import { lostReasonText, transitionLead } from '../../../src/skills/operations/c
 import { getLeadInbox } from '../../../src/skills/operations/analytics/index.ts';
 import {
   BUYER_THRESHOLD,
+  SCREEN_CONCURRENCY,
   buildScreenRequest,
   excerpt,
   inTargetArea,
@@ -251,6 +254,56 @@ describe('lead-discovery with a decision model: only screened buyers become lead
     assert.ok(d);
     assert.match(String((d.output.screen as { failures: string[] }).failures[0]), /503/);
   });
+});
+
+it('resumes screening the stored note even when its search results no longer include it', { timeout: 3000 }, async () => {
+  const decision = new FakeDecision(() => ({ p: 0.91 }));
+  const { ctx, hz } = setup(decision);
+  const ready = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const evaluate = decision.evaluate.bind(decision);
+  decision.evaluate = async req => {
+    const response = evaluate(req);
+    if (decision.calls.length === SCREEN_CONCURRENCY) ready.resolve();
+    await release.promise;
+    return response;
+  };
+
+  const base = SimulationXhsProvider.fromFile(ctx.clock);
+  const search = await base.searchNotes('宝马i3');
+  assert.ok(search.ok);
+  const note = await base.getNote(search.data[0]!);
+  assert.ok(note.ok);
+  const comments = Array.from({ length: SCREEN_CONCURRENCY + 2 }, (_, i) => ({
+    platform_comment_id: `cancel-comment-${i}`, parent_comment_id: null, author: { platform_user_id: `cancel-buyer-${i}`, nickname: `买家${i}` },
+    content: `准备买宝马i3，杭州有现车吗？我想问一下落地价 ${i}`, ip_location: '浙江',
+    like_count: 0, published_at: ctx.clock.iso(), sub_comments: [],
+  }));
+  let searches = 0;
+  base.searchNotes = async () => ({ ok: true, data: ++searches === 1 ? [search.data[0]!] : [] });
+  base.getNote = async () => ({ ok: true, data: { ...note.data, title: '宝马i3购车讨论', content: '', author: { platform_user_id: null, nickname: null }, published_at: ctx.clock.iso() } });
+  base.getComments = async () => ({ ok: true, data: comments });
+  ctx.xhs = base;
+
+  const engine = new WorkflowEngine([{ name: 'screen_resume', description: '', steps: [discoverStep()] }]);
+  const pending = engine.start(ctx, 'screen_resume', { dealer_id: hz }, { dealer_id: hz, trigger: 'manual' });
+  try {
+    await ready.promise;
+    const [run] = engine.listRuns(ctx);
+    assert.equal(engine.cancel(ctx, run.id, { actor: 'operator', reason: 'stop' }).status, 'RUNNING');
+  } finally {
+    release.resolve();
+  }
+  const cancelled = await pending;
+  assert.equal(cancelled.status, 'CANCELLED');
+  assert.equal(decision.calls.length, SCREEN_CONCURRENCY);
+  const initial = ctx.db.table('lead_signals').findMany({});
+  assert.equal(initial.length, SCREEN_CONCURRENCY);
+  assert.equal((await engine.resume(ctx, cancelled.id)).status, 'SUCCEEDED');
+  const final = ctx.db.table('lead_signals').findMany({});
+  assert.equal(final.length, comments.length);
+  for (const signal of initial) assert.deepEqual(final.find(row => row.id === signal.id), signal);
+  assert.equal(ctx.db.all('SELECT 1 FROM discovery_pending_notes').length, 0);
 });
 
 describe('lead-discovery hands the thread to the decision model', () => {

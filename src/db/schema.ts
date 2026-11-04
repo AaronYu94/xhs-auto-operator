@@ -1115,4 +1115,14 @@ CREATE TABLE inbox_seed_replay (
   { version: 30, name: 'workflow_cancel_request', sql: `
 ALTER TABLE workflow_runs ADD COLUMN cancel_request TEXT DEFAULT NULL;
 ` },
+  { version: 31, name: 'discovery_pending_notes', sql: `
+CREATE TABLE discovery_pending_notes (
+ workflow_run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+ query_id TEXT NOT NULL REFERENCES search_queries(id) ON DELETE CASCADE,
+ platform_post_id TEXT NOT NULL,
+ search_run_id TEXT NOT NULL REFERENCES search_runs(id) ON DELETE CASCADE,
+ note TEXT NOT NULL,
+ PRIMARY KEY(workflow_run_id, query_id, platform_post_id)
+);
+` },
 ];

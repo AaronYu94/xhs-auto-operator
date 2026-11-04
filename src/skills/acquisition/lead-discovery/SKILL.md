@@ -59,7 +59,9 @@ operator workflow, not here.
 - An optional fourth cancellation predicate stops before another query, account probe, provider read, search retry or
   buyer screen. In-flight provider and screen work settles normally. A stopped search row closes as FAILED with a
   cancellation reason; already stored evidence and completed query summaries are retained. The discovery batch returns
-  `cancelled: true` so its workflow can keep partial output without counting the step as complete.
+  `cancelled: true` so its workflow can keep partial output without counting the step as complete. A note with
+  unfinished screening retains its exact input for the same workflow and query to replay on explicit resume, even
+  when it no longer ranks in the search results. Existing signals remain deduplicated.
 - Maintenance `rescreenLeads(ctx, {dealer_id, limit?, apply_area?})` (`rescreen.ts`, `POST /api/leads/rescreen`):
   re-screens open leads that were never screened and closes the non-buyers through the CRM (LOST reason
   `llm_screen`, assignment released, outreach cancelled, audit `lead.rescreened`). Leads at CONTACTED or deeper, and

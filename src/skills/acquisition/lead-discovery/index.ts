@@ -447,6 +447,7 @@ export async function ingestPublicContent(ctx: AppContext, input: IngestInput, i
   const mode: IngestDataMode = req.data_mode ?? runMode ?? 'import';
   const runId = run?.id ?? null;
   const queryId = req.query_id ?? run?.query_id ?? null;
+  const checkpointRunId = ctx.runId && ctx.runId === run?.workflow_run_id && req.query_id === run.query_id ? ctx.runId : null;
 
   const managed = managedIdentities(ctx, dealer.group_id);
   const evaluator = new GroupEvaluator(ctx, groupDealerIds(ctx, dealer.id));
@@ -486,6 +487,14 @@ export async function ingestPublicContent(ctx: AppContext, input: IngestInput, i
 
   for (const note of req.notes) {
     if (isCancelled()) break;
+    // Record the exact fetched input before publishing a fresh timestamp. A stopped note
+    // must remain eligible for the same workflow/query even if its search ranking changes.
+    if (runId && queryId && checkpointRunId) {
+      ctx.db.run(
+        'INSERT OR IGNORE INTO discovery_pending_notes VALUES (?, ?, ?, ?, ?)',
+        checkpointRunId, queryId, note.platform_post_id, runId, JSON.stringify(note),
+      );
+    }
     const { post, created: postCreated } = ctx.db.tx(() => upsertPublicPost(ctx, note, mode, runId));
     summary.posts++;
     if (postCreated) summary.posts_new++;
@@ -738,11 +747,18 @@ export async function ingestPublicContent(ctx: AppContext, input: IngestInput, i
         below_candidate: noteBelow,
         signals_created: noteSignals,
         lead_ids: [...noteLeads],
-        screen: { by: summary.screened_by, target_area: areaLabel(area), ...noteScreen },
+        screen: { by: summary.screened_by, target_area: areaLabel(area), ...noteScreen, unstarted: screen?.unstarted ?? 0 },
       },
       confidence: 1,
       engine: 'rules',
     });
+    if (!screen?.unstarted && queryId && checkpointRunId) {
+      ctx.db.run(
+        `DELETE FROM discovery_pending_notes WHERE workflow_run_id = ? AND query_id = ? AND platform_post_id = ?
+         AND search_run_id IN (SELECT id FROM search_runs WHERE dealer_id = ? AND data_mode = ?)`,
+        checkpointRunId, queryId, note.platform_post_id, dealer.id, run?.data_mode ?? null,
+      );
+    }
   }
 
   summary.users_evaluated = users.size;
@@ -964,13 +980,19 @@ async function executeSearchQuery(
 
   const selection = selectNotesToRead(search.data, maxPosts);
   const found = selection.notes;
-  const collected: IngestNote[] = [];
+  const pending = ctx.runId ? ctx.db.all<{ note: string }>(
+    `SELECT p.note FROM discovery_pending_notes p JOIN search_runs r ON r.id = p.search_run_id
+     WHERE p.workflow_run_id = ? AND p.query_id = ? AND r.dealer_id = ? AND r.data_mode = ? ORDER BY p.rowid`,
+    ctx.runId, query.id, dealer.id, mode,
+  ) : [];
+  const collected = pending.map(({ note }) => JSON.parse(note) as IngestNote);
+  const pendingIds = new Set(collected.map(note => note.platform_post_id));
   const failures: { platform_post_id: string; stage: 'detail' | 'comments'; status: string; reason: string }[] = [];
   let authStop: { status: Exclude<CapabilityStatus, 'AVAILABLE'>; reason: string } | null = null;
 
   const refetchCutoff = new Date(ctx.clock.now().getTime() - REFETCH_AFTER_MS).toISOString();
   const toRead = found.filter(
-    (n) => !ctx.db.get('SELECT 1 FROM public_posts WHERE platform = ? AND platform_post_id = ? AND fetched_at >= ?', PLATFORM, n.platform_post_id, refetchCutoff),
+    (n) => !pendingIds.has(n.platform_post_id) && !ctx.db.get('SELECT 1 FROM public_posts WHERE platform = ? AND platform_post_id = ? AND fetched_at >= ?', PLATFORM, n.platform_post_id, refetchCutoff),
   );
   const commentOpts = { include_replies: true, limit: maxComments };
   // One page load per note when the provider supports it (detail + comments together).
@@ -1038,7 +1060,7 @@ async function executeSearchQuery(
   const leadIds = ingest?.lead_ids ?? [];
   const leadRows = leadIds.map((id) => ctx.db.table('leads').get(id)).filter((l) => l !== undefined);
   const counters = {
-    posts_discovered: found.length,
+    posts_discovered: new Set([...found.map(note => note.platform_post_id), ...pendingIds]).size,
     posts_new: ingest?.posts_new ?? 0,
     comments_scanned: ingest?.comments ?? 0,
     users_evaluated: ingest?.users_evaluated ?? 0,
@@ -1048,7 +1070,7 @@ async function executeSearchQuery(
   };
   const details = {
     notes_fetched: collected.length,
-    notes_skipped_recent: found.length - toRead.length,
+    notes_skipped_recent: found.filter(note => !pendingIds.has(note.platform_post_id)).length - toRead.length,
     search_results: search.data.length,
     notes_skipped_seller: selection.skipped_seller,
     notes_failed: failures.length,

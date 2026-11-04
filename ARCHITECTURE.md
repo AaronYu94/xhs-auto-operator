@@ -666,7 +666,9 @@ The run remains RUNNING until its current operation settles; cancellation never 
 or undoes completed work. The engine checks before each step/attempt and during finalization; retry delays are woken
 locally. Long cooperative steps use `isCancellationRequested()` between operations and may throw
 `WorkflowStepCancelled(partialOutput)` to retain genuine results while leaving the step eligible for explicit resume.
-Explicit resume clears the request. Crash recovery finalizes interrupted runs with a request as CANCELLED.
+Explicit resume clears the request. Discovery retains the input of any note with unfinished screening, scoped to its
+workflow and query, so its recent fetch cannot hide incomplete work from resume. Crash recovery finalizes interrupted
+runs with a request as CANCELLED.
 Worker manual tasks retain their independent Worker controls and do not support workflow cancellation.
 
 Authenticated business history items, workflow run detail and cancellation responses expose
