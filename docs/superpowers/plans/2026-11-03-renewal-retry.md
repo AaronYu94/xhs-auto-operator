@@ -92,3 +92,7 @@ User clarified no QR appeared in app. Read-only live reproduction on slot2 showe
 - [x] Isolated reproduction, narrow implementation/tests and independent review.
 - [x] Full artifact build/provenance; retain timed observation only if running MCP binary hash is byte-identical, otherwise restart entire gate.
 - [ ] Real QR export before release, then online display and Computer Use acceptance after deployment.
+
+## Task 9: Login startup contention discovered in production acceptance
+
+Diagnose the helper startup failure when account-page background reads overlap login. Existing per-endpoint MCP lane must cover visible login startup/lifetime or otherwise safely coordinate without clearing leases. Preserve authentication proof, identity binding, no message sending, cancellation, per-instance isolation, bounded deadlines and durable cross-process lock safety. Prefer app-only coordination if sufficient; do not change MCP core merely to avoid lock contention. Add deterministic regression tests for an ongoing read followed by login and queued reads while login runs, duplicate starts and cancellation as applicable. Establish actual failure cause with a controlled reproduction or safe diagnostic rather than asserting a stack-tail guess. Improve helper startup error handling only if necessary. No raw credentials/QR or cookie content in reports. Run focused tests/typecheck, provide report and commit. Parent handles deployment and actual online QR acceptance.

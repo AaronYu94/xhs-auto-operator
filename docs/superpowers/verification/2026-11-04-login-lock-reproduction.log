@@ -1,0 +1,13 @@
+helper exit=2
+panic: connector account operation unavailable: active or unverified browser cleanup
+
+goroutine 1 [running]:
+github.com/xpzouying/xiaohongshu-mcp/browser.acquireOperation()
+	/tmp/xhs-renewal-qr-runtime/source/browser/owned.go:45 +0xac
+github.com/xpzouying/xiaohongshu-mcp/browser.NewBrowser(0x0, {0x4b51dc31fce8, 0x2, 0x2})
+	/tmp/xhs-renewal-qr-runtime/source/browser/browser.go:67 +0x3c
+main.run(0x3b9aca00, {0x0, 0x0}, {0x0, 0x0})
+	/tmp/xhs-renewal-qr-runtime/source/cmd/operator-visible-login/main.go:263 +0xc0
+main.main()
+	/tmp/xhs-renewal-qr-runtime/source/cmd/operator-visible-login/main.go:374 +0x11c
+existing lease retained

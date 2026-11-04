@@ -1,6 +1,6 @@
 # Bounded renewal verification retry — validation
 
-Status: candidate longevity observation in progress; production activation pending.
+Status: renewal and QR-refresh fixes deployed (source70ccabb, Linux manifest d8da7dbb…). The 60.66-minute Rednote stability gate and post-deployment identity/profile checks passed. Production UI rendered a QR on an idle retry; a separate startup-contention failure remains under repair (Task9). Historical progress below is retained chronologically.
 
 ## Change and boundaries
 
@@ -51,12 +51,12 @@ The final four-artifact manifest above is from /tmp/xhs-renewal-late-link-runtim
 
 Final server-side source/artifact verification and running executable hash matched manifest `8f9aa1ea13e9bd3868b36c528d50b62839ca2dc0353ca44a072cd4b1bd5a353e`; unauthenticated access returned401. The new full observation began `2026-11-04T01:45:58Z` and stopped at10.65min as recorded below. No production rollout occurred.
 
-## Remaining gates
+## Delivery gates
 
-- Finish 60-minute candidate run and journal inspection.
-- Stop candidate and verify process containment/ownership cleanup.
-- Merge authorized original branch, verify merged result, deploy matching full artifacts.
-- Verify live hashes/services, fresh identity/profile reads and Computer Use account display.
+- Completed60.66-minute gate, journal inspection and temporary-service cleanup.
+- Completed authorized fast-forward merge and merged-source verification:2,009tests passed,0failed/skipped/canceled; typecheck passed.
+- Completed standard production release and running artifact/service checks.
+- Remaining: repair account-read/login-start contention discovered during production UI acceptance; regression tests, follow-up release and UI acceptance.
 
 ## Limits
 
@@ -84,7 +84,7 @@ User subsequently clarified that 小贺's QR never appeared. A fresh live attemp
 
 Final Linux manifest: `d8da7dbb8145ea73c3286a211b9d7939c87bf853f99ec7427f6359f7d300068f`. It matches the locally tested upstream/prepared/overlay maps and embedded browser version. The MCP executable is byte-identical to the successfully observed d5d… runtime (`cmp` passed), so the actual tested process is retained. The changed login helper was separately tested on 小贺's existing slot: emitted QR_READY at03:09:12Z, exported valid4517bytePNG,stage login,progress waiting_scan. No scan/confirmation or QR content logging. The helper was stopped; empty cgroup/deadowner/unchangedmetadata verified before retiring its test-owned lease. Both temporary units were removed.
 
-Commits4809c51/84abe8c correct the legacy console login feedback, with33focused tests/typecheck and desktop/390px Computer Use acceptance. Initial terminal-state stale metadata found during UI acceptance was fixed and rechecked. No API or identity gate changed. Full merged suite and online rollout verification remain pending.
+Commits4809c51/84abe8c correct the legacy console login feedback, with33focused tests/typecheck and desktop/390px Computer Use acceptance. Initial terminal-state stale metadata found during UI acceptance was fixed and rechecked. No API or identity gate changed. The merged suite and online rollout checks are recorded below.
 
 ## Decisions and tradeoffs
 Ruling: Permit a bounded observation deferral only for positively verified live production-owner contention, then restart the full60min gate — isolated candidate and normal background polling legitimately share one operation lease — if this proof is wrong it could mask a real availability fault, so stale/unknown ownership and all authentication/identity failures remain terminal and every deferral is recorded.
@@ -93,3 +93,21 @@ Ruling: Extend the proven incomplete-page retry to already verified bound identi
 Ruling: Extend missing-link readiness and sample the final link plus diagnostic atomically — actualsafeMCPevidence proves a newly visible own link was skipped after the final200mswait — if slow pages still exceed the unchangeddeadline they remain unavailable; this may increase latency before a genuinely absent identity is reported, never weaken identity proof.
 Ruling: Add a bounded profile-only own-link wait and carry its validated href directly — Chromium reproduces late hydration after10s and a second read losing the link — if these were not the live sidebar failure cause the live gate can still fail; a genuinely missing link may take6s longer, with unchanged parent cancellation and final identity checks.
 Ruling: Retain the current timed stability evidence for a later QR-helper-only build only if its MCP executable is byte-identical and the relevant source/dependency maps are unchanged — login QR extraction is a separate executable and does not run during identity/profile reads — if either proof fails, restart the complete timed gate; the changed login helper must still receive its own regression tests and actual QR-display acceptance before deployment.
+
+## Production rollout and additional acceptance finding
+
+Source70ccabb was fast-forward merged into the original codex/workers-v1 branch; unrelated untracked files were preserved. Merged-source npm test passed2,009/2,009 with0failures/skips/cancellations (25.336s), and typecheck passed. Standard release activated manifestd8da7dbb…; rollback directory /opt/xhs-operator/rollback.sa7oRgG4. An earlier preactivation drain found a pre-existing dead slot1 login-agent lease; the documented recovery verified full managed containment before retiring it, then the same verified release succeeded. No cookies or database were reset.
+
+All four installed artifacts verified; all seven production MCP processes had matching executable hashes and0restarts; app/login-agent/DM-agent active. Public readiness reported production-ready with29migrations and LLM AVAILABLE. Default connector capability still reported probe_timeout, so readiness is not evidence every account is logged in.
+
+Post-deployment 地蛋儿 reads at03:24:17–03:24:55Z passed identity (12.665s) and profile (25.334s), sameUID/site/seed and saved session,5candidate-route requests and0deferrals. Evidence: ../superpowers/verification/2026-11-04-renewal-postdeploy.jsonl. Computer Use showed 地蛋儿已登录.
+
+The first production UI attempt to open 小贺's QR failed: login helper exited2 before returning a marker, while a slot2 background read lasted17.133s. The log retained only a stack tail, so exact historical panic cause is not proven. Code inspection found NewBrowser acquires a5s lease before the helper installs its recovery handler, and visible login bypasses the provider's MCP lane. An idle UI retry at03:30Z rendered a valid QR, verified visually in Computer Use. No scan or confirmation performed. Task9 will cover the concurrency path; idle success alone is not full acceptance.
+
+## Login startup contention correction
+
+Task9 commit488ac43 serializes visible login with the normalized per-endpoint MCP lane. A controlled local helper against a disposable occupied operation lock reproduced exit2 and panic `connector account operation unavailable: active or unverified browser cleanup`, including the same main.go:374 tail; no live cookies or browser were used and the lock remained untouched. This proves the defect, while the historical production panic remains an inference because only its stack tail was retained.
+
+The queued job has a bounded wait, hides prior QR data, then starts the existing helper with its normal scan/watchdog budget. Duplicate clicks reuse the job; cancellation/expiry prevents later dispatch. Same-endpoint status checks return retryable unavailability while login owns the lane; mutating calls cannot run against a replacement session. Other endpoints continue independently. The durable Go lease remains authoritative across processes; this is app-process coordination and does not bypass a CLI or another process holding the account. No Go code/artifact changed. Focused146tests and typecheck passed before independent review; final full-suite/release results follow.
+
+Task9 independent spec and quality review approved the change. Final application suite on488ac43 passed2,012/2,012 (24.435s),0failures/skips/cancellations; typecheck passed. The unchanged Go overlay still verified against local manifestd457c664…; production manifestd8da7dbb… retains the same runtime. Final integration review and production concurrency acceptance are pending.
