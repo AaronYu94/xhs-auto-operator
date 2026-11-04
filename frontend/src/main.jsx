@@ -1,8 +1,8 @@
-import { visibleRunRows } from './history-state.ts';
+import { pollHistory, visibleRunRows } from './history-state.ts';
 import { NAV_ICON } from '../../src/server/navigation-icons.ts';
 import { NAV_GROUPS, NAV_ACTIVE, NAV_TITLE } from '../../src/server/nav-model.ts';
 import '../../src/server/function-icons.js';
-import React,{useState,useEffect,useLayoutEffect} from 'react';
+import React,{useState,useEffect,useLayoutEffect,useRef} from 'react';
 import {createRoot} from 'react-dom/client';
 import {LayoutDashboard,Inbox,FileText,Car,Users,Workflow,ChevronRight,ArrowUpRight,Search,Moon,Sun,Clock,CheckCircle2,ImageOff,ShieldCheck,FolderOpen,Send,MessageSquare,Headphones,CalendarClock,AlertCircle,LoaderCircle,Circle,Plus} from 'lucide-react';
 import {SidebarProvider,Sidebar,SidebarHeader,SidebarContent,SidebarFooter,SidebarGroup,SidebarGroupLabel,SidebarMenu,SidebarMenuItem,SidebarMenuButton,SidebarMenuBadge,SidebarInset,SidebarTrigger,useSidebar} from '@/components/ui/sidebar';
@@ -71,20 +71,202 @@ function Insights({data}){
     </div>
   </section>;
 }
-function OperationsWorkspace({openCategory,history=false}) {
-  const operations = d.operations;
-  const [historyQuery,setHistoryQuery] = useState(()=>new URLSearchParams(location.search));
-  const [historyData,setHistoryData] = useState(null);
-  const [historyError,setHistoryError] = useState(false);
-  useEffect(()=>{ if(!history)return; let active=true; setHistoryData(null); setHistoryError(false); const q=new URLSearchParams(historyQuery);q.set('dealer_id',d.dealer.id);fetch('/api/business-history?'+q,{credentials:'same-origin'}).then(r=>{if(!r.ok)throw Error();return r.json()}).then(data=>{if(active)setHistoryData(data)}).catch(()=>{if(active)setHistoryError(true)});return()=>{active=false}},[history,historyQuery]);
-  const changeHistory=(key,value)=>{const q=new URLSearchParams(historyQuery);value?q.set(key,value):q.delete(key);if(key!=='offset')q.delete('offset');setHistoryQuery(q);window.history.replaceState(null,'',location.pathname+'?'+q+'#history')};
+function RunStatus({item}) {
+  return <span className={`ops-run-status is-${item.status.toLowerCase()}`}>{item.outcome_label||'结果未记录'}</span>;
+}
 
+function RunRow({item, controls}) {
+  const Icon=item.has_problem?AlertCircle:item.status==='RUNNING'?RoviWorking:item.status==='FAILED'?AlertCircle:item.status==='SUCCEEDED'?CheckCircle2:Circle;
+  return <li className={!item.summary?'is-no-summary':''}>
+    <div className='ops-activity-link'>
+      <div className={`ops-run-symbol is-${item.status.toLowerCase()}`}><Icon size={17} aria-hidden='true'/></div>
+      <div className='ops-activity-content'>
+        <div className='ops-activity-title'>
+          <h3><a href={item.href}>{item.title}</a></h3>
+          {controls?<div className='history-run-tools'><RunStatus item={item}/>{controls.action}</div>:<RunStatus item={item}/>}
+        </div>
+        {controls?.feedback}
+        <p>{item.summary||'没有记录新的业务产出，请查看执行详情。'}</p>
+        {item.problem&&<details><summary>原因与处理建议</summary><p>{item.problem}</p></details>}
+        <div className='ops-activity-meta'>
+          <time dateTime={item.started_at||item.at}>开始 {date(item.started_at||item.at)}</time>
+          {item.finished_at&&<time dateTime={item.finished_at}>结束 {date(item.finished_at)}</time>}
+          {duration(item.duration_ms)&&<span>耗时 {duration(item.duration_ms)}</span>}
+        </div>
+        <div className='ops-result-actions'><a href={item.next_action?.href||item.href}>下一步：{item.next_action?.label||'查看执行记录'}<ArrowUpRight size={13} aria-hidden='true'/></a></div>
+      </div>
+    </div>
+  </li>;
+}
+
+function HistoryRun({item, refresh}) {
+  const [confirm,setConfirm]=useState(false);
+  const [request,setRequest]=useState({state:'idle'});
+  const trigger=useRef(null);
+  const keep=useRef(null);
+  const feedback=useRef(null);
+  const busy=useRef(false);
+  const mounted=useRef(false);
+  const panelId=React.useId();
+  const canCancel=item.cancellation?.supported && item.cancellation.can_cancel;
+  const pending=item.status==='RUNNING' && !!item.cancellation?.requested_at;
+  const submitting=request.state==='sending';
+  const accepted=request.state==='accepted';
+  const showConfirm=confirm && canCancel && !submitting && !accepted;
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
+  useLayoutEffect(()=>{
+    if (showConfirm) keep.current?.focus();
+    else if (confirm) {
+      setConfirm(false);
+      if (document.activeElement === document.body) feedback.current?.focus();
+    }
+  },[showConfirm,confirm]);
+
+  async function cancel() {
+    if (!canCancel || busy.current) return;
+    busy.current=true;
+    setRequest({state:'sending'});
+    try {
+      const response=await fetch('/api/workflow-runs/'+encodeURIComponent(item.id)+'/cancel',{
+        method:'POST', credentials:'same-origin', signal:AbortSignal.timeout(15000),
+        headers:{'content-type':'application/json','x-console-request':'1'},
+        body:JSON.stringify({reason:'运营取消'}),
+      });
+      const data=await response.json();
+      if (!response.ok) throw new Error(data.error?.message||'操作未完成，请稍后再试。');
+      if (mounted.current) setRequest({state:'accepted',pending:response.status===202 && !!data.cancellation?.requested_at});
+    } catch(error) {
+      if (mounted.current) setRequest({state:'error',message:error.name==='Error'?error.message:'未能确认请求结果，正在重新读取记录。'});
+    } finally {
+      busy.current=false;
+      if (mounted.current) refresh(true);
+    }
+  }
+
+  const message=submitting?'正在提交取消请求…'
+    : pending || (canCancel && accepted && request.pending)?'取消请求已提交。Rovi 将在可安全停止时结束本次执行。'
+    : canCancel && accepted?'取消请求已提交，正在更新执行记录。'
+    : '';
+  return <RunRow item={item} controls={{
+    action:canCancel && !accepted && <button ref={trigger} className='history-button history-cancel' type='button' disabled={submitting}
+      aria-label={`取消任务：${item.title}`} aria-expanded={showConfirm} aria-controls={showConfirm?panelId:undefined}
+      onClick={()=>setConfirm(true)}>取消任务</button>,
+    feedback:<>
+      {showConfirm&&<div className='history-confirm' id={panelId} role='group' aria-label={`确认取消：${item.title}`} onKeyDown={e=>{
+        if(e.key==='Escape'){e.stopPropagation();setConfirm(false);trigger.current?.focus()}
+      }}>
+        <p>确认取消本次执行？已经完成的操作会保留。</p>
+        <div>
+          <button ref={keep} className='history-button' type='button' onClick={()=>{setConfirm(false);trigger.current?.focus()}}>保留任务</button>
+          <button className='history-button history-cancel' type='button' onClick={cancel}>确认取消</button>
+        </div>
+      </div>}
+      <div ref={feedback} tabIndex={-1} className='history-run-feedback' role='status'>{message}</div>
+      {request.state==='error'&&!pending&&item.status!=='CANCELLED'&&<p className='history-error' role='alert'>取消请求未确认：{request.message}</p>}
+    </>,
+  }}/>;
+}
+
+const historyFilters=[
+  ['business_type','业务类型',[['prospecting','寻客'],['content','内容'],['research','研究'],['operations','其他运营']]],
+  ['outcome','业务结果',[['completed','已完成'],['partial','部分完成'],['blocked','受阻'],['failed','失败'],['running','执行中'],['pending','等待执行'],['cancelled','已取消']]],
+  ['needs_attention','需要处理',[['1','需要处理'],['0','无需处理']]],
+];
+function HistoryResults({query,changeHistory}) {
+  const [{data,error},setSnapshot]=useState({data:null,error:false});
+  const poller=useRef(null);
+  useEffect(()=>{
+    const controller=pollHistory({
+      load:async signal=>{
+        const response=await fetch('/api/business-history?'+query,{
+          credentials:'same-origin',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(15000)]),
+        });
+        if (!response.ok) throw new Error('History unavailable');
+        return response.json();
+      },
+      update:setSnapshot,
+      visible:()=>!document.hidden,
+    });
+    poller.current=controller;
+    const onFocus=()=>void controller.refresh();
+    window.addEventListener('focus',onFocus);
+    document.addEventListener('visibilitychange',controller.onVisibility);
+    return ()=>{
+      poller.current=null;
+      controller.stop();
+      window.removeEventListener('focus',onFocus);
+      document.removeEventListener('visibilitychange',controller.onVisibility);
+    };
+  },[query]);
+  const refresh=replace=>poller.current?.refresh(replace);
+  const first=data?.items.length?data.offset+1:0;
+  const last=data?data.offset+data.items.length:0;
+  return <>
+    <div className='history-toolbar'>
+      <p role='status'>{data?`共 ${data.total} 次执行`:error?'记录暂未载入':'正在载入记录…'}</p>
+      {data && (data.total>data.limit || data.offset>0) && <nav aria-label='执行记录分页'>
+        <span>{first ? `${first}–${last}` : '本页无记录'}</span>
+        <button className='history-button' type='button' disabled={!data.offset} onClick={()=>changeHistory('offset',String(Math.max(0,data.offset-data.limit)))}>上一页</button>
+        <button className='history-button' type='button' disabled={data.offset+data.limit>=data.total} onClick={()=>changeHistory('offset',String(data.offset+data.limit))}>下一页</button>
+      </nav>}
+    </div>
+    {error&&<div className='history-load-error'>
+      <p role='alert'>{data?'暂时无法更新，仍显示上次载入的记录。':'无法载入记录，请检查筛选条件或重试。'}</p>
+      <button type='button' className='history-button' onClick={()=>refresh()}>重试</button>
+    </div>}
+    {data?.items.length>0 && <ol className='ops-activity'>{data.items.map(item=><HistoryRun key={item.id} item={item} refresh={refresh}/>)}</ol>}
+    {data?.items.length===0 && <p className='ops-empty'>没有符合当前筛选条件的执行记录。</p>}
+  </>;
+}
+
+function HistoryWorkspace({dealerId}) {
+  const [query,setQuery]=useState(()=>new URLSearchParams(location.search));
+  const changeHistory=(key,value)=>{
+    const next=new URLSearchParams(query);
+    if(value && (key!=='offset'||value!=='0')) next.set(key,value);
+    else next.delete(key);
+    if(key!=='offset') next.delete('offset');
+    setQuery(next);
+    window.history.replaceState(null,'',location.pathname+(next.size?'?'+next:'')+'#history');
+  };
+  const requestQuery=new URLSearchParams(query);
+  requestQuery.set('dealer_id',dealerId);
+  return <section className='ops-workspace history-workspace' aria-labelledby='history-title'>
+    <div className='ops-section-heading history-heading'>
+      <h2 id='history-title'>执行历史</h2>
+      <nav aria-label='执行管理'>
+        {[['管理排期',business('/system')+'#schedule'],['经营目标',business('/operations')],['执行分工',business('/workers')],['系统记录',business('/system')]].map(([label,href])=>
+          <a key={label} className='ops-text-link' href={href}>{label}<ArrowUpRight size={13} aria-hidden='true'/></a>)}
+      </nav>
+    </div>
+    <form className='history-filters' aria-label='筛选执行记录' onSubmit={e=>e.preventDefault()}>
+      {historyFilters.map(([key,label,options])=><label key={key}>
+        {label}
+        <select value={query.get(key)||''} onChange={e=>changeHistory(key,e.target.value)}>
+          <option value=''>全部</option>
+          {options.map(([value,text])=><option key={value} value={value}>{text}</option>)}
+        </select>
+      </label>)}
+      <fieldset>
+        <legend>执行开始日期 <span>（门店时区）</span></legend>
+        <div className='history-date-range'>
+          <input type='date' aria-label='开始日期范围：从' value={query.get('from')||''} onChange={e=>changeHistory('from',e.target.value)}/>
+          <span aria-hidden='true'>至</span>
+          <input type='date' aria-label='开始日期范围：至' value={query.get('to')||''} onChange={e=>changeHistory('to',e.target.value)}/>
+        </div>
+      </fieldset>
+    </form>
+    <HistoryResults key={requestQuery.toString()} query={requestQuery.toString()} changeHistory={changeHistory}/>
+  </section>;
+}
+
+function OperationsWorkspace() {
+  const operations = d.operations;
   const allAttention = operations?.attention ?? [];
   const attention = allAttention.filter(item=>item.kind==='account');
-  const historical = allAttention.filter(item=>item.kind==='run');
-  const activity = (history ? historyData?.items ?? [] : operations?.activity ?? []).filter(item=>history||item.status==='RUNNING');
+  const activity = (operations?.activity ?? []).filter(item=>item.status==='RUNNING');
   const upcoming = operations?.upcoming ?? [];
-  const activeUpcoming = upcoming.filter(item=>history?item.status!=='paused':item.status==='running');
+  const activeUpcoming = upcoming.filter(item=>item.status==='running');
   const pausedUpcoming = upcoming.filter(item=>item.status==='paused');
   const queues = [...d.queue].filter(q=>q.count>0).sort((a,b)=>['uncertain','failed','handoff','appointments','replies','outreach','content','publish','send'].indexOf(a.id)-['uncertain','failed','handoff','appointments','replies','outreach','content','publish','send'].indexOf(b.id));
   const pending = d.pending_total;
@@ -94,11 +276,10 @@ function OperationsWorkspace({openCategory,history=false}) {
   const primaryHref=attention.length===1?attention[0].href:attention.length>1?business('/accounts'):soleQueue?.items[0]?.href||firstHome||business('/conversations');
   const primaryLabel=attention.length===1?'查看账号':attention.length>1?'查看账号问题':soleQueue?queueActions[soleQueue.id]||'查看事项':'开始处理';
   const scheduler = operations?.scheduler_enabled;
-  const runState = {PENDING:'等待执行',RUNNING:'执行中',SUCCEEDED:'已完成',FAILED:'失败',CANCELLED:'已取消',PAUSED:'已暂停',SKIPPED:'已跳过'};
   const nextState = {pending:'等待执行',running:'执行中',scheduled:'已排期',paused:'已暂停',due:'待执行',invalid:'需检查配置'};
   return <div className='ops-workspace'>
-    {!history&&d.automatic_messaging&&<section className='ops-progress' aria-label='客户跟进结果'><div className='ops-section-heading'><h2>客户跟进</h2><a className='ops-text-link' href={business('/conversations')}>查看对话<ArrowUpRight size={14}/></a></div><div className='ops-daily-line'><a href={business('/conversations?filter=following')}><strong>{d.contact_outcomes?.following??0}</strong> 位等待自动跟进</a><a href={business('/leads?contact=any')}><strong>{d.contact_outcomes?.captured??0}</strong> 位已留资</a><a href={business('/leads?contact=phone')}><strong>{d.contact_outcomes?.phone??0}</strong> 位已获手机</a><a href={business('/leads?contact=wechat')}><strong>{d.contact_outcomes?.wechat??0}</strong> 位已获微信</a><a href={business('/conversations?filter=needs_human')}><strong>{d.contact_outcomes?.needs_human??0}</strong> 位需要人工</a></div><p className='ins-note'>新消息按门店规则自动跟进。留资来自已保存的手机或微信；历史未发送记录不会自动补发。</p></section>}
-    {!history&&<section className={`ops-attention ${hasAttention?'has-work':''}`} aria-labelledby='ops-attention-title'>
+    {d.automatic_messaging&&<section className='ops-progress' aria-label='客户跟进结果'><div className='ops-section-heading'><h2>客户跟进</h2><a className='ops-text-link' href={business('/conversations')}>查看对话<ArrowUpRight size={14}/></a></div><div className='ops-daily-line'><a href={business('/conversations?filter=following')}><strong>{d.contact_outcomes?.following??0}</strong> 位等待自动跟进</a><a href={business('/leads?contact=any')}><strong>{d.contact_outcomes?.captured??0}</strong> 位已留资</a><a href={business('/leads?contact=phone')}><strong>{d.contact_outcomes?.phone??0}</strong> 位已获手机</a><a href={business('/leads?contact=wechat')}><strong>{d.contact_outcomes?.wechat??0}</strong> 位已获微信</a><a href={business('/conversations?filter=needs_human')}><strong>{d.contact_outcomes?.needs_human??0}</strong> 位需要人工</a></div><p className='ins-note'>新消息按门店规则自动跟进。留资来自已保存的手机或微信；历史未发送记录不会自动补发。</p></section>}
+    <section className={`ops-attention ${hasAttention?'has-work':''}`} aria-labelledby='ops-attention-title'>
       <div className='ops-attention-heading rv-greeting'>
         <Rovi state={attention.length?'alert':activity.some(item=>item.status==='RUNNING')?'working':hasAttention?'idle':'success'} className='rv-greeting-pet' still={false}/>
         <div><h2 id='ops-attention-title'>{greeting()}，{hasAttention?`有 ${pending} 项业务待办${attention.length ? '，另有连接提醒' : ''}`:'今天没有需要你处理的事'}</h2><p>{attention.length ? `${attention.length} 项连接或执行提醒${pending ? `，另有 ${pending} 项业务待办` : ''}。` : pending ? '我按类型排好了，先处理最急的。' : d.automatic_messaging ? '客户跟进自动进行；需要你处理的例外和内容审批会放在这里。' : '有新的审批或异常，我会放在这里。'}</p></div>
@@ -106,29 +287,20 @@ function OperationsWorkspace({openCategory,history=false}) {
       </div>
       {attention.length>0&&<div className='ops-issues'>{attention.slice(0,2).map(item=><a className='ops-issue' key={item.id} href={item.href}><AlertCircle size={17}/><div><strong>{item.title}</strong><p>{item.detail}</p></div><ChevronRight size={16}/></a>)}{attention.length>2&&<a className='ops-text-link' href={business('/accounts')}>查看其他账号问题<ArrowUpRight size={14}/></a>}</div>}
       {queues.length>0&&<div className='ops-queue-list'>{[{title:'客户跟进',ids:['handoff','appointments','replies','outreach','send','failed','uncertain']},{title:'内容审核与发布',ids:['content','publish']}].map(group=>{const groupQueues=queues.filter(category=>group.ids.includes(category.id));return groupQueues.length>0&&<div className='ops-queue-group' key={group.title}><h3>{group.title}</h3>{groupQueues.map(category=>{const Icon=queueIcons[category.id]||Inbox;const item=category.count===1?category.items[0]:null;const body=<><Icon size={17}/><span className='ops-queue-name'>{category.title}{!item&&<b>{category.count}</b>}</span><span className='ops-queue-preview'>{item?<><strong>{item.title}</strong><small>{[item.account_name,item.detail].filter(Boolean).join(' · ')||'所属账号未记录'}</small></>:category.items.slice(0,2).map(row=>row.title).join('、')||category.description}</span><span className='ops-row-action'>{item?queueActions[category.id]||'查看事项':`查看 ${category.count} 项`}<ArrowUpRight size={14}/></span></>;return <a className='ops-queue-row' key={category.id} href={item?item.href:category.home}>{body}</a>})}</div>})}</div>}
-      {history&&historical.length>0&&<a className='ops-text-link' href='#history'>{historical.length} 项历史执行需检查<ArrowUpRight size={14}/></a>}
-    </section>}
-    {!history&&<Insights data={d.insights}/>}
+    </section>
+    <Insights data={d.insights}/>
     <div className='ops-body'>
       <section className='ops-progress' aria-labelledby='ops-progress-title'>
-        <div className='ops-section-heading'><h2 id='ops-progress-title'>{history?'执行历史':'当前工作'}</h2><span className='ops-heading-links'>{!history&&<><a className='ops-new-plan' href={business('/operations')+'#new-plan'}>新建寻客任务<ArrowUpRight size={14}/></a><a className='ops-text-link' href={business('/operations')}>经营目标<ArrowUpRight size={14}/></a></>}<a className='ops-text-link' href={history?business('/system'):'#history'}>{history?'查看全部执行记录':'运行记录'}<ArrowUpRight size={14}/></a></span></div>
-        {!history&&operations?.today&&<div className='ops-daily-line'><span>今日产出 · {operations.today.date.slice(5).replace('-','/')}</span>{d.metrics&&<a href={business('/leads')} title={d.metrics.buyers_scope}><strong>{d.metrics.buyers_current}</strong> 位当前可跟进</a>}<a href={business('/leads?'+new URLSearchParams({discovered_from:operations.today.date,discovered_to:operations.today.date,closed:'1'}))}><strong>{operations.today.leads_created}</strong> 条新入库线索</a><a href={business('/content')}><strong>{operations.today.content_created}</strong> 条新建内容</a><a href={business('/content?view=published')}><strong>{operations.today.published}</strong> 篇已发布</a></div>}
-        {history&&<form className='flex flex-wrap gap-3' onSubmit={e=>e.preventDefault()}>{[['business_type','业务类型',[['prospecting','寻客'],['content','内容'],['research','研究'],['operations','其他运营']]],['outcome','业务结果',[['completed','已完成'],['partial','部分完成'],['blocked','受阻'],['failed','失败'],['running','执行中'],['pending','等待执行'],['cancelled','已取消']]],['needs_attention','需要处理',[['1','需要处理'],['0','无需处理']]]].map(([key,label,options])=><label key={key}>{label} <select value={historyQuery.get(key)||''} onChange={e=>changeHistory(key,e.target.value)}><option value=''>全部</option>{options.map(([value,text])=><option key={value} value={value}>{text}</option>)}</select></label>)}{[['from','开始日期'],['to','至']].map(([key,label])=><label key={key}>{label} <input type='date' value={historyQuery.get(key)||''} onChange={e=>changeHistory(key,e.target.value)}/></label>)}</form>}
-        {history&&<p aria-live='polite'>{historyError?'记录暂未载入，请检查筛选条件后重试。':historyData?`共 ${historyData.total} 次执行（按门店时区的开始日期）`:'正在载入记录…'}</p>}
-        <div className='ops-history-heading'><h3>{history?'最近执行':'正在执行'}</h3>{activity.length>0&&<span>最近一次 {date(activity[0].at)}</span>}</div>
-        {history&&historyData&&<div className='flex gap-3'><button disabled={!historyData.offset} onClick={()=>changeHistory('offset',String(Math.max(0,historyData.offset-historyData.limit)))}>上一页</button><button disabled={historyData.offset+historyData.limit>=historyData.total} onClick={()=>changeHistory('offset',String(historyData.offset+historyData.limit))}>下一页</button></div>}
-        {activity.length ? <ol className='ops-activity'>{visibleRunRows(activity,history).map(item=>{
-          const Icon=item.has_problem?AlertCircle:item.status==='RUNNING'?RoviWorking:item.status==='FAILED'?AlertCircle:item.status==='SUCCEEDED'?CheckCircle2:Circle;
-          return <li key={item.id} className={!item.summary?'is-no-summary':''}><div className='ops-activity-link'><div className={`ops-run-symbol is-${item.status.toLowerCase()}`}><Icon size={17}/></div><div className='ops-activity-content'><div className='ops-activity-title'><h3><a href={item.href}>{item.title}</a></h3><span className={`ops-run-status is-${item.status.toLowerCase()}`}>{item.outcome_label||'结果未记录'}</span></div><p>{item.summary||'没有记录新的业务产出，请查看执行详情。'}</p>{item.problem&&<details><summary>原因与处理建议</summary><p>{item.problem}</p></details>}<div className='ops-activity-meta'><time dateTime={item.started_at||item.at}>开始 {date(item.started_at||item.at)}</time>{item.finished_at&&<time dateTime={item.finished_at}>结束 {date(item.finished_at)}</time>}{duration(item.duration_ms)&&<span>耗时 {duration(item.duration_ms)}</span>}</div><div className='ops-result-actions'><a href={item.next_action?.href||item.href}>下一步：{item.next_action?.label||'查看执行记录'}<ArrowUpRight size={13}/></a></div></div></div></li>;
-        })}</ol> : <div className='ops-empty rv-empty'><Rovi state={operations?'sleeping':'waiting'} className='rv-empty-pet'/><p>{operations?(history?'暂无执行记录':'Rovi 现在没有在执行任务'):'运营进展暂未载入'}</p><a className='ops-text-link' href={business('/system')}>查看系统记录<ArrowUpRight size={14}/></a></div>}
+        <div className='ops-section-heading'><h2 id='ops-progress-title'>当前工作</h2><span className='ops-heading-links'><a className='ops-new-plan' href={business('/operations')+'#new-plan'}>新建寻客任务<ArrowUpRight size={14}/></a><a className='ops-text-link' href={business('/operations')}>经营目标<ArrowUpRight size={14}/></a><a className='ops-text-link' href='#history'>运行记录<ArrowUpRight size={14}/></a></span></div>
+        {operations?.today&&<div className='ops-daily-line'><span>今日产出 · {operations.today.date.slice(5).replace('-','/')}</span>{d.metrics&&<a href={business('/leads')} title={d.metrics.buyers_scope}><strong>{d.metrics.buyers_current}</strong> 位当前可跟进</a>}<a href={business('/leads?'+new URLSearchParams({discovered_from:operations.today.date,discovered_to:operations.today.date,closed:'1'}))}><strong>{operations.today.leads_created}</strong> 条新入库线索</a><a href={business('/content')}><strong>{operations.today.content_created}</strong> 条新建内容</a><a href={business('/content?view=published')}><strong>{operations.today.published}</strong> 篇已发布</a></div>}
+        <div className='ops-history-heading'><h3>正在执行</h3>{activity.length>0&&<span>最近一次 {date(activity[0].at)}</span>}</div>
+        {activity.length ? <ol className='ops-activity'>{visibleRunRows(activity,false).map(item=><RunRow key={item.id} item={item}/>)}</ol> : <div className='ops-empty rv-empty'><Rovi state={operations?'sleeping':'waiting'} className='rv-empty-pet'/><p>{operations?'Rovi 现在没有在执行任务':'运营进展暂未载入'}</p><a className='ops-text-link' href={business('/system')}>查看系统记录<ArrowUpRight size={14}/></a></div>}
       </section>
       <aside className='ops-plan' aria-labelledby='ops-plan-title'>
-        <div className='ops-section-heading'><h2 id='ops-plan-title'>{history?'已安排的工作':'执行状态'}</h2><a className='ops-text-link' href={business('/workers')}>安排工作<Plus size={14}/></a></div>
+        <div className='ops-section-heading'><h2 id='ops-plan-title'>执行状态</h2><a className='ops-text-link' href={business('/workers')}>安排工作<Plus size={14}/></a></div>
         <div className={`ops-scheduler ${scheduler===false?'is-paused':''}`}><span className='ops-scheduler-indicator'/><strong>{scheduler===true?'自动执行已开启':scheduler===false?'自动执行已暂停':'自动执行状态待确认'}</strong><p>{scheduler===false?'已保存的排期不会自动启动，手动任务仍可执行。':scheduler===true?'系统将按已配置的排期执行任务。':'进入设置检查调度状态。'}</p></div>
-        {activeUpcoming.length ? <ol className='ops-upcoming'>{activeUpcoming.slice(0,history?100:4).map(item=><li key={item.id}><a href={item.href}><div className='ops-upcoming-state'><span className={`ops-plan-state is-${item.status}`}>{nextState[item.status]||'已配置'}</span>{item.at&&<time dateTime={item.at}>{date(item.at)}</time>}</div><h3>{item.title}</h3><p>{item.detail}</p></a></li>)}</ol> : <div className='ops-empty'><p>{operations?(pausedUpcoming.length?'暂无正在执行的任务。':'暂无正在执行或已排期的任务。'):'工作安排暂未载入。'}</p></div>}
-        {history&&pausedUpcoming.length>0&&<details className='ops-paused-plans'><summary>已暂停排期<span>{pausedUpcoming.length}</span><ChevronRight size={14}/></summary><ol className='ops-upcoming'>{pausedUpcoming.map(item=><li key={item.id}><a href={item.href}><h3>{item.title}</h3><p>{item.detail.split(' · ')[0]}</p></a></li>)}</ol></details>}
+        {activeUpcoming.length ? <ol className='ops-upcoming'>{activeUpcoming.slice(0,4).map(item=><li key={item.id}><a href={item.href}><div className='ops-upcoming-state'><span className={`ops-plan-state is-${item.status}`}>{nextState[item.status]||'已配置'}</span>{item.at&&<time dateTime={item.at}>{date(item.at)}</time>}</div><h3>{item.title}</h3><p>{item.detail}</p></a></li>)}</ol> : <div className='ops-empty'><p>{operations?(pausedUpcoming.length?'暂无正在执行的任务。':'暂无正在执行或已排期的任务。'):'工作安排暂未载入。'}</p></div>}
         <a className='ops-plan-settings ops-text-link' href={business('/system')+'#schedule'}>管理排期与运行设置<ArrowUpRight size={14}/></a>
-        {history&&<details className='ops-goals'><summary>经营目标<span>{d.goals.length}</span><ChevronRight size={15}/></summary><div>{d.goals.slice(0,5).map(goal=><a key={goal.id} href={business('/operations')}><span>{goal.text}</span><ChevronRight size={14}/></a>)}{!d.goals.length&&<p>暂无经营目标。</p>}<a className='ops-text-link' href={business('/operations')}>管理经营目标<ArrowUpRight size={14}/></a></div></details>}
       </aside>
     </div>
   </div>;
@@ -138,8 +310,8 @@ function App(){const [,setDataVersion]=useState(0);useEffect(()=>{let stopped=fa
 const postCards=list=><div className='grid gap-5 xl:grid-cols-2'>{list.map(p=><Card key={p.id} className='gap-0 overflow-hidden py-0 shadow-none'><div className='border-b bg-muted/45 p-6'><div className='mb-5 flex items-center justify-between'><span className='flex items-center gap-2 text-xs text-muted-foreground'><FileText size={14}/>图文草稿</span><Status value={p.status}/></div><h3 className='text-lg font-semibold leading-7'>{title(p)}</h3><p className='mt-3 line-clamp-4 text-sm leading-7 text-muted-foreground'>{p.body||'文案尚未生成，保留原记录状态。'}</p></div><CardContent className='flex items-center justify-between gap-3 p-5'><span className='flex items-center gap-2 text-xs text-muted-foreground'><ImageOff size={15}/>{p.image_count?`${p.image_count} 张图片`:'尚未附图'}</span><span className='text-xs text-muted-foreground'>更新于 {date(p.updated_at)}</span></CardContent><CardFooter className='justify-between border-t px-5 py-4'><span className='text-xs text-muted-foreground'>{d.accounts.find(a=>a.id===p.account_id)?.nickname||'关联账号已归档或不可用'}</span><Button variant='outline' size='sm' onClick={()=>setSelected({kind:'post',...p})}>查看内容<ArrowUpRight/></Button></CardFooter></Card>)}</div>;
 const accounts=<div className='space-y-5'>{d.accounts.map(a=><div key={a.id} className='flex items-center gap-3'><Avatar className='size-10 rounded-lg'><AvatarImage src={a.avatar_url} alt={a.nickname}/><AvatarFallback className='rounded-lg'><Users size={18}/></AvatarFallback></Avatar><div className='min-w-0 flex-1'><p className='truncate text-sm font-medium'>{a.nickname}</p><p className='text-xs text-muted-foreground'>{a.site==='rednote'?'Rednote':'小红书'} · {a.salesperson_name||'未指定负责人'}</p></div></div>)}</div>;
 return <SidebarProvider><div dangerouslySetInnerHTML={{__html:brand+ROVI_DEFS}}/><Nav page={page}/><SidebarInset className='min-w-0'><header className='workspace-topbar'><div className='workspace-heading'><SidebarTrigger aria-label='展开或收起导航'/><h1 className='topbar-title'>{pages[page]||'工作台'}</h1></div><div className='topbar-right'>{d.provider_mode==='simulation'&&<span className='mode-pill mode-simulation' title='这里的线索、笔记和评论都是演示用的样例，不是真实客户'>演示数据</span>}<form className='search' method='get' action='/leads' role='search'><Search aria-hidden='true'/><input name='q' placeholder='搜索客户线索' aria-label='搜索'/><input type='hidden' name='dealer' value={d.dealer.id}/></form><label className='store-pill'><select className='store-select' aria-label='选择门店' value={d.dealer.id} onChange={e=>{location.href='/workspace?dealer='+encodeURIComponent(e.target.value)+'#'+page}}>{d.dealers.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label><Button variant='ghost' size='icon' aria-label={dark?'切换浅色':'切换深色'} onClick={()=>setDark(!dark)}>{dark?<Sun/>:<Moon/>}</Button></div></header><main className='workspace-content'>{['none','manual'].includes(d.provider_mode)&&<p role='status' className='mb-4 rounded-lg border p-3 text-sm'>小红书服务尚未连接。<a className='ml-2 underline' href={business('/accounts')}>检查账号连接</a></p>}
-<div className={page==='workspace'?'hidden':'mb-6 flex flex-wrap gap-2'}>{(page==='workspace'?[['安排工作','/workers'],['经营目标','/operations'],['客户线索','/leads'],['客户对话','/conversations']]:['attention','history'].includes(page)?[]:page==='resources'?[['添加或管理账号','/accounts'],['门店设置','/setup']]:page==='vehicles'?[['新增、编辑或导入车型','/vehicles']]:page==='automation'?[['管理分工与任务','/workers']]:[['编辑与管理内容','/content']]).map(([label,path])=><Button key={path} variant='outline' size='sm' asChild><a href={business(path)}>{({ '/workers': <Workflow size={15}/>, '/operations': <Workflow size={15}/>, '/leads': <Users size={15}/>, '/conversations': <MessageSquare size={15}/>, '/accounts': <Users size={15}/>, '/vehicles': <Car size={15}/>, '/setup': <ShieldCheck size={15}/>, '/content': <FileText size={15}/> })[path]}{label}</a></Button>)}</div>{page==='workspace'&&<OperationsWorkspace openCategory={category=>{setFilter(category);location.hash='attention'}}/>}
-{page==='history'&&<OperationsWorkspace history openCategory={()=>{location.hash='attention'}}/>}
+<div className={['workspace','history'].includes(page)?'hidden':'mb-6 flex flex-wrap gap-2'}>{(page==='workspace'?[['安排工作','/workers'],['经营目标','/operations'],['客户线索','/leads'],['客户对话','/conversations']]:['attention','history'].includes(page)?[]:page==='resources'?[['添加或管理账号','/accounts'],['门店设置','/setup']]:page==='vehicles'?[['新增、编辑或导入车型','/vehicles']]:page==='automation'?[['管理分工与任务','/workers']]:[['编辑与管理内容','/content']]).map(([label,path])=><Button key={path} variant='outline' size='sm' asChild><a href={business(path)}>{({ '/workers': <Workflow size={15}/>, '/operations': <Workflow size={15}/>, '/leads': <Users size={15}/>, '/conversations': <MessageSquare size={15}/>, '/accounts': <Users size={15}/>, '/vehicles': <Car size={15}/>, '/setup': <ShieldCheck size={15}/>, '/content': <FileText size={15}/> })[path]}{label}</a></Button>)}</div>{page==='workspace'&&<OperationsWorkspace/>}
+{page==='history'&&<HistoryWorkspace key={d.dealer.id} dealerId={d.dealer.id}/>}
 
 {page==='records'&&<Card className='shadow-none'><CardHeader><CardTitle>内容记录</CardTitle><CardDescription>累计 {d.post_counts.reduce((n,x)=>n+x.count,0)} 条记录；本页载入 {d.posts.length} 条近期及待审批内容。</CardDescription><Input className='mt-4 max-w-sm' placeholder='搜索标题或正文…' aria-label='搜索内容记录' value={query} onChange={e=>setQuery(e.target.value)}/></CardHeader><CardContent><Table><TableHeader><TableRow><TableHead>内容</TableHead><TableHead>状态</TableHead><TableHead>更新时间</TableHead><TableHead className='text-right'>详情</TableHead></TableRow></TableHeader><TableBody>{posts.map(p=><TableRow key={p.id}><TableCell className='min-w-56 font-medium'>{title(p)}</TableCell><TableCell><Status value={p.status}/></TableCell><TableCell className='whitespace-nowrap text-muted-foreground'>{date(p.updated_at)}</TableCell><TableCell className='text-right'><Button variant='ghost' size='sm' onClick={()=>setSelected({kind:'post',...p})}>查看</Button></TableCell></TableRow>)}</TableBody></Table>{!posts.length&&<Empty text='没有匹配的内容' detail='请尝试其他关键词。'/>}</CardContent></Card>}
 {page==='vehicles'&&<>{d.vehicles.length ? <div className='grid gap-5 md:grid-cols-2'>{d.vehicles.map(v=><Card key={v.id} className='shadow-none'><CardHeader><CardTitle>{v.brand_zh} {v.model_zh}</CardTitle><CardDescription>{v.model_year} · {v.trim}</CardDescription></CardHeader><CardFooter><Button asChild variant='outline'><a href={business('/vehicles/'+v.id)}>查看与编辑车型</a></Button></CardFooter></Card>)}</div> : <Empty text='建立你的车型参考库' detail='当前门店所属组暂无在用车型。添加车型事实和多角度实拍图后，智能体可以据此准备车型介绍、政策解读和用车场景内容。' icon={Car}/>}<div className='mt-6 grid gap-4 md:grid-cols-3'>{[['车型事实','车型、年款、版本、配置与有效政策。'],['多角度参考图','外观、前后侧面、座舱和细节素材。'],['生成时引用','供图片与文案任务共享，保持车辆外观和事实一致。']].map(([t,b])=><div key={t} className='px-2 py-4'><h3 className='text-sm font-medium'>{t}</h3><p className='mt-2 text-sm leading-6 text-muted-foreground'>{b}</p></div>)}</div><p className='mt-4 text-xs text-muted-foreground'>进入车型管理维护资料与图片；查看资料不会触发内容生成。</p></>}
