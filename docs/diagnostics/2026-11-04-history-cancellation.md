@@ -19,3 +19,8 @@ Implementation: 3958fa9, 6033658, 008c338, aac324e.
 
 ## Boundaries
 Cancellation is cooperative and does not undo completed external operations. Worker manual tasks retain their separate controls and do not advertise unsupported cancellation. Browser acceptance above is local; authenticated production acceptance requires a valid console login. Deployment verification is recorded separately after release.
+
+## Deployment
+Released source 7753391 on 2026-11-04. The original codex/workers-v1 branch was fast-forwarded and its full suite independently passed 2,025/2,025. Standard server release passed build/unit checks, activated the unchanged verified connector set d8da7dbb8145ea73c3286a211b9d7939c87bf853f99ec7427f6359f7d300068f, and reported production ready with all 31 migrations applied and LLM available. All ten application/agent/connector units were active. Application source checksums matched the accepted checkout. Rollback files: /opt/xhs-operator/rollback.RRUFLzgP.
+
+The default XHS readiness capability probe timed out; this is not evidence that all account sessions are usable. This change did not test real customer messaging or account login durability. Online Computer Use reached the console login page; no authenticated production click-through is claimed.
