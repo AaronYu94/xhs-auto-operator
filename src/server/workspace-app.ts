@@ -1,3 +1,4 @@
+import { FAVICON_LINKS } from './favicon.ts';
 import { consoleMetrics } from './console-metrics.ts';
 import { GLOBAL_TASK_SCRIPT } from './global-task-progress.ts';
 import { ROVI_SCRIPT } from './rovi.ts';
@@ -20,7 +21,7 @@ import { xhsImageSrc } from './api/media.ts';
 
 const dist = new URL('../../frontend/dist/', import.meta.url);
 export function workspaceBuilt(): boolean { return existsSync(new URL('index.html', dist)); }
-export function workspaceHtml(): string { return readFileSync(new URL('index.html', dist), 'utf8').replace('</head>', `<style id="st-tokens">${TOKENS_CSS}${SHELL_CSS}</style></head>`).replace('</body>', GLOBAL_TASK_SCRIPT + ROVI_SCRIPT + '</body>'); }
+export function workspaceHtml(): string { return readFileSync(new URL('index.html', dist), 'utf8').replace('</head>', `${FAVICON_LINKS}<style id="st-tokens">${TOKENS_CSS}${SHELL_CSS}</style></head>`).replace('</body>', GLOBAL_TASK_SCRIPT + ROVI_SCRIPT + '</body>'); }
 export function workspaceData(ctx: AppContext, dealerId: string, schedulerEnabled: boolean | null = null) {
   const dealer = ctx.db.table('dealers').get(dealerId);
   if (!dealer) throw new NotFoundError('dealer', dealerId);

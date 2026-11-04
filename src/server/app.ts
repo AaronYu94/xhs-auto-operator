@@ -1,3 +1,4 @@
+import { FAVICON_ICO, FAVICON_SVG } from './favicon.ts';
 import { registerOutreachBatchRoutes } from './api/outreach-batch.ts';
 import { startSystemMaintenance } from '../operator/system-maintenance.ts';
 import { NAVIGATION_INIT } from './navigation-init.ts';
@@ -156,7 +157,8 @@ export function buildRouter(runtime: ServerRuntime, options: ServerOptions): Rou
     },
     { public: true },
   );
-  router.get('/favicon.ico', () => ({ status: 204, text: '' }), { public: true });
+  router.get('/favicon.ico', () => ({ body: FAVICON_ICO, contentType: 'image/x-icon', cacheSeconds: 86400 }), { public: true });
+  router.get('/favicon.svg', () => ({ body: FAVICON_SVG, contentType: 'image/svg+xml', cacheSeconds: 86400 }), { public: true });
 
   router.get('/healthz', () => ({ json: { status: 'ok', version: options.version, uptime_s: Math.round((Date.now() - options.started_at_ms) / 1000) } }), { public: true });
 

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-44 0 400 400"><defs>
+<linearGradient id="st-gU" x1="250" y1="30" x2="60" y2="220" gradientUnits="userSpaceOnUse"><stop offset="0" style="stop-color:#7b72ee"/><stop offset="1" style="stop-color:#5a4fe3"/></linearGradient>
+<radialGradient id="st-gF" cx="95" cy="205" r="80" gradientUnits="userSpaceOnUse"><stop offset="0" style="stop-color:#3f36b0"/><stop offset="1" style="stop-color:#7b72ee"/></radialGradient>
+<linearGradient id="st-gL" x1="272" y1="205" x2="55" y2="355" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#D8C29F"/><stop offset=".4" stop-color="#B69A70"/><stop offset=".8" style="stop-color:#5a4fe3"/><stop offset="1" style="stop-color:#2a2470"/></linearGradient>
+</defs><path fill="url(#st-gU)" d="M234 22C256 14 274 36 265 61C261 72 253 80 243 86L101 167L56 202C38 189 28 169 31 147C34 125 46 109 63 100Z"/><path fill="url(#st-gF)" d="M106 171L212 186L108 234L58 205C50 200 44 194 40 187C52 178 78 172 106 171Z"/><path fill="url(#st-gL)" d="M213 184C247 176 276 196 279 226C281 246 272 258 257 267L86 367C64 379 44 372 42 350C40 328 48 309 66 297Z"/></svg>

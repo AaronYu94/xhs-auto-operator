@@ -1,3 +1,4 @@
+import { FAVICON_LINKS } from './favicon.ts';
 import { GLOBAL_TASK_SCRIPT } from './global-task-progress.ts';
 import { ROVI_SCRIPT } from './rovi.ts';
 import { ROVI_DEFS, roviSvg, type RoviState } from './rovi-art.ts';
@@ -598,6 +599,7 @@ export function layout(i: LayoutInput): string {
   return `<!doctype html>
 <html lang="zh-CN"${i.theme ? ` data-theme="${i.theme}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(i.title)} · ${BRAND}</title>
+${FAVICON_LINKS}
 <link rel="stylesheet" href="/assets/app.css?v=${ASSET_VERSION}">
 <script src="/assets/app.js?v=${ASSET_VERSION}" defer></script>
 </head>
@@ -642,6 +644,7 @@ export function bareLayout(title: string, body: string, theme: 'light' | 'dark' 
   return `<!doctype html>
 <html lang="zh-CN"${theme ? ` data-theme="${theme}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} · ${BRAND}</title>
+${FAVICON_LINKS}
 <link rel="stylesheet" href="/assets/app.css?v=${ASSET_VERSION}">
 <script src="/assets/app.js?v=${ASSET_VERSION}" defer></script>
 </head><body class="bare">${SVG_DEFS}<main class="bare-main">${body}</main></body></html>`;

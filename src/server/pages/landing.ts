@@ -1,3 +1,4 @@
+import { FAVICON_LINKS } from '../favicon.ts';
 /**
  * Public product introduction with the approved Rovi artwork and privacy-reviewed application captures.
  * No invented performance figures, external assets or dependencies. Navigation, image enlargement and the
@@ -84,6 +85,7 @@ export function landingPage(state: LandingState = {}): string {
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>驭客 Steer｜汽车门店的小红书 AI 运营助手</title>
+${FAVICON_LINKS}
 <meta name="description" content="驭客 Steer 集购车线索发现、车型图文创作与多账号管理于一体，帮助汽车门店开展小红书日常运营。预约产品演示。">
 <link rel="stylesheet" href="/assets/site.css?v=${ASSET_VERSION}"><script src="/assets/site.js?v=${ASSET_VERSION}" defer></script>
 </head><body class="site screenshot-led">${SVG_DEFS}${ROVI_DEFS}
