@@ -138,7 +138,14 @@ func checkedCandidate(ctx context.Context, prior cookies.Binding, expected, site
 
 const sessionPageCloseReserve = pageCloseBudget + 200*time.Millisecond
 
-func renewCandidate(ctx context.Context, prior cookies.Binding, expected, site string, verify func() (string, []byte, error), save func([]byte, cookies.Binding) error) error {
+type sessionRetryStage string
+
+const (
+	identityRetryStage sessionRetryStage = "identity"
+	refreshRetryStage  sessionRetryStage = "refresh"
+)
+
+func retryBoundCandidate(ctx context.Context, stage sessionRetryStage, prior cookies.Binding, expected, site string, verify func() (string, []byte, error), save func([]byte, cookies.Binding, bool) error) error {
 	if prior.UID == "" || prior.Site != site {
 		return errors.New("configured site does not match the saved session")
 	}
@@ -155,14 +162,16 @@ func renewCandidate(ctx context.Context, prior cookies.Binding, expected, site s
 			return "", nil, err
 		}
 		retried = true
-		logrus.Info("connector session refresh: verification retry")
+		logrus.Infof("connector session %s: verification retry", stage)
 		return verify()
-	}, save)
+	}, func(jar []byte, binding cookies.Binding) error {
+		return save(jar, binding, retried)
+	})
 	if retried {
 		if err == nil {
-			logrus.Info("connector session refresh: verification recovered")
+			logrus.Infof("connector session %s: verification recovered", stage)
 		} else {
-			logrus.Warn("connector session refresh: verification retry exhausted")
+			logrus.Warnf("connector session %s: verification retry exhausted", stage)
 		}
 	}
 	return err
@@ -176,17 +185,21 @@ func (b *Browser) PublishSession(ctx context.Context, expected, site string) err
 
 func (b *Browser) publishSession(ctx context.Context, expected, site string, renewal bool) error {
 	store := b.SessionStore()
-	publish := checkedCandidate
-	if renewal {
-		publish = renewCandidate
-	}
-	return publish(ctx, store.Binding(), expected, site, func() (string, []byte, error) {
+	prior := store.Binding()
+	verify := func() (string, []byte, error) {
 		data, jar, err := b.sessionEvidence(ctx, site)
 		uid, _ := data["userId"].(string)
 		return uid, jar, err
-	}, func(jar []byte, binding cookies.Binding) error {
+	}
+	save := func(jar []byte, binding cookies.Binding) error {
 		return sessionStage("publish", store.SaveVerified(jar, binding, b.seed))
-	})
+	}
+	if renewal {
+		return retryBoundCandidate(ctx, refreshRetryStage, prior, expected, site, verify, func(jar []byte, binding cookies.Binding, _ bool) error {
+			return save(jar, binding)
+		})
+	}
+	return checkedCandidate(ctx, prior, expected, site, verify, save)
 }
 
 func (b *Browser) sessionEvidence(ctx context.Context, site string) (map[string]any, []byte, error) {
@@ -246,8 +259,8 @@ func (b *Browser) readSessionPage(ctx context.Context, site string) (data map[st
 	return data, raw, sessionStage("cookie-read", err)
 }
 
-// An assigned UID can adopt a legacy cookie file only after the platform
-// independently verifies the same UID. An unassigned legacy jar stays unbound.
+// Only an already verified binding permits a retry. An assigned UID can
+// adopt a legacy cookie file after one fresh verification of the same UID.
 func (b *Browser) ReadIdentity(ctx context.Context, expected, site string) (map[string]any, error) {
 	store := b.SessionStore()
 	prior := store.Binding()
@@ -256,22 +269,33 @@ func (b *Browser) ReadIdentity(ctx context.Context, expected, site string) (map[
 		data, _, err := b.sessionEvidence(ctx, site)
 		return data, err
 	}
-	err := checkedCandidate(ctx, prior, expected, site, func() (string, []byte, error) {
+	verify := func() (string, []byte, error) {
 		var jar []byte
 		var err error
 		data, jar, err = b.sessionEvidence(ctx, site)
 		uid, _ := data["userId"].(string)
 		return uid, jar, err
-	}, func(jar []byte, binding cookies.Binding) error {
-		if prior.UID != "" && bytes.Equal(jar, b.initialJar) {
-			return nil
-		}
+	}
+	save := func(jar []byte, binding cookies.Binding) error {
 		if err := store.SaveVerified(jar, binding, b.seed); err != nil {
 			return sessionStage("publish", err)
 		}
 		b.initialJar = jar
 		return nil
-	})
+	}
+	var err error
+	if prior.UID == "" {
+		err = checkedCandidate(ctx, prior, expected, site, verify, save)
+	} else {
+		err = retryBoundCandidate(ctx, identityRetryStage, prior, expected, site, verify, func(jar []byte, binding cookies.Binding, retried bool) error {
+			// A recovery is logged only after the checked replacement was
+			// saved. Ordinary successful reads can skip an unchanged jar.
+			if !retried && bytes.Equal(jar, b.initialJar) {
+				return nil
+			}
+			return save(jar, binding)
+		})
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/go-rod/rod/lib/proto"
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/xpzouying/xiaohongshu-mcp/accountlock"
 	"github.com/xpzouying/xiaohongshu-mcp/browser/headless"
 	"github.com/xpzouying/xiaohongshu-mcp/cookies"
@@ -52,7 +55,7 @@ func TestCandidatePublicationAndVerifiedRotation(t *testing.T) {
 	}
 }
 
-func TestRenewalRetriesOnlyIncompleteEvidence(t *testing.T) {
+func TestBoundCandidateRetriesOnlyIncompleteEvidence(t *testing.T) {
 	const own = "111111111111111111111111"
 	const other = "222222222222222222222222"
 	prior := cookies.Binding{UID: own, Site: "rednote"}
@@ -64,6 +67,8 @@ func TestRenewalRetriesOnlyIncompleteEvidence(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, site    string
+		expected      string
+		stage         sessionRetryStage
 		results       []verdict
 		cancelAfter   int
 		deadline      time.Duration
@@ -72,14 +77,19 @@ func TestRenewalRetriesOnlyIncompleteEvidence(t *testing.T) {
 		wantPublished bool
 	}{
 		{name: "recovers and publishes only the second jar", results: []verdict{{own, incomplete}, {own, nil}}, wantCalls: 2, wantPublished: true},
+		{name: "refresh retains its own label", stage: refreshRetryStage, results: []verdict{{own, incomplete}, {own, nil}}, wantCalls: 2, wantPublished: true},
 		{name: "second incomplete result exhausts retry", results: []verdict{{own, incomplete}, {own, incomplete}}, wantCalls: 2},
 		{name: "logout", results: []verdict{{"", &sessionidentity.EvidenceError{State: sessionidentity.LoggedOut}}}, wantCalls: 1},
 		{name: "challenge", results: []verdict{{"", &sessionidentity.EvidenceError{State: sessionidentity.Challenge}}}, wantCalls: 1},
 		{name: "other account", results: []verdict{{other, nil}}, wantCalls: 1},
 		{name: "wrong page origin", results: []verdict{{"", errors.New("identity origin mismatch")}}, wantCalls: 1},
+		{name: "failed page cleanup", results: []verdict{{"", errors.New("connector session page-close: deadline")}}, wantCalls: 1},
 		{name: "similar error text is not proof", results: []verdict{{"", errors.New(incomplete.Error())}}, wantCalls: 1},
 		{name: "wrong bound site", site: "mainland"},
+		{name: "unsupported site", site: "untrusted"},
+		{name: "wrong explicit UID", expected: other},
 		{name: "publication error is terminal", results: []verdict{{own, nil}}, wantCalls: 1, publishErr: publishErr},
+		{name: "publication error cannot log recovery", results: []verdict{{own, incomplete}, {own, nil}}, wantCalls: 2, publishErr: publishErr},
 		{name: "deadline already expired", deadline: -time.Second},
 		{name: "only cleanup time remains", results: []verdict{{"", incomplete}}, deadline: sessionPageCloseReserve / 2, wantCalls: 1},
 		{name: "canceled before second attempt", results: []verdict{{"", incomplete}}, cancelAfter: 1, wantCalls: 1},
@@ -97,8 +107,15 @@ func TestRenewalRetriesOnlyIncompleteEvidence(t *testing.T) {
 			if site == "" {
 				site = prior.Site
 			}
+			stage := tc.stage
+			if stage == "" {
+				stage = identityRetryStage
+			}
+			previousHooks := logrus.StandardLogger().ReplaceHooks(make(logrus.LevelHooks))
+			t.Cleanup(func() { logrus.StandardLogger().ReplaceHooks(previousHooks) })
+			logs := logtest.NewGlobal()
 			calls, saves, snapshot := 0, 0, "old"
-			err := renewCandidate(ctx, prior, own, site, func() (string, []byte, error) {
+			err := retryBoundCandidate(ctx, stage, prior, tc.expected, site, func() (string, []byte, error) {
 				calls++
 				if calls > len(tc.results) {
 					t.Fatalf("unexpected verification attempt %d", calls)
@@ -112,10 +129,13 @@ func TestRenewalRetriesOnlyIncompleteEvidence(t *testing.T) {
 				}
 				result := tc.results[calls-1]
 				return result.uid, []byte(jar), result.err
-			}, func(jar []byte, binding cookies.Binding) error {
+			}, func(jar []byte, binding cookies.Binding, retried bool) error {
 				saves++
 				if binding != prior {
-					t.Fatal("renewal changed the bound account or site")
+					t.Fatal("verification changed the bound account or site")
+				}
+				if retried != (calls == 2) || retried && len(logs.AllEntries()) != 1 {
+					t.Fatal("retry was not tracked, or its outcome was logged before publication")
 				}
 				if tc.publishErr != nil {
 					return tc.publishErr
@@ -128,10 +148,25 @@ func TestRenewalRetriesOnlyIncompleteEvidence(t *testing.T) {
 				wantSaves = 1
 			}
 			if calls != tc.wantCalls || saves != wantSaves || (err == nil) != tc.wantPublished {
-				t.Fatalf("renewal attempts=%d saves=%d error=%v", calls, saves, err)
+				t.Fatalf("verification attempts=%d saves=%d error=%v", calls, saves, err)
 			}
 			if tc.wantPublished && snapshot != "second" || !tc.wantPublished && snapshot != "old" {
 				t.Fatalf("unexpected snapshot: %q", snapshot)
+			}
+			var messages, wantMessages []string
+			for _, entry := range logs.AllEntries() {
+				messages = append(messages, entry.Message)
+			}
+			if tc.wantCalls == 2 {
+				prefix := "connector session " + string(stage) + ": verification "
+				outcome := "retry exhausted"
+				if tc.wantPublished {
+					outcome = "recovered"
+				}
+				wantMessages = []string{prefix + "retry", prefix + outcome}
+			}
+			if !slices.Equal(messages, wantMessages) {
+				t.Fatalf("retry stage logs = %q, want %q", messages, wantMessages)
 			}
 		})
 	}

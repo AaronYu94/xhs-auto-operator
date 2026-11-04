@@ -66,10 +66,14 @@ bound snapshot with an empty jar retaining only site policy and fingerprint seed
 cookie domains are shared. Build and deploy the same four binaries to every connector slot and agent.
 
 Refresh gives a changed jar the same 35-second evidence window as the dedicated identity probe, including
-fallback navigation. Renewal can verify a second fresh tab inside that window only when the first tab was still
-loading on the expected site's home/feed route, all own-link reads were empty, and there was no visible login,
-challenge or error. Other evidence failures are terminal. No cookies are saved until an attempt independently
-verifies the bound UID and site. DM helpers reserve 51 seconds for the changed-jar read, renewal, and all browser and
+fallback navigation. Renewal and direct identity reads with an already verified binding can verify a second
+fresh tab inside that window only after the first tab closes and only when it was still loading on the expected
+site's home/feed route, all own-link reads were empty, and there was no visible login, challenge or error.
+A bound read rejects a conflicting requested UID or site before verification and can use the saved UID when
+the caller omits one. Unbound identity, legacy adoption and visible login verification use one attempt.
+Other evidence failures are terminal. No cookies are saved until an attempt independently verifies the bound
+UID and site. Retry logs distinguish direct identity reads from close-time refresh and record recovery only
+after successful publication. DM helpers reserve 51 seconds for the changed-jar read, renewal, and all browser and
 page cleanup. A helper exits before ownership if its remaining deadline leaves less than five seconds for
 work. Keep the default 120-second watchdog for normal workloads. A late transport or launcher result cannot
 publish credentials or release a lease after its deadline.
@@ -83,4 +87,4 @@ The build is verified from upstream prefix `3935492`, archive SHA256
 `1aa2d950493adbbd3f5ca6c2aea3a78e78289af0d38ae0efc7b575e94bd2c3e2`, plus the tracked dual-site patch
 and runtime overlay. Offline tests use temporary files, process children and loopback HTTP; they do not launch
 a browser by default or touch real accounts. Set `XHS_SESSION_TEST_CHROME_BIN` to a local Chromium executable
-to include the isolated renewal regression. It uses a fresh profile and locally fulfills synthetic requests.
+to include the isolated renewal and identity regressions. They use fresh profiles and locally fulfill synthetic requests.
