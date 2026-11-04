@@ -75,9 +75,15 @@ The console uses it before ownership confirmation and for
 the fresh confirmation check; concurrent identical reads share in-flight work.
 `get_my_profile` includes the authenticated root `userId`, including zero-note
 accounts. Notes are fetched by a durable, bounded-retry job after binding.
-On Rednote, the profile read follows the verified own link as soon as it is
-available, even if an unrelated home resource is still loading. The profile
-document still uses the existing hydration, notes tab and identity checks.
+On Rednote, the profile read polls the existing trusted own-link selector at
+200 ms intervals for at most 16 seconds, bounded by the caller's context. It
+carries that observed href directly to navigation rather than reading it a
+second time, even if an unrelated home resource is still loading. A missing
+link reports unavailable, not confirmed logout; selector and navigation
+errors remain errors. The profile document still uses the existing hydration,
+notes tab and identity checks. Mainland, login and standalone explore probes
+are unchanged. A genuinely missing profile link can now take about six seconds
+longer to classify than the old ten-second profile wait.
 
 Identity regressions: run `node --test test/unit/providers/identity-basic.test.ts`
 in this repository and `go test . -run 'TestIdentity|TestDual' -count=1` in an
@@ -93,7 +99,9 @@ XHS_SESSION_TEST_CHROME_BIN=/absolute/path/to/chromium go test ./xiaohongshu -ru
 
 The fixtures use temporary profiles and locally fulfilled requests to exercise
 a held home image, hydrated profiles with and without notes, and rejection of
-public, malformed, cross-site and lookalike links.
+public, malformed, cross-site and lookalike links. Profile-specific fixtures
+also cover late own-link hydration, loss between duplicate reads, parent
+cancellation, missing-link timeout, and explicit selector/navigation errors.
 The late own-link fixture hydrates the signed-in sidebar after the old 40th
 sample and checks that bound identity succeeds on the original evidence page.
 Run it with the same Chromium setting using

@@ -2,9 +2,11 @@ package xiaohongshu
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -159,6 +161,152 @@ func TestIsolatedChromeRednoteOwnProfileLinkGuard(t *testing.T) {
 			link, err := page.Eval(OwnProfileScript)
 			if err != nil || link.Value.String() != "" {
 				t.Fatalf("expected invalid own link to be rejected: %v, %v", link, err)
+			}
+		})
+	}
+}
+
+func TestIsolatedChromeRednoteProfileWaitFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, html    string
+		wantEvalError bool
+	}{
+		{"foreign own link", `<a href="https://www.xiaohongshu.com` + testOwnProfile + `">我</a>`, false},
+		{"invalid own route", `<a href="` + testOwnProfile + `/extra">我</a>`, false},
+		{"public author", `<a href="` + testOtherProfile + `">作者</a>`, false},
+		{"selector evaluation error", `<script>document.querySelectorAll = () => { throw new Error('fixture selector failure'); };</script>`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var profileRequests atomic.Int32
+			page, ctx := isolatedRednotePage(t, func(_ context.Context, h *rod.Hijack) {
+				if h.Request.URL().String() == testRednoteOrigin+"/" {
+					h.Response.SetBody(`<!doctype html><meta charset="utf-8">` + tc.html)
+					return
+				}
+				if strings.HasPrefix(h.Request.URL().Path, "/user/profile/") {
+					profileRequests.Add(1)
+				}
+				h.Response.Fail(proto.NetworkErrorReasonBlockedByClient)
+			})
+			readCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			err := NewNavigate(page).ToProfilePage(readCtx)
+			if profileRequests.Load() != 0 || err == nil || time.Since(start) > 3*time.Second {
+				t.Fatalf("unexpected navigation or unbounded wait: requests=%d error=%v", profileRequests.Load(), err)
+			}
+			if tc.wantEvalError {
+				if !strings.Contains(err.Error(), "fixture selector failure") || errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("selector failure was swallowed: %v", err)
+				}
+			} else if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("invalid link did not retain parent deadline: %v", err)
+			}
+		})
+	}
+}
+
+func TestIsolatedChromeRednoteMissingProfileLinkUnavailable(t *testing.T) {
+	page, ctx := isolatedRednotePage(t, func(_ context.Context, h *rod.Hijack) {
+		h.Response.SetBody(`<!doctype html><meta charset="utf-8"><body>Still hydrating</body>`)
+	})
+	start := time.Now()
+	err := NewNavigate(page).ToProfilePage(ctx)
+	elapsed := time.Since(start)
+	if err == nil || err.Error() != "Rednote own-profile link unavailable" || elapsed < 16*time.Second || elapsed > 18*time.Second {
+		t.Fatalf("missing link must be bounded and not claim logout: elapsed=%s error=%v", elapsed, err)
+	}
+}
+
+func TestIsolatedChromeRednoteProfileLinkReadiness(t *testing.T) {
+	const ownLink = `<div class="main-container"><div class="user"><a href="` + testOwnProfile + `">我</a></div></div>`
+	for _, tc := range []struct {
+		name, homeHTML string
+		budget         time.Duration
+		failProfile    bool
+	}{
+		{
+			name: "home link appears after the old polling limit",
+			homeHTML: `<body><img src="/held.png"><script>
+setTimeout(() => document.body.insertAdjacentHTML('beforeend', '` + ownLink + `'), 11500);
+</script>`,
+			budget: 17 * time.Second,
+		},
+		{
+			name: "link disappears between two immediate selector reads",
+			homeHTML: ownLink + `<script>
+const select = document.querySelectorAll.bind(document);
+let ownReads = 0;
+document.querySelectorAll = (selector) => {
+  if (selector.includes('a[href]') && ++ownReads === 2) return [];
+  return select(selector);
+};
+</script>`,
+			budget: 6 * time.Second,
+		},
+		{
+			name:     "parent context ends while the own link is absent",
+			homeHTML: `<body><img src="/held.png">`,
+			budget:   900 * time.Millisecond,
+		},
+		{
+			name:        "profile document navigation error is preserved",
+			homeHTML:    ownLink,
+			budget:      6 * time.Second,
+			failProfile: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var homes, profiles atomic.Int32
+			release := make(chan struct{})
+			page, ctx := isolatedRednotePage(t, func(ctx context.Context, h *rod.Hijack) {
+				switch h.Request.URL().String() {
+				case testRednoteOrigin + "/":
+					homes.Add(1)
+					h.Response.SetBody(`<!doctype html><meta charset="utf-8">` + tc.homeHTML)
+				case testRednoteOrigin + "/held.png":
+					select {
+					case <-ctx.Done():
+					case <-release:
+					}
+					h.Response.Fail(proto.NetworkErrorReasonBlockedByClient)
+				case testRednoteOrigin + testOwnProfile:
+					profiles.Add(1)
+					if tc.failProfile {
+						h.Response.Fail(proto.NetworkErrorReasonBlockedByClient)
+						return
+					}
+					h.Response.SetBody(`<!doctype html><meta charset="utf-8">` + ownLink + `
+<script>window.__INITIAL_STATE__={user:{userPageData:{value:{basicInfo:{nickname:"Fixture"}}},
+notes:{value:[[{id:"note-from-own-profile",modelType:"note"}]]},activeTab:{value:{index:0,query:"note"}}}};</script>`)
+				default:
+					h.Response.Fail(proto.NetworkErrorReasonBlockedByClient)
+				}
+			})
+			defer close(release)
+			readCtx, cancel := context.WithTimeout(ctx, tc.budget)
+			defer cancel()
+			start := time.Now()
+			profile, err := NewUserProfileAction(page).GetMyProfileViaSidebar(readCtx, TabNotes)
+			elapsed := time.Since(start)
+			t.Logf("elapsed=%s home docs=%d profile docs=%d error=%v", elapsed.Round(time.Millisecond), homes.Load(), profiles.Load(), err)
+			if tc.failProfile {
+				if err == nil || !strings.HasPrefix(err.Error(), "failed to navigate to profile page via sidebar:") ||
+					errors.Is(err, context.DeadlineExceeded) || homes.Load() != 1 || profiles.Load() != 1 {
+					t.Fatal("profile navigation error was swallowed or changed")
+				}
+				return
+			}
+			if tc.budget == 900*time.Millisecond {
+				if !errors.Is(err, context.DeadlineExceeded) || elapsed > 3*time.Second || homes.Load() != 1 || profiles.Load() != 0 {
+					t.Fatal("profile wait did not honor the parent deadline")
+				}
+				return
+			}
+			if err != nil || profile == nil || profile.UserBasicInfo.Nickname != "Fixture" ||
+				len(profile.Feeds) != 1 || profile.Feeds[0].ID != "note-from-own-profile" ||
+				homes.Load() != 1 || profiles.Load() != 1 {
+				t.Fatal("profile did not follow the verified home link and return its hydrated own notes")
 			}
 		})
 	}

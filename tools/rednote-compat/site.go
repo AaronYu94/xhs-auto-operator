@@ -1,6 +1,8 @@
 package xiaohongshu
 
 import (
+	"context"
+	"errors"
 	"os"
 	"strings"
 	"time"
@@ -61,4 +63,35 @@ func SiteToolAllowed(tool string) bool {
 		return true
 	}
 	return tool == "check_login_status" || tool == "get_my_profile" || tool == "get_my_identity" || tool == "delete_cookies"
+}
+
+// Profile navigation waits only for the trusted own link and carries that same
+// observation to Navigate. The legacy login/explore probes remain unchanged.
+func waitRednoteProfileLink(page *rod.Page) (string, error) {
+	ctx, cancel := context.WithTimeoutCause(page.GetContext(), 16*time.Second,
+		errors.New("Rednote own-profile link unavailable"))
+	defer cancel()
+	page = page.Context(ctx)
+	poll := time.NewTicker(200 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		if err := context.Cause(ctx); err != nil {
+			return "", err
+		}
+		link, err := page.Eval(OwnProfileScript)
+		if cause := context.Cause(ctx); cause != nil {
+			return "", cause
+		}
+		if err != nil {
+			return "", err
+		}
+		if href := link.Value.String(); href != "" {
+			return href, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", context.Cause(ctx)
+		case <-poll.C:
+		}
+	}
 }

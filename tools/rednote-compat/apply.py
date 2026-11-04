@@ -40,17 +40,15 @@ edit('xiaohongshu/login.go', '\tpp.MustNavigate(SiteURL("https://www.xiaohongshu
         return WaitOwnProfile(pp) != "", nil
     }
 \tpp.MustNavigate(SiteURL("https://www.xiaohongshu.com/explore")).MustWaitLoad()''')
-edit('xiaohongshu/navigate.go', '\tpage.MustWaitStable()\n\n\t// Find and click', '''\t// Rednote needs the verified own link, not the rest of the home page.
+edit('xiaohongshu/navigate.go', '\t// First navigate to explore page', '''\t// Follow the trusted Rednote own link without waiting for unrelated assets.
 \tif RednoteEnabled() {
-        link, err := page.Eval(OwnProfileScript)
+        if err := page.Navigate(SiteURL("https://www.xiaohongshu.com/explore")); err != nil { return err }
+        link, err := waitRednoteProfileLink(page)
         if err != nil { return err }
-        if link.Value.String() == "" { return fmt.Errorf("Rednote session is not logged in") }
-        return page.Navigate(link.Value.String())
+        return page.Navigate(link)
     }
 
-\tpage.MustWaitStable()
-
-\t// Find and click''')
+\t// First navigate to explore page''')
 edit('xiaohongshu/navigate.go', '"context"', '"context"\n "fmt"')
 edit('xiaohongshu/navigate.go', '\tpage.MustNavigate(SiteURL(', '''\tif RednoteEnabled() {
         if err := page.Navigate(SiteURL("https://www.xiaohongshu.com/explore")); err != nil { return err }
