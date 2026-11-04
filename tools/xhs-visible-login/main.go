@@ -164,9 +164,9 @@ const qrScript = `() => {
       if (visible(refresh) && getComputedStyle(refresh).pointerEvents !== 'none' && /刷新/.test(refresh.textContent) && !refresh.matches('[disabled], [aria-disabled="true"]')) {
         const key = Symbol.for('xhs.operator.qrRefresh');
         const previous = document[key] && document[key][stage];
-        const state = previous && previous.src === img.src ? previous : { src: img.src, attempts: 0, at: 0 };
+        const state = previous && previous.src === img.src ? previous : { src: img.src, attempts: 0, at: previous ? previous.at : null };
         const now = Date.now();
-        if (state.attempts < 3 && (state.attempts === 0 || now - state.at >= 5000)) {
+        if (state.attempts < 3 && (state.at === null || now - state.at >= 5000)) {
           state.attempts++; state.at = now;
           if (!document[key]) document[key] = {};
           document[key][stage] = state;

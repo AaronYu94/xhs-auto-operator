@@ -104,6 +104,27 @@ func TestIsolatedChromeQRRefresh(t *testing.T) {
 			t.Fatal("refresh attempts not bounded")
 		}
 	})
+	t.Run("new image retains stage cooldown", func(t *testing.T) {
+		p := qrFixture(t, `<div class="login-container"><div class="qrcode"><img class="qrcode-img" src="`+fixtureQR+`"><div class="status-text">已过期</div><div class="status-desc refresh" onclick="window.clicks=(window.clicks||0)+1">刷新</div></div></div><script>window.clock=100000;Date.now=()=>window.clock</script>`)
+		p.MustEval(qrScript)
+		p.MustEval(`() => {window.clock+=2000;document.querySelector('img.qrcode-img').src+='#changed'}`)
+		p.MustEval(qrScript)
+		if p.MustEval(`() => window.clicks||0`).Int() != 1 {
+			t.Fatal("new image bypassed stage cooldown")
+		}
+		p.MustEval(`() => {window.clock+=3000}`)
+		p.MustEval(qrScript)
+		if p.MustEval(`() => window.clicks||0`).Int() != 2 {
+			t.Fatal("new image did not refresh after cooldown")
+		}
+		for i := 0; i < 5; i++ {
+			p.MustEval(`() => {window.clock+=5000}`)
+			p.MustEval(qrScript)
+		}
+		if p.MustEval(`() => window.clicks||0`).Int() != 4 {
+			t.Fatal("new image did not retain three-attempt cap")
+		}
+	})
 	t.Run("security takes priority and missing security image blocks login", func(t *testing.T) {
 		p := qrFixture(t, `<div class="captcha-modal-content"><img class="qrcode-img" src="`+fixtureQR+`"></div><div class="login-container"><img class="qrcode-img" src="`+fixtureQR+`"></div>`)
 		path := filepath.Join(t.TempDir(), "qr.png")
