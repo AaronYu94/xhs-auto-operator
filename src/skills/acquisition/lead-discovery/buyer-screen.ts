@@ -239,11 +239,11 @@ export function verdictFromAnswers(item: ScreenItem, answers: Record<string, Dec
 }
 
 /** Screen one note's candidates. Never throws: failures leave items unscreened. */
-export async function screenCandidates(ctx: AppContext, note: ScreenNote, items: ScreenItem[], brands: string[]): Promise<ScreenOutcome> {
+export async function screenCandidates(ctx: AppContext, note: ScreenNote, items: ScreenItem[], brands: string[], isCancelled: () => boolean = () => false): Promise<ScreenOutcome> {
   const outcome: ScreenOutcome = { verdicts: new Map(), unscreened: 0, model: null, failures: [] };
   let next = 0;
   const worker = async () => {
-    while (next < items.length) {
+    while (next < items.length && !isCancelled()) {
       const item = items[next++]!;
       let verdict: ScreenVerdict | null = null;
       try {

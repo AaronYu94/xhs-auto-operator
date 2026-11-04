@@ -7,6 +7,7 @@ import type { Dealer, StepStatus } from '../../../src/core/types.ts';
 import {
   INTERRUPTED_ERROR,
   WorkflowEngine,
+  workflowCancellation,
   skipStep,
   type StepContext,
   type WorkflowRunOutput,
@@ -810,6 +811,75 @@ describe('workflow engine: resume, recovery, singleton, cancel', () => {
     const abandoned = engine.cancel(ctx, failed.id, { actor: 'operator:王经理', reason: '放弃' });
     assert.equal(abandoned.status, 'CANCELLED');
     assert.ok(actions(ctx, failed.id).includes('workflow.cancelled'));
+  });
+
+  it('honors a durable, idempotent cancel request during the final step and retains completed output', async () => {
+    const ctx = createTestContext();
+    const gate = deferred();
+    const engine = new WorkflowEngine([{ name: 'last', description: '', steps: [
+      step('final', async () => { await gate.promise; return { committed: 1 }; }),
+    ] }]);
+    const pending = engine.start(ctx, 'last', {}, { trigger: 'manual' });
+    const [run] = engine.listRuns(ctx);
+    assert.equal(workflowCancellation(run).can_cancel, true);
+    const first = engine.cancel(ctx, run.id, { actor: 'alice', reason: 'stop' });
+    const second = engine.cancel(ctx, run.id, { actor: 'bob', reason: 'different' });
+    assert.deepEqual(first, second);
+    assert.deepEqual(workflowCancellation(engine.getRun(ctx, run.id).run), {
+      supported: true, can_cancel: false, requested_at: ctx.clock.iso(),
+    });
+    assert.equal(first.status, 'RUNNING');
+    assert.equal(actions(ctx, run.id).filter(a => a === 'workflow.cancel_requested').length, 1);
+    gate.resolve();
+    const done = await pending;
+    assert.equal(done.status, 'CANCELLED');
+    assert.deepEqual((done.output as WorkflowRunOutput).outputs.final, { committed: 1 });
+    assert.equal(workflowCancellation(done).requested_at, null);
+  });
+
+  it('wakes a retry delay without running another attempt', { timeout: 2000 }, async () => {
+    const ctx = createTestContext();
+    const retrying = deferred();
+    ctx.log.warn = msg => { if (msg === 'workflow.step_retry') retrying.resolve(); };
+    const engine = new WorkflowEngine([{ name: 'retry', description: '', steps: [
+      step('final', () => { throw new Error('retryable failure'); }, { retries: 2, retryDelayMs: 1000 * 60 }),
+    ] }]);
+    const pending = engine.start(ctx, 'retry', {}, { trigger: 'manual' });
+    await retrying.promise;
+    const [run] = engine.listRuns(ctx);
+    engine.cancel(ctx, run.id, { actor: 'alice', reason: 'stop' });
+    assert.equal((await pending).status, 'CANCELLED');
+    assert.equal(engine.getRun(ctx, run.id).steps[0].attempts, 1);
+  });
+
+  it('recovers a persisted cancellation after restart and clears the request on resume', async () => {
+    const ctx = createTestContext();
+    const engine = new WorkflowEngine([{ name: 'recover_cancel', description: '', steps: [step('final', () => ({}))] }]);
+    const dealer = seedDealer(ctx);
+    const done = await engine.start(ctx, 'recover_cancel', {}, { trigger: 'manual', dealer_id: dealer.id });
+    const now = ctx.clock.iso();
+    ctx.db.run(
+      "INSERT INTO search_queries (id,dealer_id,text,query_class,status,created_at,updated_at) VALUES ('q-recover',?,'search','direct_model','active',?,?)",
+      dealer.id, now, now,
+    );
+    for (const [id, status] of [['query-active', 'RUNNING'], ['query-done', 'SUCCEEDED']]) {
+      ctx.db.run(
+        "INSERT INTO search_runs (id,query_id,dealer_id,workflow_run_id,provider,status,started_at) VALUES (?,'q-recover',?,?,'simulation',?,?)",
+        id, dealer.id, done.id, status, now,
+      );
+    }
+    ctx.db.table('workflow_runs').update(done.id, {
+      status: 'RUNNING', finished_at: null, cancel_request: { actor: 'alice', reason: 'stop', requested_at: ctx.clock.iso() },
+    });
+    const [recovered] = engine.recoverInterrupted(ctx);
+    assert.equal(recovered.status, 'CANCELLED');
+    assert.match(recovered.error ?? '', /alice: stop/);
+    assert.equal(ctx.db.table('search_runs').require('query-active').status, 'FAILED');
+    assert.equal(ctx.db.table('search_runs').require('query-active').finished_at, now);
+    assert.equal(ctx.db.table('search_runs').require('query-done').status, 'SUCCEEDED');
+    const resumed = await engine.resume(ctx, recovered.id);
+    assert.equal(resumed.status, 'SUCCEEDED');
+    assert.equal(resumed.cancel_request, null);
   });
 
   it('lists runs newest first with dealer, workflow, status and limit filters', async () => {

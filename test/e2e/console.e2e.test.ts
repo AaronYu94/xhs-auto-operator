@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { createRuntime, type Runtime } from '../../src/app/bootstrap.ts';
+import { loadDealerFixture } from '../helpers/fixtures.ts';
 import { ConfigError, loadConfig } from '../../src/app/config.ts';
 import { stableId } from '../../src/skills/operations/dealer-brain/index.ts';
 import { startServer, type ServerHandle } from '../../src/server/app.ts';
@@ -97,6 +98,47 @@ async function waitRun(c: Console, runId: string): Promise<any> {
 }
 
 describe('console e2e (simulation provider, real runtime)', { timeout: 240_000 }, () => {
+  it('exposes pending cancellation in history and detail until the active operation settles', async () => {
+    const c = await boot({ APP_ENV: 'test', DATABASE_PATH: ':memory:', CONSOLE_PASSWORD: PASSWORD, SESSION_SECRET: SECRET, SCHEDULER_ENABLED: 'false' });
+    const gate = Promise.withResolvers<void>();
+    let completion: Promise<unknown> | undefined;
+    try {
+      loadDealerFixture(c.rt.ctx);
+      await login(c, 'Operator', PASSWORD);
+      c.rt.engine.register({ name: 'cancel_probe', description: '', steps: [{
+        key: 'active', agent: 'automotive-operator', skill: 'test', description: 'Active test operation',
+        run: async () => { await gate.promise; return { result: 'recorded' }; },
+      }] });
+      completion = c.rt.engine.start(c.rt.ctx, 'cancel_probe', {}, { trigger: 'manual', dealer_id: HZ_DEALER_ID });
+      const [active] = c.rt.engine.listRuns(c.rt.ctx);
+      const path = `/api/workflow-runs/${active.id}`;
+      const historyPath = `/api/business-history?dealer=${HZ_DEALER_ID}`;
+      const initial = await api(c, 'GET', historyPath);
+      assert.equal(initial.items.find((item: { id: string }) => item.id === active.id).cancellation.can_cancel, true);
+      const accepted = await api(c, 'POST', path + '/cancel', { reason: 'stop' }, [202]);
+      assert.equal(accepted.run.status, 'RUNNING');
+      assert.equal(accepted.cancellation.can_cancel, false);
+      assert.ok(accepted.cancellation.requested_at);
+      const repeated = await api(c, 'POST', path + '/cancel', { reason: 'different' }, [202]);
+      assert.deepEqual(repeated, accepted);
+      const detail = await api(c, 'GET', path);
+      assert.deepEqual(detail.cancellation, accepted.cancellation);
+      const pending = await api(c, 'GET', historyPath);
+      assert.deepEqual(pending.items.find((item: { id: string }) => item.id === active.id).cancellation, accepted.cancellation);
+      const html = await page(c, `/system/runs/${active.id}?dealer=${HZ_DEALER_ID}`);
+      assert.match(html, /已请求取消，正在等待当前操作结束/);
+      assert.doesNotMatch(html, /data-url="[^"]+\/cancel"/);
+      gate.resolve();
+      await completion;
+      const final = await api(c, 'POST', path + '/cancel', { reason: 'stop' }, [200]);
+      assert.equal(final.run.status, 'CANCELLED');
+      assert.deepEqual(final.cancellation, { supported: true, can_cancel: false, requested_at: null });
+    } finally {
+      gate.resolve();
+      try { await completion; } finally { await c.close(); }
+    }
+  });
+
   it('runs the full operator workflow through the console and persists across a restart', async () => {
     const dir = tempDir();
     const env = {

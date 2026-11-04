@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ValidationError } from '../../../src/core/errors.ts';
+import { WorkflowEngine, type WorkflowRunOutput } from '../../../src/operator/workflow-engine.ts';
+import { discoverStep } from '../../../src/operator/workflows.ts';
 import { newId } from '../../../src/core/ids.ts';
 import type { CapabilityStatus, SearchQuery } from '../../../src/core/types.ts';
 import { buildReport } from '../../../src/providers/xhs/unavailable.ts';
@@ -139,6 +141,48 @@ async function expectedUsers(provider: XhsProvider, query: string, managed: Set<
 // ─────────────────────────────────────────────────────────────────────────────
 // Simulation corpus
 // ─────────────────────────────────────────────────────────────────────────────
+
+it('discovery cancellation waits for the active detail read and stops comments, later notes and queries', async () => {
+  const { ctx, hz } = setup();
+  addQuery(ctx, hz, '宝马i3');
+  addQuery(ctx, hz, '宝马i5');
+  const sim = ctx.xhs;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let searches = 0, details = 0, comments = 0;
+  ctx.xhs = new DelegatingProvider(sim, {
+    searchNotes: (...args) => { searches++; return sim.searchNotes(...args); },
+    getNote: async (...args) => {
+      details++;
+      entered.resolve();
+      await release.promise;
+      return sim.getNote(...args);
+    },
+    getComments: (...args) => { comments++; return sim.getComments(...args); },
+  });
+  const engine = new WorkflowEngine([{ name: 'lead_discovery', description: '', steps: [discoverStep()] }]);
+  const pending = engine.start(ctx, 'lead_discovery', { dealer_id: hz }, { trigger: 'manual', dealer_id: hz });
+  await entered.promise;
+  const [run] = engine.listRuns(ctx);
+  try {
+    const request = engine.cancel(ctx, run.id, { actor: 'operator', reason: 'stop' });
+    assert.equal(request.status, 'RUNNING');
+    assert.equal(engine.isExecuting(run.id), true);
+    assert.equal(ctx.db.table('search_runs').findOne({ workflow_run_id: run.id })?.status, 'RUNNING');
+  } finally {
+    release.resolve();
+  }
+  const done = await pending;
+  assert.deepEqual([searches, details, comments], [1, 1, 0]);
+  assert.equal(done.status, 'CANCELLED');
+  assert.equal(engine.isExecuting(run.id), false);
+  const [search] = ctx.db.table('search_runs').findMany({ workflow_run_id: run.id });
+  assert.equal(search.status, 'FAILED');
+  assert.match(search.error ?? '', /cancelled/);
+  assert.ok(search.finished_at);
+  assert.equal((done.output as WorkflowRunOutput).outputs.discover.cancelled, true);
+  assert.equal(engine.getRun(ctx, run.id).steps[0].status, 'FAILED');
+});
 
 describe('lead-discovery: search run over the simulation corpus', () => {
   it('creates ONE lead per buyer with verbatim signals, BUYER actor, simulation provenance and exact counters', async () => {

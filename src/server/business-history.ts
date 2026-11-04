@@ -2,6 +2,7 @@
 import type { AppContext } from '../app/context.ts';
 import type { WorkflowRun, WorkflowStep } from '../core/types.ts';
 import { addDaysToKey, zonedTimeToUtc } from '../core/time.ts';
+import { workflowCancellation } from '../operator/workflow-engine.ts';
 import { buildRunView } from './pages/run-view.ts';
 import { WORKFLOW_LABEL, href } from './render.ts';
 import { scrubInternals } from './humanize.ts';
@@ -67,6 +68,7 @@ export function presentBusinessRun(ctx: AppContext, dealerId: string, run: Workf
   return {
     responsibility: task ? `worker:${task.worker_id}:${task.action}` : `${run.workflow}:${run.goal_id ?? 'scheduled'}`,
     id: run.id, title: worker ? `${scrubInternals(worker.name)} · 任务执行` : (goal?.text ? scrubInternals(goal.text) : null) ?? WORKFLOW_LABEL[run.workflow] ?? '运营任务',
+    cancellation: workflowCancellation(run),
     started_at: run.started_at, finished_at: run.finished_at, business_type: businessType(run, steps, task?.action), status: run.status, outcome: view.outcome, outcome_label: view.outcome_label, at: run.finished_at ?? run.started_at,
     summary: resultSummary ?? (summary ? scrubInternals(summary) : view.running ? null : '结果未记录'),
     new_count: results.new_lead_ids.length, repeated_count: results.repeated_lead_ids.length, unattributed_count: results.unattributed_count,

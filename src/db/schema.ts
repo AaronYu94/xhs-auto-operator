@@ -89,7 +89,7 @@ export const TABLE_META: Record<TableName, { json: readonly string[]; bool: read
   contact_suppressions: { json: [], bool: [] },
   scoring_configs: { json: ['weights', 'thresholds'], bool: ['active'] },
   operator_goals: { json: ['spec', 'plan'], bool: [] },
-  workflow_runs: { json: ['input', 'output'], bool: [] },
+  workflow_runs: { json: ['input', 'output', 'cancel_request'], bool: [] },
   workflow_steps: { json: ['output'], bool: [] },
   schedules: { json: [], bool: ['enabled'] },
   agent_decisions: { json: ['inputs', 'evidence', 'output'], bool: [] },
@@ -1111,5 +1111,8 @@ CREATE TABLE inbox_seed_replay (
  PRIMARY KEY(account_id,sender_uid,peer_id),
  FOREIGN KEY(account_id,sender_uid) REFERENCES inbox_seed_cursors(account_id,sender_uid) ON DELETE CASCADE
 );
+` },
+  { version: 30, name: 'workflow_cancel_request', sql: `
+ALTER TABLE workflow_runs ADD COLUMN cancel_request TEXT DEFAULT NULL;
 ` },
 ];

@@ -1338,6 +1338,12 @@ export interface OperatorGoal {
   updated_at: string;
 }
 
+export interface WorkflowCancelRequest {
+  actor: string;
+  reason: string;
+  requested_at: string;
+}
+
 export interface WorkflowRun {
   id: string;
   workflow: string;
@@ -1348,6 +1354,7 @@ export interface WorkflowRun {
   input: Record<string, unknown>;
   output: Record<string, unknown>;
   error: string | null;
+  cancel_request?: WorkflowCancelRequest | null;
   resumed_from_run_id: string | null;
   started_at: string;
   finished_at: string | null;

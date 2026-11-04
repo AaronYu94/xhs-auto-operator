@@ -173,6 +173,7 @@ export interface DiscoveryResult {
   runs: SearchRun[];
   leads_touched: string[];
   blocked: DiscoveryBlock | null;
+  cancelled?: true;
 }
 
 /** Provenance of rows produced through a provider (ARCHITECTURE §10.1). */
@@ -436,7 +437,7 @@ interface TextItem {
  * Persist public notes/comments with provenance and turn BUYER signals into lead signals.
  * Also the manual JSON import path (data_mode defaults to 'import' when no search run is given).
  */
-export async function ingestPublicContent(ctx: AppContext, input: IngestInput): Promise<IngestSummary> {
+export async function ingestPublicContent(ctx: AppContext, input: IngestInput, isCancelled: () => boolean = () => false): Promise<IngestSummary> {
   const req = ingestInputValidator(input, 'input');
   const dealer = getDealer(ctx, req.dealer_id);
   const run = req.search_run_id ? ctx.db.table('search_runs').get(req.search_run_id) : undefined;
@@ -484,6 +485,7 @@ export async function ingestPublicContent(ctx: AppContext, input: IngestInput): 
   const merged = new Set<string>();
 
   for (const note of req.notes) {
+    if (isCancelled()) break;
     const { post, created: postCreated } = ctx.db.tx(() => upsertPublicPost(ctx, note, mode, runId));
     summary.posts++;
     if (postCreated) summary.posts_new++;
@@ -622,6 +624,7 @@ export async function ingestPublicContent(ctx: AppContext, input: IngestInput): 
               ...threadOf(c.item),
             })),
             brands,
+            isCancelled,
           )
         : null;
     if (screen) {
@@ -812,6 +815,7 @@ async function executeSearchQuery(
   onProgress: (p: QueryProgress) => void = () => {},
   searchArea?: TargetArea | null,
   querySnapshot?: SearchQuery,
+  isCancelled: () => boolean = () => false,
 ): Promise<ExecutedRun> {
   const req = runSearchQueryInputV(rawInput, 'input');
   const dealer = getDealer(ctx, req.dealer_id);
@@ -880,12 +884,18 @@ async function executeSearchQuery(
     return done;
   };
 
+  const stop = (counters: Partial<SearchRun> = {}, lead_ids: string[] = [], details: Record<string, unknown> = {}): ExecutedRun => ({
+    run: finish({ ...counters, status: 'FAILED', error: 'cancelled before search completed' }, { ...details, stage: 'cancelled' }),
+    lead_ids, block: null, transient: false,
+  });
+
   // Probe each candidate sequentially on its own instance. A cached database login does
   // not establish readiness; auth.status refreshes the live provider's capability state.
   const check = async (accountId: string | null): Promise<{ status: CapabilityStatus; reason: string }> => {
     try {
       if (provider.mode === 'live' && provider.auth) {
         const auth = await provider.auth.status(accountId, { freshIdentity: true });
+        if (isCancelled()) return { status: 'UNAVAILABLE', reason: 'cancelled' };
         if (!auth.ok) return { status: auth.status, reason: auth.reason };
         if (!auth.data.logged_in) return { status: 'REQUIRES_AUTH', reason: auth.data.detail || '账号登录已失效，请重新登录' };
       }
@@ -897,6 +907,7 @@ async function executeSearchQuery(
   let capability: { status: CapabilityStatus; reason: string } = { status: 'UNAVAILABLE', reason: '寻找客户账号不可用，请检查账号连接和登录状态' };
   const failuresByAccount: string[] = [];
   for (const candidate of candidates) {
+    if (isCancelled()) return stop();
     const configured = provider.endpointInfo ? provider.endpointInfo(candidate.id).source !== 'none' : Boolean(candidate.mcp_endpoint_url);
     const result = provider.mode === 'live' && !configured
       ? { status: 'UNAVAILABLE' as const, reason: '账号尚未连接，请先准备登录环境' }
@@ -910,7 +921,9 @@ async function executeSearchQuery(
   }
   // Only the legacy unscoped/no-configured-account path may use the research provider.
   // Worker scope and an exhausted dealer fleet must never widen to another identity.
+  if (isCancelled()) return stop();
   if (candidates.length === 0 && !ctx.workerScope) capability = await check(null);
+  if (isCancelled()) return stop();
   if (failuresByAccount.length && discoveryAccount === null) {
     capability = { ...capability, reason: `没有可用的寻找客户账号，请检查账号连接和登录状态。${failuresByAccount.join('；')}` };
   }
@@ -921,11 +934,22 @@ async function executeSearchQuery(
   }
 
   const searchOpts = { sort: SEARCH_SORT, limit: Math.max(maxPosts, SEARCH_RESULTS_CONSIDERED), published_within_days: LEAD_FRESH_DAYS } as const;
-  let search = await provider.searchNotes(query.text, searchOpts, discoveryAccount);
+  // Provider promises remain owned until settlement, including providers that reject.
+  const read = async <T>(operation: () => Promise<T>): Promise<T | null> => {
+    try {
+      return await operation();
+    } catch (err) {
+      if (isCancelled()) return null;
+      throw err;
+    }
+  };
+  let search = await read(() => provider.searchNotes(query.text, searchOpts, discoveryAccount));
+  if (!search || isCancelled()) return stop();
   // A retryable search failure is usually the search page not being ready (filter panel, slow render): reading is safe
   // to repeat, so one more attempt before the query counts as failed.
   if (!search.ok && search.status === 'UNAVAILABLE' && search.retryable === true) {
-    search = await provider.searchNotes(query.text, searchOpts, discoveryAccount);
+    search = await read(() => provider.searchNotes(query.text, searchOpts, discoveryAccount));
+    if (!search || isCancelled()) return stop();
   }
   if (!search.ok) {
     const status = failureStatus(search.status);
@@ -956,8 +980,11 @@ async function executeSearchQuery(
   for (const [noteIdx, summary] of toRead.entries()) {
     if (noteIdx > 0) onProgress({ phase: 'read', notes_total: toRead.length, notes_done: noteIdx });
     const ref = { platform_post_id: summary.platform_post_id, xsec_token: summary.xsec_token ?? null };
-    const both = combined ? await provider.getNoteWithComments!(ref, commentOpts, discoveryAccount) : null;
-    const detail: ProviderResult<XhsNoteDetail> = both ? (both.ok ? { ok: true, data: both.data.note } : both) : await provider.getNote(ref, discoveryAccount);
+    if (isCancelled()) break;
+    const both = combined ? await read(() => provider.getNoteWithComments!(ref, commentOpts, discoveryAccount)) : null;
+    if (isCancelled()) break;
+    const detail: ProviderResult<XhsNoteDetail> | null = both ? (both.ok ? { ok: true, data: both.data.note } : both) : await read(() => provider.getNote(ref, discoveryAccount));
+    if (!detail || isCancelled()) break;
     if (!detail.ok) {
       failures.push({ platform_post_id: ref.platform_post_id, stage: 'detail', status: detail.status, reason: truncate(detail.reason, 300) });
       if (detail.status === 'REQUIRES_AUTH') {
@@ -968,11 +995,12 @@ async function executeSearchQuery(
     }
     let comments: XhsComment[] = both?.ok ? both.data.comments : [];
     if (!combined && maxComments > 0) {
-      const res = await provider.getComments(
+      const res = await read(() => provider.getComments(
         { platform_post_id: detail.data.platform_post_id, xsec_token: detail.data.xsec_token ?? ref.xsec_token },
         commentOpts,
         discoveryAccount,
-      );
+      ));
+      if (!res || isCancelled()) break;
       if (res.ok) comments = res.data;
       else {
         failures.push({ platform_post_id: ref.platform_post_id, stage: 'comments', status: res.status, reason: truncate(res.reason, 300) });
@@ -987,7 +1015,7 @@ async function executeSearchQuery(
   const ingestMode: IngestDataMode = mode === 'unknown' ? 'import' : mode;
   let ingest: IngestSummary | null = null;
   try {
-    if (collected.length > 0) {
+    if (collected.length > 0 && !isCancelled()) {
       ingest = await ingestPublicContent(ctx, {
         dealer_id: dealer.id,
         notes: collected,
@@ -996,7 +1024,7 @@ async function executeSearchQuery(
         data_mode: ingestMode,
         area: searchArea === undefined ? targetAreaFor(ctx, dealer, query.goal_id) : searchArea,
         fresh_since: new Date(ctx.clock.now().getTime() - LEAD_FRESH_DAYS * DAY_MS).toISOString(),
-      });
+      }, isCancelled);
     }
   } catch (err) {
     const message = err instanceof AppError ? `${err.code}: ${err.message}` : ((err as Error)?.message ?? String(err));
@@ -1032,6 +1060,7 @@ async function executeSearchQuery(
     leads_merged: ingest?.leads_merged ?? 0,
   };
 
+  if (isCancelled()) return stop(counters, leadIds, details);
   if (authStop) {
     return { run: finish({ ...counters, status: 'UNAVAILABLE', error: authStop.reason }, { stage: 'read', ...details }), lead_ids: leadIds, block: authStop, transient: false };
   }
@@ -1056,7 +1085,7 @@ export async function runSearchQuery(
  * `blocked` (a logged-out or unreachable instance must not be hammered with the remaining queries). A transient search
  * failure (retryable, e.g. a tool timeout) only fails its own query; MAX_CONSECUTIVE_TRANSIENT_FAILURES in a row block.
  */
-export async function runDiscovery(ctx: AppContext, input: DiscoveryInput, onProgress: (p: DiscoveryProgress) => void = () => {}): Promise<DiscoveryResult> {
+export async function runDiscovery(ctx: AppContext, input: DiscoveryInput, onProgress: (p: DiscoveryProgress) => void = () => {}, isCancelled: () => boolean = () => false): Promise<DiscoveryResult> {
   const req = discoveryInputValidator(input, 'input');
   const dealer = getDealer(ctx, req.dealer_id);
   const goal = req.goal_id ? ctx.db.table('operator_goals').get(req.goal_id) : undefined;
@@ -1086,6 +1115,7 @@ export async function runDiscovery(ctx: AppContext, input: DiscoveryInput, onPro
   let blocked: DiscoveryBlock | null = null;
   let transientInARow = 0;
   for (const q of queries) {
+    if (isCancelled()) break;
     const done = runs.reduce((t, r) => ({ posts: t.posts + r.posts_discovered, comments: t.comments + r.comments_scanned, qualified: t.qualified + r.qualified }), {
       posts: 0,
       comments: 0,
@@ -1093,9 +1123,11 @@ export async function runDiscovery(ctx: AppContext, input: DiscoveryInput, onPro
     });
     const report = (p: QueryProgress) => onProgress({ ...p, queries_total: queries.length, query_index: runs.length + 1, query_text: q.text, done });
     report({ phase: 'search', notes_total: 0, notes_done: 0 });
-    const executed = await executeSearchQuery(ctx, { dealer_id: dealer.id, query_id: q.id, limits: req.limits }, report, searchArea, q);
+    if (isCancelled()) break;
+    const executed = await executeSearchQuery(ctx, { dealer_id: dealer.id, query_id: q.id, limits: req.limits }, report, searchArea, q, isCancelled);
     runs.push(executed.run);
     for (const id of executed.lead_ids) touched.add(id);
+    if (isCancelled()) break;
     transientInARow = executed.transient ? transientInARow + 1 : 0;
     const block =
       executed.block ??
@@ -1114,7 +1146,7 @@ export async function runDiscovery(ctx: AppContext, input: DiscoveryInput, onPro
       break;
     }
   }
-  return { runs, leads_touched: [...touched], blocked };
+  return { runs, leads_touched: [...touched], blocked, ...(isCancelled() ? { cancelled: true as const } : {}) };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -56,6 +56,10 @@ operator workflow, not here.
   excerpt stored as `llm_screen` evidence, label 「AI 复核：购车意向 N%」); `screen` stats per note are in the
   `lead_prefilter` decision. Without a decision model the rules decide (`screened_by: 'rules'`). Area: `targetAreaFor(goal)`.
 - Progress: `runDiscovery(ctx, input, onProgress)` reports query i/n, phase and note j/m (workflow step `progress`).
+- An optional fourth cancellation predicate stops before another query, account probe, provider read, search retry or
+  buyer screen. In-flight provider and screen work settles normally. A stopped search row closes as FAILED with a
+  cancellation reason; already stored evidence and completed query summaries are retained. The discovery batch returns
+  `cancelled: true` so its workflow can keep partial output without counting the step as complete.
 - Maintenance `rescreenLeads(ctx, {dealer_id, limit?, apply_area?})` (`rescreen.ts`, `POST /api/leads/rescreen`):
   re-screens open leads that were never screened and closes the non-buyers through the CRM (LOST reason
   `llm_screen`, assignment released, outreach cancelled, audit `lead.rescreened`). Leads at CONTACTED or deeper, and

@@ -42,6 +42,9 @@ it('Workers HTTP routes require session/CSRF and acknowledge persisted manual ta
     const result = await fetch(server.url + `/api/workers/${worker.id}/tasks`, { headers: { cookie } });
     const { tasks } = await result.json() as { tasks: { id: string; workflow_run_id: string }[] };
     assert.equal(tasks[0]?.id, task.id); assert.ok(tasks[0]?.workflow_run_id);
+    const workflowDetail = await fetch(server.url + `/api/workflow-runs/${tasks[0]!.workflow_run_id}`, { headers: { cookie } });
+    const workflowBody = await workflowDetail.json() as { cancellation: { supported: boolean; can_cancel: boolean; requested_at: string | null } };
+    assert.deepEqual(workflowBody.cancellation, { supported: false, can_cancel: false, requested_at: null });
     for (const control of ['resume', 'cancel']) {
       const denied = await fetch(server.url + `/api/workflow-runs/${tasks[0]!.workflow_run_id}/${control}`, { method: 'POST', headers, body: JSON.stringify({ reason: 'test' }) });
       assert.equal(denied.status, 409);

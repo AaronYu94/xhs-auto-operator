@@ -179,7 +179,7 @@ export function progressText(key: string, output: Obj): string | null {
  * run but no longer defined still shows, with its key as title.
  */
 export function buildRunView(
-  run: Pick<WorkflowRun, 'status' | 'error' | 'trigger'>,
+  run: Pick<WorkflowRun, 'status' | 'error' | 'trigger' | 'cancel_request'>,
   steps: WorkflowStep[],
   defs: { key: string; description: string }[],
   resumable: boolean,
@@ -208,11 +208,12 @@ export function buildRunView(
   const current = views.find((v) => v.state === 'running');
   const failed = views.find((v) => v.state === 'failed');
   const status: WorkflowStatus = run.status;
+  const cancelling = status === 'RUNNING' && Boolean(run.cancel_request);
   let headline: string;
   let tone: RunView['tone'];
   let advice: string | null = null;
   if (status === 'RUNNING' || status === 'PENDING') {
-    headline = current ? `Rovi 正在${current.title}` : 'Rovi 正在准备';
+    headline = cancelling ? '已请求取消，正在等待当前操作结束' : current ? `Rovi 正在${current.title}` : 'Rovi 正在准备';
     tone = 'running';
   } else if (status === 'SUCCEEDED') {
     // A skipped step did not do its work (e.g. search timed out): never present that as "all done".
@@ -267,7 +268,7 @@ export function buildRunView(
   }
   return {
     outcome,
-    outcome_label: OUTCOME_LABEL[outcome],
+    outcome_label: cancelling ? '取消处理中' : OUTCOME_LABEL[outcome],
     headline,
     tone,
     advice,

@@ -7,7 +7,7 @@ import { AppError, ValidationError } from '../../core/errors.ts';
 import { LEAD_STAGES, RESEARCH_KINDS, SIGNAL_SOURCE_TYPES, WORKFLOW_STATUSES, type AppointmentStatus, type WorkflowStatus } from '../../core/types.ts';
 import { v } from '../../core/validate.ts';
 import { SETUP_EXEMPT_WORKFLOWS, requireReadyToRun } from '../../operator/onboarding.ts';
-import { RESUMABLE_STATUSES } from '../../operator/workflow-engine.ts';
+import { RESUMABLE_STATUSES, workflowCancellation } from '../../operator/workflow-engine.ts';
 import {
   evolveQueries,
   generateQueries,
@@ -113,7 +113,10 @@ export function registerOpsRoutes(router: Router, runtime: ServerRuntime): void 
     return json({ runs: engine.listRuns(ctx, { dealer_id: dealerId, workflow: queryString(rc.query, 'workflow'), status, limit: paging(rc, 50, 500).limit }) });
   });
 
-  router.get('/api/workflow-runs/:id', (rc) => json(engine.getRun(ctx, rc.params.id)));
+  router.get('/api/workflow-runs/:id', (rc) => {
+    const result = engine.getRun(ctx, rc.params.id);
+    return json({ ...result, cancellation: workflowCancellation(result.run) });
+  });
 
   router.post('/api/workflows/:name/run', async (rc) => {
     const input = await readBody(rc, runBody);
@@ -133,14 +136,15 @@ export function registerOpsRoutes(router: Router, runtime: ServerRuntime): void 
     if (run.status === 'SUCCEEDED') return json({ run });
     if (!RESUMABLE_STATUSES.includes(run.status)) throw new AppError('workflow_not_resumable', `状态为 ${run.status} 的任务不能恢复`, 409);
     background(ctx, 'workflow.resume', engine.resume(ctx, run.id, { actor: rc.actor }));
-    return json({ run: { ...run, status: 'RUNNING' } }, 202);
+    return json({ run: engine.getRun(ctx, run.id).run }, 202);
   });
 
   router.post('/api/workflow-runs/:id/cancel', async (rc) => {
     const { run } = engine.getRun(ctx, rc.params.id);
     if (run.workflow === 'worker_manual_task') throw new AppError('worker_task_control_required', '请在 Workers 页面暂停 Worker 或手动重试失败任务', 409);
     const { reason } = await readBody(rc, reasonBody);
-    return json({ run: engine.cancel(ctx, rc.params.id, { actor: rc.actor, reason }) });
+    const updated = engine.cancel(ctx, rc.params.id, { actor: rc.actor, reason });
+    return json({ run: updated, cancellation: workflowCancellation(updated) }, updated.status === 'RUNNING' ? 202 : 200);
   });
 
   router.get('/api/schedules', (rc) => json({ schedules: scheduler.listSchedules(ctx, { dealer_id: queryString(rc.query, 'dealer_id') }) }));

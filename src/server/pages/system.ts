@@ -10,7 +10,7 @@ import { isRecentCheck } from './connection-state.ts';
  * through `scrubInternals`. This page is also the single place where the unfinished features are disclosed.
  */
 import { INVENTORY_STATUSES, OFFER_TYPES } from '../../core/types.ts';
-import { RESUMABLE_STATUSES } from '../../operator/workflow-engine.ts';
+import { workflowCancellation, RESUMABLE_STATUSES } from '../../operator/workflow-engine.ts';
 import { getScoringConfig } from '../../skills/acquisition/lead-scoring/index.ts';
 import { isOfferActive } from '../../skills/operations/dealer-brain/index.ts';
 import type { Reply, RequestContext } from '../http.ts';
@@ -422,7 +422,7 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
   const actions = [
     business?.next_action.label === '检查账号连接' ? `<a class="btn btn-primary" href="${esc(business.next_action.href)}">检查账号连接</a>` : workerTask ? `<a class="btn btn-ghost" href="${esc(href(`/workers/${workerTask.worker_id}`, { dealer: run.dealer_id ?? undefined }))}">前往分工管理任务</a>` : '',
     resumable && business?.next_action.label !== '检查账号连接' ? `<button class="btn btn-primary" data-action="call" data-url="/api/workflow-runs/${esc(run.id)}/resume" data-success="已从中断处继续">从中断处继续</button>` : '',
-    run.workflow !== 'worker_manual_task' && view.running ? `<button class="btn btn-danger" data-action="call" data-url="/api/workflow-runs/${esc(run.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-confirm="确认取消这个任务？再点一次" data-success="已请求取消">取消任务</button>` : '',
+    workflowCancellation(run).can_cancel ? `<button class="btn btn-danger" data-action="call" data-url="/api/workflow-runs/${esc(run.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-confirm="确认取消这个任务？再点一次" data-success="已请求取消">取消任务</button>` : '',
   ].join('');
   const segments = view.steps.map((st) => `<span class="run-seg is-${st.state}" title="${esc(`${st.title}：${STEP_STATE_LABEL[st.state]}`)}"></span>`).join('');
   const summary = `<section class="st-card run-summary is-${view.tone}" data-run-region="summary">

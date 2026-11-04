@@ -632,7 +632,8 @@ export function buildDealerProfile(ctx, dealerId: string): DealerProfile
 ### A6 · `src/operator/workflow-engine.ts`, `src/operator/scheduler.ts`
 ```ts
 export interface StepContext { ctx: AppContext; run: WorkflowRun; input: Record<string, unknown>;
-  outputs: Record<string, Record<string, unknown>> }
+  outputs: Record<string, Record<string, unknown>>; progress(p: Record<string, unknown>): void;
+  isCancellationRequested(): boolean }
 export interface WorkflowStepDef { key: string; agent: AgentName; skill: string; description: string;
   run(sc: StepContext): Promise<Record<string, unknown>> | Record<string, unknown>; retries?: number; optional?: boolean }
 export interface WorkflowDef { name: string; description: string;
@@ -644,7 +645,8 @@ export class WorkflowEngine {
   start(ctx, name: string, input: Record<string, unknown>, opts: {trigger: WorkflowTrigger; dealer_id?: string|null;
     goal_id?: string|null}): Promise<WorkflowRun>
   resume(ctx, runId: string): Promise<WorkflowRun>     // same run id; SUCCEEDED/SKIPPED steps skipped; outputs reloaded
-  recoverInterrupted(ctx): WorkflowRun[]              // RUNNING runs after crash → FAILED(interrupted), resumable
+  recoverInterrupted(ctx): WorkflowRun[]              // after crash: CANCELLED if requested, otherwise FAILED(interrupted)
+  cancel(ctx, runId: string, meta: {actor: string; reason: string}): WorkflowRun
   getRun(ctx, runId: string): { run: WorkflowRun; steps: WorkflowStep[] }
 }
 export const DEFAULT_DAILY_SCHEDULE: { workflow: string; cron: string }[]
@@ -656,7 +658,23 @@ export class Scheduler {
   start(ctx, intervalMs: number): () => void
 }
 ```
+
 Run status: all steps SUCCEEDED/SKIPPED → `SUCCEEDED`; an `optional` step failed → `PARTIAL`; a required step failed → `FAILED` (later steps stay PENDING).
+
+Cancellation of an active workflow records the first request and audit event in SQLite before acknowledging it.
+The run remains RUNNING until its current operation settles; cancellation never abandons an in-flight provider call
+or undoes completed work. The engine checks before each step/attempt and during finalization; retry delays are woken
+locally. Long cooperative steps use `isCancellationRequested()` between operations and may throw
+`WorkflowStepCancelled(partialOutput)` to retain genuine results while leaving the step eligible for explicit resume.
+Explicit resume clears the request. Crash recovery finalizes interrupted runs with a request as CANCELLED.
+Worker manual tasks retain their independent Worker controls and do not support workflow cancellation.
+
+Authenticated business history items, workflow run detail and cancellation responses expose
+`cancellation: { supported, can_cancel, requested_at }`. The timestamp is present only while cancellation is
+pending; actions are offered only for supported RUNNING runs without a request. The cancel endpoint returns 202
+while the run is still settling, or 200 for a cancelled run. Repeating an accepted request preserves its original
+actor, reason and timestamp. A run that already succeeded or partially completed cannot be cancelled.
+
 Cron: `'HH:MM'` dealer-local daily; `'every:N'` minutes.
 `DEFAULT_DAILY_SCHEDULE` (workflow names D1 must register): `refresh_dealer_data 08:00` · `market_research 08:30` ·
 `account_planning 09:00` · `lead_discovery 09:30` · `signal_processing every:60` · `reply_processing every:30` ·

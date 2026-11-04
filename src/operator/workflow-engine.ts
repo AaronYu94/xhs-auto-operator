@@ -27,6 +27,7 @@
  * requests (unknown workflow, invalid input/definition, unknown dealer/goal) or infrastructure
  * failures (e.g. the database became unavailable — the run is then marked FAILED when possible).
  */
+import { setTimeout as delay } from 'node:timers/promises';
 import { withRun, type AppContext } from '../app/context.ts';
 import { AppError, NotFoundError } from '../core/errors.ts';
 import { newId } from '../core/ids.ts';
@@ -56,6 +57,8 @@ export interface StepContext {
    * Replaced by the step's real output when it finishes. Never throws.
    */
   progress(p: Record<string, unknown>): void;
+  /** Check between operations; never abandon a provider promise that is already in flight. */
+  isCancellationRequested(): boolean;
 }
 
 export interface WorkflowStepDef {
@@ -152,7 +155,23 @@ const REMOVED_STEP_REASON = 'step no longer defined in workflow';
  * was executing a RUNNING run is gone, which is exactly what this set can tell apart.
  */
 const IN_FLIGHT = new Set<string>();
-const CANCEL_REQUESTS = new Map<string, { actor: string; reason: string }>();
+// In-process wake-up only. SQLite owns the request and its audit trail.
+const RETRY_WAKES = new Map<string, AbortController>();
+
+export function workflowCancellation(run: WorkflowRun) {
+  const supported = run.workflow !== 'worker_manual_task';
+  const requested_at = run.status === 'RUNNING' ? run.cancel_request?.requested_at ?? null : null;
+  return { supported, can_cancel: supported && run.status === 'RUNNING' && !requested_at, requested_at };
+}
+
+/** A cooperative step stopped before completion. Keep its results, but rerun it on explicit resume. */
+export class WorkflowStepCancelled extends Error {
+  readonly output: Record<string, unknown>;
+  constructor(output: Record<string, unknown>) {
+    super('step stopped at a cancellation checkpoint');
+    this.output = output;
+  }
+}
 
 type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -336,17 +355,13 @@ function buildRunOutput(rows: WorkflowStep[]): WorkflowRunOutput {
       outputs[row.step_key] = row.output;
     } else if (row.status === 'FAILED') {
       summary.failed++;
+      if (row.output.cancelled === true) outputs[row.step_key] = row.output;
     } else {
       summary.pending++;
     }
   }
   return { steps, summary, outputs };
 }
-
-const sleep = (ms: number) =>
-  new Promise<void>((resolve) => {
-    setTimeout(resolve, ms);
-  });
 
 const isDone = (status: StepStatus) => status === 'SUCCEEDED' || status === 'SKIPPED';
 
@@ -590,7 +605,7 @@ export class WorkflowEngine {
           rerun.push(row.step_key);
         }
       }
-      ctx.db.table('workflow_runs').update(runId, { status: 'RUNNING', error: null, finished_at: null });
+      ctx.db.table('workflow_runs').update(runId, { status: 'RUNNING', error: null, finished_at: null, cancel_request: null });
       ctx.audit.event({
         actor,
         action: 'workflow.resumed',
@@ -619,7 +634,8 @@ export class WorkflowEngine {
 
   /**
    * After a process crash, runs left RUNNING (and not executing in this process) are marked FAILED
-   * with `INTERRUPTED_ERROR`; their RUNNING steps become FAILED. They can then be `resume()`d.
+   * with `INTERRUPTED_ERROR`; their RUNNING steps become FAILED. A persisted cancellation instead
+   * finalizes as CANCELLED. Both can then be explicitly resumed.
    * Call at process start, before this process begins executing workflows.
    */
   recoverInterrupted(ctx: AppContext): WorkflowRun[] {
@@ -629,6 +645,10 @@ export class WorkflowEngine {
       .filter((run) => !IN_FLIGHT.has(run.id));
     const recovered: WorkflowRun[] = [];
     for (const run of stale) {
+      if (run.cancel_request) {
+        recovered.push(this.cancel(ctx, run.id, run.cancel_request));
+        continue;
+      }
       const now = ctx.clock.iso();
       const updated = ctx.db.tx(() => {
         const interrupted: string[] = [];
@@ -659,9 +679,8 @@ export class WorkflowEngine {
   }
 
   /**
-   * Cancel a run. A run executing in this process stops before its next step (the current step is
-   * allowed to finish) and ends CANCELLED. A run not executing here (PENDING, FAILED or an
-   * interrupted RUNNING run) is marked CANCELLED immediately. CANCELLED runs remain resumable.
+   * Persist cancellation for the active executor, which stops at a safe boundary before finalizing.
+   * A run without an active executor is marked CANCELLED immediately. CANCELLED runs remain resumable.
    */
   cancel(ctx: AppContext, runId: string, meta: { actor: string; reason: string }): WorkflowRun {
     const run = this.requireRun(ctx, runId);
@@ -672,28 +691,43 @@ export class WorkflowEngine {
         status: run.status,
       });
     }
-    const actor = meta.actor?.trim() || 'system';
-    const reason = meta.reason?.trim() || 'no reason given';
+    if (!workflowCancellation(run).supported) throw new AppError('worker_task_control_required', '请在 Workers 页面暂停 Worker 或手动重试失败任务', 409);
+    const actor = run.cancel_request?.actor ?? (meta.actor?.trim() || 'system');
+    const reason = run.cancel_request?.reason ?? (meta.reason?.trim() || 'no reason given');
     if (IN_FLIGHT.has(runId)) {
-      CANCEL_REQUESTS.set(runId, { actor, reason });
-      ctx.audit.event({
-        actor,
-        action: 'workflow.cancel_requested',
-        entity_type: 'workflow_run',
-        entity_id: runId,
-        details: { workflow: run.workflow, reason },
+      if (run.cancel_request) return run;
+      const requested = ctx.db.tx(() => {
+        const result = ctx.db.table('workflow_runs').update(runId, {
+          cancel_request: { actor, reason, requested_at: ctx.clock.iso() },
+        });
+        ctx.audit.event({
+          actor,
+          action: 'workflow.cancel_requested',
+          entity_type: 'workflow_run',
+          entity_id: runId,
+          details: { workflow: run.workflow, reason },
+        });
+        return result;
       });
+      RETRY_WAKES.get(runId)?.abort();
       safeLog(ctx, 'info', 'workflow.cancel_requested', { run_id: runId, workflow: run.workflow, actor });
-      return run;
+      return requested;
     }
     const now = ctx.clock.iso();
     const updated = ctx.db.tx(() => {
       for (const step of ctx.db.table('workflow_steps').findMany({ run_id: runId, status: 'RUNNING' })) {
         ctx.db.table('workflow_steps').update(step.id, { status: 'FAILED', error: `cancelled: ${reason}`, finished_at: now });
       }
+      // With no live executor, a discovery query interrupted by the crash cannot close itself.
+      // Match both the run and dealer, and never alter an already-recorded result.
+      ctx.db.run(
+        "UPDATE search_runs SET status = 'FAILED', error = ?, finished_at = ? WHERE workflow_run_id = ? AND dealer_id = ? AND status = 'RUNNING'",
+        'cancelled before search completed', now, runId, run.dealer_id,
+      );
       const rows = ctx.db.table('workflow_steps').findMany({ run_id: runId }, { orderBy: 'seq ASC' });
       const result = ctx.db.table('workflow_runs').update(runId, {
         status: 'CANCELLED',
+        cancel_request: run.cancel_request ?? { actor, reason, requested_at: now },
         error: truncate(`cancelled by ${actor}: ${reason}`, MAX_ERROR_CHARS),
         output: buildRunOutput(rows),
         finished_at: now,
@@ -781,16 +815,11 @@ export class WorkflowEngine {
       const outputs: Record<string, Record<string, unknown>> = {};
       for (const row of rows) if (isDone(row.status)) outputs[row.step_key] = row.output;
 
-      let cancelled: { actor: string; reason: string } | null = null;
       for (const row of rows) {
         if (isDone(row.status)) continue;
         const def = defByKey.get(row.step_key);
         if (!def) continue;
-        const cancel = CANCEL_REQUESTS.get(runId);
-        if (cancel) {
-          cancelled = cancel;
-          break;
-        }
+        if (this.requireRun(ctx, runId).cancel_request) break;
         const result = await this.executeStep(bound, runId, def, row.id, outputs);
         if (result.status === 'FAILED') {
           if (!def.optional) break;
@@ -798,13 +827,13 @@ export class WorkflowEngine {
           outputs[def.key] = result.output;
         }
       }
-      return this.finalize(ctx, runId, defByKey, actor, cancelled);
+      return this.finalize(ctx, runId, defByKey, actor);
     } catch (err) {
       this.markEngineFailure(ctx, runId, err);
       throw err;
     } finally {
       IN_FLIGHT.delete(runId);
-      CANCEL_REQUESTS.delete(runId);
+      RETRY_WAKES.delete(runId);
     }
   }
 
@@ -819,8 +848,11 @@ export class WorkflowEngine {
     const maxAttempts = 1 + (def.retries ?? 0);
     const startedAt = ctx.clock.iso();
     let lastError = 'step failed without an error message';
+    let partial: Record<string, unknown> | undefined;
+    const isCancellationRequested = () => Boolean(this.requireRun(ctx, runId).cancel_request);
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (isCancellationRequested()) break;
       const prev = steps.require(stepId);
       steps.update(stepId, {
         status: 'RUNNING',
@@ -828,6 +860,7 @@ export class WorkflowEngine {
         agent: def.agent,
         skill: def.skill,
         started_at: attempt === 1 ? startedAt : prev.started_at,
+        ...(attempt === 1 ? { output: {} } : {}),
         error: attempt === 1 ? null : prev.error,
         finished_at: null,
       });
@@ -840,6 +873,7 @@ export class WorkflowEngine {
         max_attempts: maxAttempts,
       });
 
+      if (isCancellationRequested()) break;
       let raw: unknown;
       try {
         const progress = (p: Record<string, unknown>) => {
@@ -849,13 +883,27 @@ export class WorkflowEngine {
             // progress is best effort; the step's own result is what counts
           }
         };
-        raw = await def.run({ ctx, run, input: run.input, outputs: structuredClone(outputs), progress });
+        raw = await def.run({ ctx, run, input: run.input, outputs: structuredClone(outputs), progress, isCancellationRequested });
       } catch (err) {
         lastError = describeError(err);
+        if (isCancellationRequested()) {
+          if (err instanceof WorkflowStepCancelled) partial = normalizeStepResult(def.key, err.output).output;
+          break;
+        }
         if (attempt < maxAttempts) {
           steps.update(stepId, { error: lastError });
           safeLog(ctx, 'warn', 'workflow.step_retry', { run_id: runId, step_key: def.key, attempt, error: lastError });
-          if (def.retryDelayMs) await sleep(def.retryDelayMs);
+          if (def.retryDelayMs && !isCancellationRequested()) {
+            const wake = new AbortController();
+            RETRY_WAKES.set(runId, wake);
+            try {
+              await delay(def.retryDelayMs, undefined, { signal: wake.signal });
+            } catch (err) {
+              if (!wake.signal.aborted) throw err;
+            } finally {
+              RETRY_WAKES.delete(runId);
+            }
+          }
           continue;
         }
         break;
@@ -886,7 +934,11 @@ export class WorkflowEngine {
       return { status, output: normalized.output };
     }
 
-    const failed = steps.update(stepId, { status: 'FAILED', error: lastError, finished_at: ctx.clock.iso() });
+    if (isCancellationRequested()) lastError = 'cancelled before step completed';
+    const failed = steps.update(stepId, {
+      status: 'FAILED', error: lastError, finished_at: ctx.clock.iso(),
+      ...(partial ? { output: { ...partial, cancelled: true } } : {}),
+    });
     const run = ctx.db.table('workflow_runs').require(runId);
     ctx.audit.event({
       actor: `agent:${def.agent}`,
@@ -917,10 +969,10 @@ export class WorkflowEngine {
     runId: string,
     defByKey: Map<string, WorkflowStepDef>,
     actor: string,
-    cancelled: { actor: string; reason: string } | null,
   ): WorkflowRun {
     const run = this.requireRun(ctx, runId);
     const rows = ctx.db.table('workflow_steps').findMany({ run_id: runId }, { orderBy: 'seq ASC' });
+    const cancelled = run.cancel_request;
     const failed = rows.filter((r) => r.status === 'FAILED');
     const requiredFailed = failed.filter((r) => defByKey.get(r.step_key)?.optional !== true);
     const unfinished = rows.filter((r) => r.status === 'PENDING' || r.status === 'RUNNING');

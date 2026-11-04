@@ -51,7 +51,7 @@ import { planFollowUps } from '../skills/sales/follow-up/index.ts';
 import { prepareOutreach } from '../skills/sales/outreach/index.ts';
 import { goalTargets } from './goal-parser.ts';
 import { DEFAULT_DAILY_SCHEDULE } from './scheduler.ts';
-import { idleStep, skipStep, type StepContext, type WorkflowDef, type WorkflowStepDef } from './workflow-engine.ts';
+import { idleStep, skipStep, WorkflowStepCancelled, type StepContext, type WorkflowDef, type WorkflowStepDef } from './workflow-engine.ts';
 
 export const GOAL_WORKFLOW = 'goal_execution';
 export const MAX_RESEARCH_PER_RUN = 20;
@@ -322,7 +322,7 @@ export function ensureQueriesStep(mode: 'goal' | 'if_missing'): WorkflowStepDef 
 }
 
 export function discoverStep(): WorkflowStepDef {
-  return step('discover', 'lead-hunting-agent', 'lead-discovery', '按搜索词在小红书搜索公开笔记与评论，先粗筛再识别购车意向、判断发言人身份、评分并去重入库', async ({ ctx, run, input, outputs, progress }) => {
+  return step('discover', 'lead-hunting-agent', 'lead-discovery', '按搜索词在小红书搜索公开笔记与评论，先粗筛再识别购车意向、判断发言人身份、评分并去重入库', async ({ ctx, run, input, outputs, progress, isCancellationRequested }) => {
     const dealerId = dealerIdOf({ run, input });
     const goal = resolveGoal(ctx, dealerId, goalIdOf({ run, input }));
     // Optional run input (e.g. a small trial run from 系统 → 手动运行); absent = the skill's defaults.
@@ -336,7 +336,7 @@ export function discoverStep(): WorkflowStepDef {
       ...(maxPosts || maxComments
         ? { limits: { ...(maxPosts ? { max_posts: maxPosts } : {}), ...(maxComments ? { max_comments_per_post: maxComments } : {}) } }
         : {}),
-    }, (p) => progress({ ...p }));
+    }, (p) => progress({ ...p }), isCancellationRequested);
     const runs = result.runs.map((r) => ({
       run_id: r.id,
       query_id: r.query_id,
@@ -362,6 +362,7 @@ export function discoverStep(): WorkflowStepDef {
       { posts: 0, comments: 0, users: 0, candidates: 0, qualified: 0, high_intent: 0 },
     );
     const details = { provider: ctx.xhs.name, mode: ctx.xhs.mode, runs, totals, leads_touched: result.leads_touched, blocked: result.blocked };
+    if (result.cancelled) throw new WorkflowStepCancelled(details);
     if (result.blocked && !runs.some((r) => r.status === 'SUCCEEDED')) {
       return skipStep(`公开内容搜索被阻断（${result.blocked.status}）：${result.blocked.reason}`, details);
     }
