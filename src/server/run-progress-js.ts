@@ -3,12 +3,77 @@ export const RUN_PROGRESS_JS = String.raw`(() => {
   const root = document.querySelector('[data-run-progress]');
   if (!root || root.dataset.running !== 'true') return;
   const status = root.querySelector('[data-run-sync-status]');
-  let timer, request, disposed = false, generation = 0;
-  const blocked = () => Boolean(root.querySelector('[aria-busy="true"],[data-armed="1"]')) || document.hidden || document.querySelector('#modal,dialog[open],[data-busy="1"]')
+  const cancelFeedback = root.querySelector('[data-run-cancel-feedback]');
+  let timer, request, disposed = false, generation = 0, cancelling = false, accepted = false;
+  const cancelGroup = () => root.querySelector('[data-run-cancel]');
+  const runHeading = () => root.querySelector('.run-headline');
+  function setConfirmation(group, open) {
+    const trigger = group.querySelector('[data-run-cancel-open]');
+    const panel = group.querySelector('[data-run-cancel-confirm]');
+    panel.hidden = !open;
+    trigger.setAttribute('aria-expanded', String(open));
+    (open ? panel.querySelector('[data-run-cancel-keep]') : trigger).focus();
+  }
+  function refreshNow() {
+    generation++;
+    clearTimeout(timer);
+    request?.abort();
+    if (root.dataset.running === 'true') void refresh();
+  }
+  root.addEventListener('keydown', event => {
+    const panel = event.target.closest('[data-run-cancel-confirm]');
+    if (event.key !== 'Escape' || !panel || panel.hidden) return;
+    event.preventDefault();
+    setConfirmation(panel.closest('[data-run-cancel]'), false);
+  });
+  root.addEventListener('click', async event => {
+    const group = event.target.closest('[data-run-cancel]');
+    const button = event.target.closest('button');
+    if (!group || !button || cancelling || accepted) return;
+    if (button.matches('[data-run-cancel-open],[data-run-cancel-keep]')) {
+      setConfirmation(group, button.matches('[data-run-cancel-open]'));
+      return;
+    }
+    const panel = group.querySelector('[data-run-cancel-confirm]');
+    if (!button.matches('[data-run-cancel-submit]') || panel.hidden) return;
+    cancelling = true;
+    runHeading()?.focus({preventScroll:true});
+    panel.hidden = true;
+    const trigger = group.querySelector('[data-run-cancel-open]');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.disabled = true;
+    cancelFeedback.textContent = '正在提交取消请求…';
+    try {
+      const response = await fetch(group.dataset.runCancel, {
+        method:'POST', credentials:'same-origin', signal:AbortSignal.timeout(15000),
+        headers:{'content-type':'application/json','x-console-request':'1'},
+        body:JSON.stringify({reason:'运营取消'}),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        cancelFeedback.textContent = data.error?.message || '未能确认取消请求，请重试。';
+        return;
+      }
+      accepted = true;
+      cancelFeedback.textContent = response.status === 202 && data.cancellation?.requested_at
+        ? '取消请求已提交。Rovi 将在可安全停止时结束本次执行。'
+        : '取消请求已提交，正在更新执行记录。';
+    } catch {
+      cancelFeedback.textContent = '未能确认取消请求，正在重新读取记录。';
+    } finally {
+      cancelling = false;
+      if (!accepted) trigger.disabled = false;
+      refreshNow();
+    }
+  });
+  const blocked = () => cancelling || Boolean(root.querySelector('[aria-busy="true"],[data-armed="1"]')) || document.hidden || document.querySelector('#modal,dialog[open],[data-busy="1"]')
     || document.activeElement?.matches('input,textarea,select,[contenteditable="true"]')
     || Boolean(window.getSelection()?.toString());
   // Reconcile in place so disclosures, focus and nested scroll containers keep their DOM identity.
   function patch(target, source) {
+    // Keep the open confirmation intact while refreshing the rest of an eligible run.
+    if (target.nodeType === 1 && target.dataset?.runCancel && target.dataset.runCancel === source.dataset?.runCancel
+      && (accepted || target.querySelector('[data-run-cancel-confirm]:not([hidden])'))) return true;
     if (target.nodeType !== source.nodeType || target.nodeName !== source.nodeName) {
       if (target.contains?.(document.activeElement)) return false;
       target.replaceWith(source.cloneNode(true)); return true;
@@ -41,6 +106,13 @@ export const RUN_PROGRESS_JS = String.raw`(() => {
       if (disposed || current !== generation || blocked()) return;
       const next = new DOMParser().parseFromString(html, 'text/html').querySelector('[data-run-progress]');
       if (!next || next.dataset.runProgress !== root.dataset.runProgress) throw new Error('wrong run');
+      const group = cancelGroup();
+      const nextGroup = next.querySelector('[data-run-cancel]');
+      if (group && !nextGroup && group.contains(document.activeElement)) runHeading()?.focus({preventScroll:true});
+      const savedFeedback = next.querySelector('[data-run-cancel-feedback]')?.textContent;
+      if (cancelFeedback && (savedFeedback || accepted && !nextGroup || next.dataset.running !== 'true')) {
+        cancelFeedback.textContent = savedFeedback || '';
+      }
       const scroll = [];
       for (let node = root.parentElement; node; node = node.parentElement) scroll.push([node,node.scrollTop,node.scrollLeft]);
       let complete = true;

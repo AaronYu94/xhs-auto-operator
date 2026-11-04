@@ -62,3 +62,17 @@ export function pollHistory<T>({ load, update, visible, intervalMs = 8000 }: His
     },
   };
 }
+
+/** Preserve a user's surviving control; recover only when an update drops focus. */
+export function restoreHistoryFocus<T>(
+  previous: T | null,
+  current: T | null,
+  body: T,
+  fallback: () => T | null,
+  focus: (target: T) => void,
+) {
+  if (previous && previous !== body && (current === body || current === null)) {
+    const target = fallback();
+    if (target) focus(target);
+  }
+}

@@ -1,4 +1,4 @@
-import { pollHistory, visibleRunRows } from './history-state.ts';
+import { pollHistory, restoreHistoryFocus, visibleRunRows } from './history-state.ts';
 import { NAV_ICON } from '../../src/server/navigation-icons.ts';
 import { NAV_GROUPS, NAV_ACTIVE, NAV_TITLE } from '../../src/server/nav-model.ts';
 import '../../src/server/function-icons.js';
@@ -75,14 +75,14 @@ function RunStatus({item}) {
   return <span className={`ops-run-status is-${item.status.toLowerCase()}`}>{item.outcome_label||'结果未记录'}</span>;
 }
 
-function RunRow({item, controls}) {
+function RunRow({item, controls, titleRef}) {
   const Icon=item.has_problem?AlertCircle:item.status==='RUNNING'?RoviWorking:item.status==='FAILED'?AlertCircle:item.status==='SUCCEEDED'?CheckCircle2:Circle;
-  return <li className={!item.summary?'is-no-summary':''}>
+  return <li className={!item.summary?'is-no-summary':''} data-history-run={controls?item.id:undefined}>
     <div className='ops-activity-link'>
       <div className={`ops-run-symbol is-${item.status.toLowerCase()}`}><Icon size={17} aria-hidden='true'/></div>
       <div className='ops-activity-content'>
         <div className='ops-activity-title'>
-          <h3><a href={item.href}>{item.title}</a></h3>
+          <h3><a ref={titleRef} href={item.href}>{item.title}</a></h3>
           {controls?<div className='history-run-tools'><RunStatus item={item}/>{controls.action}</div>:<RunStatus item={item}/>}
         </div>
         {controls?.feedback}
@@ -104,7 +104,7 @@ function HistoryRun({item, refresh}) {
   const [request,setRequest]=useState({state:'idle'});
   const trigger=useRef(null);
   const keep=useRef(null);
-  const feedback=useRef(null);
+  const runTitle=useRef(null);
   const busy=useRef(false);
   const mounted=useRef(false);
   const panelId=React.useId();
@@ -116,15 +116,13 @@ function HistoryRun({item, refresh}) {
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
   useLayoutEffect(()=>{
     if (showConfirm) keep.current?.focus();
-    else if (confirm) {
-      setConfirm(false);
-      if (document.activeElement === document.body) feedback.current?.focus();
-    }
+    else if (confirm) setConfirm(false);
   },[showConfirm,confirm]);
 
   async function cancel() {
     if (!canCancel || busy.current) return;
     busy.current=true;
+    runTitle.current?.focus({preventScroll:true});
     setRequest({state:'sending'});
     try {
       const response=await fetch('/api/workflow-runs/'+encodeURIComponent(item.id)+'/cancel',{
@@ -147,7 +145,7 @@ function HistoryRun({item, refresh}) {
     : pending || (canCancel && accepted && request.pending)?'取消请求已提交。Rovi 将在可安全停止时结束本次执行。'
     : canCancel && accepted?'取消请求已提交，正在更新执行记录。'
     : '';
-  return <RunRow item={item} controls={{
+  return <RunRow item={item} titleRef={runTitle} controls={{
     action:canCancel && !accepted && <button ref={trigger} className='history-button history-cancel' type='button' disabled={submitting}
       aria-label={`取消任务：${item.title}`} aria-expanded={showConfirm} aria-controls={showConfirm?panelId:undefined}
       onClick={()=>setConfirm(true)}>取消任务</button>,
@@ -161,7 +159,7 @@ function HistoryRun({item, refresh}) {
           <button className='history-button history-cancel' type='button' onClick={cancel}>确认取消</button>
         </div>
       </div>}
-      <div ref={feedback} tabIndex={-1} className='history-run-feedback' role='status'>{message}</div>
+      <div className='history-run-feedback' role='status'>{message}</div>
       {request.state==='error'&&!pending&&item.status!=='CANCELLED'&&<p className='history-error' role='alert'>取消请求未确认：{request.message}</p>}
     </>,
   }}/>;
@@ -172,7 +170,26 @@ const historyFilters=[
   ['outcome','业务结果',[['completed','已完成'],['partial','部分完成'],['blocked','受阻'],['failed','失败'],['running','执行中'],['pending','等待执行'],['cancelled','已取消']]],
   ['needs_attention','需要处理',[['1','需要处理'],['0','无需处理']]],
 ];
-function HistoryResults({query,changeHistory}) {
+class HistoryFocusBoundary extends React.Component {
+  root=React.createRef();
+
+  getSnapshotBeforeUpdate() {
+    const previous=document.activeElement;
+    if (!this.root.current?.contains(previous)) return null;
+    return {previous,row:previous.closest('[data-history-run]')};
+  }
+
+  componentDidUpdate(_props,_state,snapshot) {
+    if (!snapshot) return;
+    restoreHistoryFocus(snapshot.previous,document.activeElement,document.body,
+      ()=>snapshot.row?.isConnected && snapshot.row.querySelector('h3 a') || this.props.heading.current,
+      target=>target.focus({preventScroll:true}));
+  }
+
+  render() { return <div ref={this.root}>{this.props.children}</div>; }
+}
+
+function HistoryResults({query,changeHistory,heading}) {
   const [{data,error},setSnapshot]=useState({data:null,error:false});
   const poller=useRef(null);
   useEffect(()=>{
@@ -201,7 +218,7 @@ function HistoryResults({query,changeHistory}) {
   const refresh=replace=>poller.current?.refresh(replace);
   const first=data?.items.length?data.offset+1:0;
   const last=data?data.offset+data.items.length:0;
-  return <>
+  return <HistoryFocusBoundary heading={heading}>
     <div className='history-toolbar'>
       <p role='status'>{data?`共 ${data.total} 次执行`:error?'记录暂未载入':'正在载入记录…'}</p>
       {data && (data.total>data.limit || data.offset>0) && <nav aria-label='执行记录分页'>
@@ -216,11 +233,12 @@ function HistoryResults({query,changeHistory}) {
     </div>}
     {data?.items.length>0 && <ol className='ops-activity'>{data.items.map(item=><HistoryRun key={item.id} item={item} refresh={refresh}/>)}</ol>}
     {data?.items.length===0 && <p className='ops-empty'>没有符合当前筛选条件的执行记录。</p>}
-  </>;
+  </HistoryFocusBoundary>;
 }
 
 function HistoryWorkspace({dealerId}) {
   const [query,setQuery]=useState(()=>new URLSearchParams(location.search));
+  const heading=useRef(null);
   const changeHistory=(key,value)=>{
     const next=new URLSearchParams(query);
     if(value && (key!=='offset'||value!=='0')) next.set(key,value);
@@ -233,7 +251,7 @@ function HistoryWorkspace({dealerId}) {
   requestQuery.set('dealer_id',dealerId);
   return <section className='ops-workspace history-workspace' aria-labelledby='history-title'>
     <div className='ops-section-heading history-heading'>
-      <h2 id='history-title'>执行历史</h2>
+      <h2 id='history-title' ref={heading} tabIndex={-1}>执行历史</h2>
       <nav aria-label='执行管理'>
         {[['管理排期',business('/system')+'#schedule'],['经营目标',business('/operations')],['执行分工',business('/workers')],['系统记录',business('/system')]].map(([label,href])=>
           <a key={label} className='ops-text-link' href={href}>{label}<ArrowUpRight size={13} aria-hidden='true'/></a>)}
@@ -256,7 +274,9 @@ function HistoryWorkspace({dealerId}) {
         </div>
       </fieldset>
     </form>
-    <HistoryResults key={requestQuery.toString()} query={requestQuery.toString()} changeHistory={changeHistory}/>
+    <HistoryFocusBoundary heading={heading}>
+      <HistoryResults key={requestQuery.toString()} query={requestQuery.toString()} changeHistory={changeHistory} heading={heading}/>
+    </HistoryFocusBoundary>
   </section>;
 }
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pollHistory } from '../../../frontend/src/history-state.ts';
+import { pollHistory, restoreHistoryFocus } from '../../../frontend/src/history-state.ts';
 import type { HistorySnapshot } from '../../../frontend/src/history-state.ts';
 
 function controlledRequests<T>() {
@@ -85,4 +85,15 @@ test('a refresh after cancellation ignores a pre-cancellation read, and switchin
     { data: '取消处理中', error: false },
     { data: 'new dealer results', error: false },
   ]);
+});
+
+test('history focus falls back only when the previously focused control loses focus', () => {
+  const focused: string[] = [];
+  const focus = (target: string) => focused.push(target);
+  restoreHistoryFocus('cancel', 'body', 'body', () => 'same run link', focus);
+  restoreHistoryFocus('retry', 'body', 'body', () => 'ledger heading', focus);
+  restoreHistoryFocus('cancel', 'filter', 'body', () => assert.fail('keep the newly focused filter'), focus);
+  restoreHistoryFocus('filter', 'filter', 'body', () => assert.fail('keep the surviving filter'), focus);
+  restoreHistoryFocus('body', 'body', 'body', () => assert.fail('keep focus outside the ledger'), focus);
+  assert.deepEqual(focused, ['same run link', 'ledger heading']);
 });

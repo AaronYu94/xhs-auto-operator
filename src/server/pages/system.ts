@@ -419,10 +419,18 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
   const backHref = returnTo?.startsWith('/system?') && !returnTo.includes('\\') ? returnTo : href('/system', {dealer:run.dealer_id ?? undefined});
 
   const business = run.dealer_id ? presentBusinessRun(ctx,run.dealer_id,run) : null;
+  const cancellation = workflowCancellation(run);
   const actions = [
     business?.next_action.label === '检查账号连接' ? `<a class="btn btn-primary" href="${esc(business.next_action.href)}">检查账号连接</a>` : workerTask ? `<a class="btn btn-ghost" href="${esc(href(`/workers/${workerTask.worker_id}`, { dealer: run.dealer_id ?? undefined }))}">前往分工管理任务</a>` : '',
     resumable && business?.next_action.label !== '检查账号连接' ? `<button class="btn btn-primary" data-action="call" data-url="/api/workflow-runs/${esc(run.id)}/resume" data-success="已从中断处继续">从中断处继续</button>` : '',
-    workflowCancellation(run).can_cancel ? `<button class="btn btn-danger" data-action="call" data-url="/api/workflow-runs/${esc(run.id)}/cancel" data-body="${dataBody({ reason: '运营取消' })}" data-confirm="确认取消这个任务？再点一次" data-success="已请求取消">取消任务</button>` : '',
+    cancellation.can_cancel ? `<div class="run-cancel" data-run-cancel="/api/workflow-runs/${esc(run.id)}/cancel">
+      <button type="button" class="btn btn-danger" data-run-cancel-open aria-expanded="false" aria-controls="run-cancel-confirm">取消任务</button>
+      <div id="run-cancel-confirm" data-run-cancel-confirm role="group" aria-label="确认取消任务" hidden>
+        <p class="small">确认取消本次执行？已经完成的操作会保留。</p>
+        <button type="button" class="btn" data-run-cancel-keep>保留任务</button>
+        <button type="button" class="btn btn-danger" data-run-cancel-submit>确认取消</button>
+      </div>
+    </div>` : '',
   ].join('');
   const segments = view.steps.map((st) => `<span class="run-seg is-${st.state}" title="${esc(`${st.title}：${STEP_STATE_LABEL[st.state]}`)}"></span>`).join('');
   const summary = `<section class="st-card run-summary is-${view.tone}" data-run-region="summary">
@@ -431,7 +439,7 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
     <div class="run-head-text">
       <p class="run-meta">${esc(view.trigger)}，${esc(fmtTime(run.started_at, tz))} 开始，${esc(timing)}</p>
       <p class="run-outcome">${esc(view.outcome_label)}</p>
-      <h2 class="run-headline">${esc(view.headline)}</h2>
+      <h2 class="run-headline" tabindex="-1">${esc(view.headline)}</h2>
       ${goal ? `<p class="run-goal">经营目标：${esc(scrubInternals(goal.text))}</p>` : ''}
       ${business?.summary ? `<p>${esc(business.summary)}</p>` : ''}
       ${business?.business_link && !business.problem && !resumable && !workerTask ? `<a class="btn" href="${esc(business.business_link.href)}">下一步：${esc(business.business_link.label)}</a>` : ''}
@@ -466,7 +474,7 @@ export function runDetailPage(env: PageEnv, rc: RequestContext): Reply {
   ${table(['步骤', '执行者', '状态', '时间', '说明'], techRows, { compact: true, empty: '没有步骤记录' })}
 </details>`;
 
-  const body = `<div data-run-progress="${esc(run.id)}" data-running="${view.running}"><p class="small muted" data-run-sync-status role="status"></p>${summary}
+  const body = `<div data-run-progress="${esc(run.id)}" data-running="${view.running}"><p class="small muted" data-run-sync-status role="status"></p><p class="small" data-run-cancel-feedback role="status">${cancellation.requested_at ? '取消请求已提交。Rovi 将在可安全停止时结束本次执行。' : ''}</p>${summary}
 <section class="st-section run-section" data-run-region="steps"><div class="section-head"><h2 class="section-title">步骤</h2><a class="st-link" href="${esc(backHref)}">返回任务列表</a></div><details data-run-disclosure="steps"><summary>查看步骤</summary>${timeline}</details></section>
 <div data-run-region="records">${tech}</div></div>`;
   return renderPage(env, rc, {

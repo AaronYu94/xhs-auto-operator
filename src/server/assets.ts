@@ -813,6 +813,9 @@ a.fact:hover{background:color-mix(in srgb,var(--st-sunken) 55%,transparent)}
 .run-summary.is-ok .run-headline{color:var(--st-ok)}
 .run-goal{font-size:var(--st-fs-body);color:var(--st-text-2)}
 .run-actions{display:flex;gap:8px;flex-wrap:wrap}
+.run-cancel [data-run-cancel-confirm]{margin-top:8px;max-width:34ch}
+.run-cancel [data-run-cancel-confirm] p{margin-bottom:8px}
+[data-run-cancel-feedback]:not(:empty){margin-bottom:8px;color:var(--st-text-2)}
 .run-progress{display:flex;gap:4px}
 .run-seg{flex:1;height:8px;border-radius:var(--st-r-tag);background:var(--st-sunken)}
 .run-seg.is-done{background:var(--st-ok)}

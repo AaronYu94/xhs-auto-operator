@@ -115,6 +115,11 @@ describe('console e2e (simulation provider, real runtime)', { timeout: 240_000 }
       const historyPath = `/api/business-history?dealer=${HZ_DEALER_ID}`;
       const initial = await api(c, 'GET', historyPath);
       assert.equal(initial.items.find((item: { id: string }) => item.id === active.id).cancellation.can_cancel, true);
+      const detailPath = `/system/runs/${active.id}?dealer=${HZ_DEALER_ID}`;
+      const activeHtml = await page(c, detailPath);
+      assert.match(activeHtml, /data-run-cancel-open aria-expanded="false"/);
+      assert.match(activeHtml, /data-run-cancel-keep>保留任务/);
+      assert.match(activeHtml, /data-run-cancel-submit>确认取消/);
       const accepted = await api(c, 'POST', path + '/cancel', { reason: 'stop' }, [202]);
       assert.equal(accepted.run.status, 'RUNNING');
       assert.equal(accepted.cancellation.can_cancel, false);
@@ -125,9 +130,10 @@ describe('console e2e (simulation provider, real runtime)', { timeout: 240_000 }
       assert.deepEqual(detail.cancellation, accepted.cancellation);
       const pending = await api(c, 'GET', historyPath);
       assert.deepEqual(pending.items.find((item: { id: string }) => item.id === active.id).cancellation, accepted.cancellation);
-      const html = await page(c, `/system/runs/${active.id}?dealer=${HZ_DEALER_ID}`);
+      const html = await page(c, detailPath);
       assert.match(html, /已请求取消，正在等待当前操作结束/);
-      assert.doesNotMatch(html, /data-url="[^"]+\/cancel"/);
+      assert.match(html, /data-run-cancel-feedback role="status">取消请求已提交/);
+      assert.doesNotMatch(html, /data-run-cancel-open/);
       gate.resolve();
       await completion;
       const final = await api(c, 'POST', path + '/cancel', { reason: 'stop' }, [200]);
