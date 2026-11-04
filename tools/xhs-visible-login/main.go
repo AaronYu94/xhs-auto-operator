@@ -137,16 +137,44 @@ func verifyExistingSession(ctx context.Context, verify func(context.Context) err
 	}
 }
 
-// qrScript finds the QR code the page currently asks for: the identity check Xiaohongshu shows after the scan of a
-// login from a new device (「请通过验证 … 扫码验证身份」) first, then the login modal's. An expired code is clicked,
-// which is how the page itself renews it.
+// qrScript exports only the currently visible QR. Expired login codes are
+// refreshed through the platform's explicit QR refresh control, never the image.
+// Attempts are bounded per image so an unresponsive control cannot be hammered.
 const qrScript = `() => {
+  if (!['https://www.xiaohongshu.com', 'https://www.rednote.com'].includes(location.origin)) return { stage: '', src: '' };
+  const visible = el => {
+    if (!el || !el.getClientRects().length) return false;
+    for (let node = el; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0) return false;
+    }
+    return true;
+  };
   for (const [stage, box] of [['verify', '.captcha-modal-content'], ['login', '.login-container']]) {
     const root = document.querySelector(box);
-    if (!root || root.getClientRects().length === 0) continue;
-    const img = root && root.querySelector('img.qrcode-img');
-    if (!img || !img.src) continue;
-    if (/已过期|已失效/.test(root.innerText)) { img.click(); return { stage, src: '' }; }
+    if (!visible(root)) continue;
+    const img = root.querySelector('img.qrcode-img');
+    if (!visible(img) || !img.src) return { stage, src: '' };
+    const qr = img.closest('.qrcode');
+    const scope = qr && root.contains(qr) ? qr : root;
+    const expired = [scope, ...scope.querySelectorAll('*')].some(el => visible(el) &&
+      [...el.childNodes].some(node => node.nodeType === Node.TEXT_NODE && /已过期|已失效/.test(node.textContent)));
+    if (expired) {
+      const refresh = scope.querySelector('.status-desc.refresh');
+      if (visible(refresh) && getComputedStyle(refresh).pointerEvents !== 'none' && /刷新/.test(refresh.textContent) && !refresh.matches('[disabled], [aria-disabled="true"]')) {
+        const key = Symbol.for('xhs.operator.qrRefresh');
+        const previous = document[key] && document[key][stage];
+        const state = previous && previous.src === img.src ? previous : { src: img.src, attempts: 0, at: 0 };
+        const now = Date.now();
+        if (state.attempts < 3 && (state.attempts === 0 || now - state.at >= 5000)) {
+          state.attempts++; state.at = now;
+          if (!document[key]) document[key] = {};
+          document[key][stage] = state;
+          refresh.click();
+        }
+      }
+      return { stage, src: '' };
+    }
     return { stage, src: img.src };
   }
   return { stage: '', src: '' };
