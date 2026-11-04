@@ -23,6 +23,7 @@ shutil.copyfile(here / 'identity.go', root / 'identity.go')
 shutil.copytree(here / 'sessionidentity', root / 'sessionidentity')
 shutil.copyfile(here / 'site.go', root / 'xiaohongshu/site.go')
 shutil.copyfile(here / 'site_test.go', root / 'xiaohongshu/site_test.go')
+shutil.copyfile(here / 'profile_browser_test.go', root / 'xiaohongshu/profile_browser_test.go')
 if dual:
     shutil.copyfile(here / 'dual_test.go', root / 'dual_test.go')
 else:
@@ -39,12 +40,16 @@ edit('xiaohongshu/login.go', '\tpp.MustNavigate(SiteURL("https://www.xiaohongshu
         return WaitOwnProfile(pp) != "", nil
     }
 \tpp.MustNavigate(SiteURL("https://www.xiaohongshu.com/explore")).MustWaitLoad()''')
-edit('xiaohongshu/navigate.go', '\t// Find and click', '''\tif RednoteEnabled() {
+edit('xiaohongshu/navigate.go', '\tpage.MustWaitStable()\n\n\t// Find and click', '''\t// Rednote needs the verified own link, not the rest of the home page.
+\tif RednoteEnabled() {
         link, err := page.Eval(OwnProfileScript)
         if err != nil { return err }
         if link.Value.String() == "" { return fmt.Errorf("Rednote session is not logged in") }
         return page.Navigate(link.Value.String())
     }
+
+\tpage.MustWaitStable()
+
 \t// Find and click''')
 edit('xiaohongshu/navigate.go', '"context"', '"context"\n "fmt"')
 edit('xiaohongshu/navigate.go', '\tpage.MustNavigate(SiteURL(', '''\tif RednoteEnabled() {

@@ -72,8 +72,22 @@ The console uses it before ownership confirmation and for
 the fresh confirmation check; concurrent identical reads share in-flight work.
 `get_my_profile` includes the authenticated root `userId`, including zero-note
 accounts. Notes are fetched by a durable, bounded-retry job after binding.
+On Rednote, the profile read follows the verified own link as soon as it is
+available, even if an unrelated home resource is still loading. The profile
+document still uses the existing hydration, notes tab and identity checks.
 
 Identity regressions: run `node --test test/unit/providers/identity-basic.test.ts`
 in this repository and `go test . -run 'TestIdentity|TestDual' -count=1` in an
 isolated source copy patched with `--dual`. Tests cover hydration, strict own UID
 and origin checks, guest/conflict rejection, bounded fallback, and cancellation.
+
+The offline profile regression requires a local Chromium executable. In the
+isolated patched source, run:
+
+```sh
+XHS_SESSION_TEST_CHROME_BIN=/absolute/path/to/chromium go test ./xiaohongshu -run '^TestIsolatedChromeRednote' -count=1
+```
+
+The fixtures use temporary profiles and locally fulfilled requests to exercise
+a held home image, hydrated profiles with and without notes, and rejection of
+public, malformed, cross-site and lookalike links.
