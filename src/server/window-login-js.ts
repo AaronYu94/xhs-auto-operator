@@ -5,7 +5,7 @@ export const WINDOW_LOGIN_JS = String.raw`
     const card = modal();
     const heading = el('h3', {}, '扫码登录小红书');
     card.appendChild(heading);
-    const info = el('p', { class: 'muted' }, '正在准备登录二维码…');
+    const info = el('p', { class: 'muted' }, btn.dataset.account || '');
     card.appendChild(info);
     const step = el('p', { class: 'primary' }, '正在连接登录服务…');
     const img = el('img', { class: 'qr-img', alt: '登录二维码', hidden: '' });
@@ -19,10 +19,6 @@ export const WINDOW_LOGIN_JS = String.raw`
     const show = (job) => {
       clearQr();
       if (!job) { step.textContent = '正在确认登录进度'; status.textContent = '暂未取得最新状态，系统会继续检查，无需重新扫码。'; return; }
-      const site = job.site === 'rednote' ? 'Rednote' : '小红书';
-      heading.textContent = '扫码登录' + site;
-      img.setAttribute('alt', site + '登录二维码');
-      info.textContent = (btn.dataset.account || '') + (job.expires_at ? ' · 请在 ' + new Date(job.expires_at).toLocaleTimeString('zh-CN') + ' 前完成' : '');
       const phases = {
         waiting_confirmation: ['扫码已识别，请在手机上确认', '确认后系统会核验并保存登录状态。'],
         saving_session: ['正在核验并保存登录状态', '请保持窗口打开，无需再次扫码。'],
@@ -49,6 +45,12 @@ export const WINDOW_LOGIN_JS = String.raw`
     const update = async (response, signal) => {
       if (!card.isConnected || signal && signal.aborted) return false;
       const job = response && response.job;
+      if (job) {
+        const site = job.site === 'rednote' ? 'Rednote' : '小红书';
+        heading.textContent = '扫码登录' + site;
+        img.setAttribute('alt', site + '登录二维码');
+        info.textContent = (btn.dataset.account || '') + (job.state === 'running' && job.expires_at ? ' · 请在 ' + new Date(job.expires_at).toLocaleTimeString('zh-CN') + ' 前完成' : '');
+      } else { info.textContent = btn.dataset.account || ''; }
       if (!job || job.state === 'running') { show(job); return true; }
       clearQr();
       if (job.state === 'failed') {

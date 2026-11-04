@@ -127,3 +127,14 @@ it('ignores an in-flight status response after the modal closes', async () => {
   h.close(); request.resolve({ job: { state: 'succeeded' }, confirmation: 'verified' }); await pending;
   assert.equal(h.text(), before); assert.equal(h.timers.size, 0); assert.equal(h.reloads, 0);
 });
+
+for (const state of ['failed', 'succeeded']) {
+  it('renders metadata without preparing or deadline copy for an initial '+state+' response', async () => {
+    const h = harness();
+    await h.open({ state, site: 'rednote', expires_at: '2026-11-04T02:38:19Z', detail: 'LOGIN_TIMEOUT: no confirmed login within 5m0s' }, { confirmation: 'unverified' });
+    assert.match(h.text(), /扫码登录Rednote/); assert.match(h.text(), /测试账号/);
+    assert.doesNotMatch(h.text(), /正在准备登录二维码|请在/);
+    assert.equal(h.img().getAttribute('alt'), 'Rednote登录二维码');
+    assert.equal(h.timers.size, 0);
+  });
+}
