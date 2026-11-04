@@ -40,8 +40,8 @@
 - [x] Build from pinned upstream3935492 plus dual-site patch, SHA2561aa2d950493adbbd3f5ca6c2aea3a78e78289af0d38ae0efc7b575e94bd2c3e2; run full tests, isolated browser fixture and manifest verification.
 - [x] Start restricted candidate MCP on an unused authenticated loopback port as xhsmcp, sharing only rednote1's existing session directory/lock. Verify current identity and frozen artifact hash. Never expose a public port or expand permissions.
 - [x] Observe at least60 minutes with periodic fresh identity probes and own-profile reads. Log only status, timing, cookie-change names/booleans, identity/seed equality, and sanitized retry outcomes. Stop on confirmed logout/challenge/identity mismatch. Any unrecovered renewal failure is investigated before activation.
-- [ ] Complete independent whole-branch review. Stop candidate with verified process containment, preserve credentials, merge original branch and test merged result.
-- [ ] Deploy matching full artifact set, verify running hashes/unit/service health, repeat fresh identity/profile checks and Computer Use acceptance; document limits (Rednote, short bounded low-frequency test, no guarantee of indefinite login).
+- [x] Complete independent whole-branch review. Stop candidate with verified process containment, preserve credentials, merge original branch and test merged result.
+- [x] Deploy matching full artifact set, verify running hashes/unit/service health, repeat fresh identity/profile checks and Computer Use acceptance; document limits (Rednote, short bounded low-frequency test, no guarantee of indefinite login).
 
 ### Task 3: Remove unrelated Rednote home-page stability wait
 
@@ -83,7 +83,7 @@ The final candidate's10.65min observation failed in sidebar navigation while dir
 User's new screenshot exposes a separate existing-account dialog that ignores the already-available progress fields, can retain stale QR images, and blames every failure on expiry/phone confirmation. Fix frontend rendering with existing API fields, phase-first display, stale-image clearing and safe allowlisted terminal feedback. Keep identity confirmation, cancellation, endpoint behavior and no automatic rescan. Add behavioral VM tests and Computer Use local controlled-state acceptance; no Go/runtime change, so the current runtime observation remains valid. This does not establish 小贺's underlying timeout cause.
 
 - [x] Implementation, focused behavioral tests/typecheck and independent review.
-- [ ] Merged full suite and local/online Computer Use acceptance.
+- [x] Merged full suite and local/online Computer Use acceptance.
 
 ### Task 8: Recover expired QR through the platform refresh control
 
@@ -91,7 +91,7 @@ User clarified no QR appeared in app. Read-only live reproduction on slot2 showe
 
 - [x] Isolated reproduction, narrow implementation/tests and independent review.
 - [x] Full artifact build/provenance; retain timed observation only if running MCP binary hash is byte-identical, otherwise restart entire gate.
-- [ ] Real QR export before release, then online display and Computer Use acceptance after deployment.
+- [x] Real QR export before release, then online display and Computer Use acceptance after deployment.
 
 ## Task 9: Login startup contention discovered in production acceptance
 

@@ -1,6 +1,6 @@
 # Bounded renewal verification retry — validation
 
-Status: renewal and QR-refresh fixes deployed (source70ccabb, Linux manifest d8da7dbb…). The 60.66-minute Rednote stability gate and post-deployment identity/profile checks passed. Production UI rendered a QR on an idle retry; a separate startup-contention failure remains under repair (Task9). Historical progress below is retained chronologically.
+Status: delivered. Source6459236 (runtime changes through488ac43) deployed with Linux manifestd8da7dbb…. 2,012application tests/typecheck passed, independent integration review approved,60.66-minute Rednote gate passed, and final online QR/reopen plus identity/profile checks passed. 小贺 still requires its owner to scan; no fresh authenticated mainland session was claimed. Historical progress below is retained chronologically.
 
 ## Change and boundaries
 
@@ -56,7 +56,7 @@ Final server-side source/artifact verification and running executable hash match
 - Completed60.66-minute gate, journal inspection and temporary-service cleanup.
 - Completed authorized fast-forward merge and merged-source verification:2,009tests passed,0failed/skipped/canceled; typecheck passed.
 - Completed standard production release and running artifact/service checks.
-- Remaining: repair account-read/login-start contention discovered during production UI acceptance; regression tests, follow-up release and UI acceptance.
+- Completed login startup lane correction, regression tests, independent integration review, follow-up release and online QR/reopen acceptance. Deterministic tests establish read→login ordering; actual overlapping active-read timing was not forced during the final UI check.
 
 ## Limits
 
@@ -111,3 +111,13 @@ Task9 commit488ac43 serializes visible login with the normalized per-endpoint MC
 The queued job has a bounded wait, hides prior QR data, then starts the existing helper with its normal scan/watchdog budget. Duplicate clicks reuse the job; cancellation/expiry prevents later dispatch. Same-endpoint status checks return retryable unavailability while login owns the lane; mutating calls cannot run against a replacement session. Other endpoints continue independently. The durable Go lease remains authoritative across processes; this is app-process coordination and does not bypass a CLI or another process holding the account. No Go code/artifact changed. Focused146tests and typecheck passed before independent review; final full-suite/release results follow.
 
 Task9 independent spec and quality review approved the change. Final application suite on488ac43 passed2,012/2,012 (24.435s),0failures/skips/cancellations; typecheck passed. The unchanged Go overlay still verified against local manifestd457c664…; production manifestd8da7dbb… retains the same runtime. Final integration review and production concurrency acceptance are pending.
+
+## Final release and acceptance
+
+Final integration review approved488ac43 with no blocking findings; the minor absence of a direct pending-cancellation-ack restart test is recorded in ../superpowers/verification/2026-11-04-delivery-review.md (guard ordering inspected). Original branch fast-forwarded to6459236 with unrelated files preserved. Standard release completed successfully at03:41Z; rollback /opt/xhs-operator/rollback.Ve5osXu0. Runtime stilld8da7dbb…; all four artifacts, seven running MCP hashes and application/agent health verified. Deployed mcp-provider.ts SHA256489822499d4821706fea393748c1aa14f948702d74b3ab8a37ba7e2a6a7be9e5 and login-agent.ts SHA256a66be0fec7069551b1c44e042c6833fdc9e97bcc6ae28134d03b94cb6736c8dd match reviewed local files.
+
+Computer Use reloaded the live accounts page and immediately opened 小贺's QR: a complete QR rendered with the correct account and scan deadline. Reloading/reopening during the same job retained the same expiry03:46:21Z, and the login-agent journal contained only one helper start at03:41:21Z, no startup panic. No scan/confirmation/message was performed. The final UI run establishes display and reuse; it does not prove a live read was already holding the lease. That interleaving and cancellation/expiry are covered by deterministic tests, and the old lock failure has the separate controlled Go reproduction.
+
+Final 地蛋儿 smoke at03:43:31–03:44:15Z passed identity20.621s and profile23.518s, sameUID/site/login/seed, renewed saved snapshot,5requests,0blockedroutes/deferrals. Evidence: ../superpowers/verification/2026-11-04-login-lane-postdeploy.jsonl. This is additional post-release evidence, separate from the60.66-minute gate. Main runtime is byte-identical to that gate.
+
+All requested code, tests, merge and deployment work in this plan is delivered. Actual 小贺/mobile login and mainland longevity cannot be verified without the owner completing login; the QR display and helper startup fixes are verified independently of that step.
