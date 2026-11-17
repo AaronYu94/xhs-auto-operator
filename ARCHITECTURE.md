@@ -202,6 +202,8 @@ only with a provider-confirmed `provider_message_id`. A human can record a manua
 Additionally `juguang-webhook.ts` parses the official 聚光 "私信API对接" lead push (lead records incl.
 voluntarily provided phone/WeChat) into CRM updates.
 
+Public note detail reads use a 60-second connector work deadline (startup, page creation, navigation and comments), with an outer bounded wait for CDP stalls. Page close and verified session/browser cleanup use independent contexts; account ownership is released only after cleanup is acknowledged. The production MCP caller timeout is 120 seconds, leaving cleanup reserve. A work timeout is not evidence of logout and never authorizes deleting an account lock or replaying an uncertain send.
+
 ### 7.1 Sending a DM at all (`dm_sender`, opt-in)
 
 What the platform offers, checked against the official docs: the **IM / 私信 API is open only to approved third-party

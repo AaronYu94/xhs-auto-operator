@@ -195,3 +195,21 @@ text=text[:a]+'''func (s *XiaohongshuService) CheckLoginStatus(ctx context.Conte
 
 '''+text[b:]
 p.write_text(text.replace('"context"', '"context"\n "github.com/xpzouying/xiaohongshu-mcp/sessionidentity"',1))
+
+# Bound the whole note-read operation, not only HTTP or one navigation. The
+# browser cleanup uses its independent context and must finish before releasing
+# account ownership. This prevents the old 10-minute DOM wait outliving Node.
+edit('service.go', 'func (s *XiaohongshuService) GetFeedDetailWithConfig(ctx context.Context, feedID, xsecToken string, loadAllComments bool, config xiaohongshu.CommentLoadConfig) (*FeedDetailResponse, error) {\n\tb := newBrowser()\n\tdefer b.Close()\n\n\tpage := b.NewPage()\n\tdefer page.Close()', '''func (s *XiaohongshuService) GetFeedDetailWithConfig(ctx context.Context, feedID, xsecToken string, loadAllComments bool, config xiaohongshu.CommentLoadConfig) (*FeedDetailResponse, error) {
+ ctx, stop := browser.ReadContext(ctx)
+ defer stop()
+ b := openServiceBrowser(browser.MainlandOnly(), browser.WithStartupContext(ctx))
+ defer b.Close()
+ page, pageErr := b.NewPageContext(ctx)
+ if pageErr != nil { return nil, pageErr }
+ defer b.ClosePage(page)''')
+# CDP writes may block before Rod observes ctx cancellation. Bound waiting for
+# the action too; only verified browser shutdown may release its account lease.
+edit('service.go', '"github.com/xpzouying/xiaohongshu-mcp/browser"', '"github.com/xpzouying/xiaohongshu-mcp/browser"\n headless_browser "github.com/xpzouying/xiaohongshu-mcp/browser/headless"')
+edit('service.go', 'result, err := action.GetFeedDetailWithConfig(ctx, feedID, xsecToken, loadAllComments, config)', '''result, err := headless_browser.RunWithin(ctx, func() (*xiaohongshu.FeedDetailResponse, error) {
+ return action.GetFeedDetailWithConfig(ctx, feedID, xsecToken, loadAllComments, config)
+ })''')
