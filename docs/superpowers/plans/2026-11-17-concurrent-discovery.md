@@ -9,7 +9,7 @@
 - [x] Add a 60-second parent work deadline to GetFeedDetailWithConfig, including startup and page creation, plus independently bounded page cleanup. Test deadline inheritance/cancellation and budget remaining for cleanup.
 - [x] Verify existing partial-result reporting retains discovery blockage; document that workflow SUCCEEDED describes step execution, not complete acquisition.
 - [x] Build all four matching connector artifacts from the pinned upstream; run Go tests and application tests/typecheck.
-- [ ] Deploy committed source and verified artifacts with rollback/database backup via existing release script; verify health, account status and live console.
+- [x] Deploy committed source and verified artifacts with rollback/database backup via existing release script; verify health, account status and live console.
 
 ## Constraints and review focus
 - Ownership remains held until verified browser cleanup. No deleting active locks.
@@ -18,3 +18,5 @@
 - Earlier cancellation must win over a blocked result.
 - Normal empty/idle results still succeed.
 - Preserve successful discovery output and existing checkpoint replay rules.
+
+Live mainland search/DM acceptance remains pending valid login; user cannot scan now. No successful real-message exchange is claimed.
