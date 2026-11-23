@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { hasSalesAuthorization, syncLegacyDutyWorker } from '../../../src/operator/account-duties.ts';
 import { createWorker, updateWorker } from '../../../src/operator/workers.ts';
+import { registerSalesRoutes } from '../../../src/server/api/sales.ts';
+import { Router, type RequestContext } from '../../../src/server/http.ts';
+import type { ServerOptions, ServerRuntime } from '../../../src/server/runtime.ts';
 import { DM_SEND_UNKNOWN_MARK } from '../../../src/providers/xhs/dm-send.ts';
 import { getActiveAssignment } from '../../../src/skills/acquisition/account-assignment/index.ts';
 import { automaticMessageEligibility, dispatchAutomaticMessages } from '../../../src/skills/sales/automatic-messages.ts';
@@ -124,5 +127,25 @@ it('hands off only new post-cutover run evidence to the authorized sales account
     for (const lead of [old, repeated, unrelated]) assert.equal(getActiveAssignment(ctx, lead.id), undefined);
     assert.equal(ctx.db.table('outreach').count(), 1);
     assert.equal(w.sim.sentMessages().length, 0);
+  } finally { ctx.db.close(); }
+});
+
+it('reports the persisted owner when first-touch preparation is blocked after assignment', async () => {
+  const w = setup();
+  const { ctx, accountId, dealerId } = w;
+  try {
+    createWorker(ctx, dealerId, { name: '销售', status: 'active', duties: ['sales'], account_ids: [accountId] }, 'operator:test');
+    const owner = ctx.db.table('xhs_accounts').update(accountId, { outreach_approval_policy: 'DISABLED' });
+    const lead = seedSignalLead(w, { user: 'blocked-after-assignment', stage: 'QUALIFIED' });
+    const router = new Router();
+    registerSalesRoutes(router, { ctx } as unknown as ServerRuntime, {} as ServerOptions);
+    const route = router.match('POST', `/api/leads/${lead.id}/start-followup`);
+    assert.equal(route.kind, 'found');
+    const response = await route.route.handler({ params: route.params, actor: 'operator:test' } as RequestContext);
+    assert.deepEqual(response.json, {
+      status: 'blocked', reason: '负责账号已关闭私信发送', conversation_url: null, account_name: owner.nickname,
+    });
+    assert.equal(getActiveAssignment(ctx, lead.id)?.account_id, accountId);
+    assert.equal(ctx.db.table('outreach').count({ lead_id: lead.id }), 0);
   } finally { ctx.db.close(); }
 });

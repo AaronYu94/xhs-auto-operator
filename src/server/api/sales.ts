@@ -301,7 +301,7 @@ export function registerSalesRoutes(router: Router, runtime: ServerRuntime, opti
   router.post('/api/leads/:id/start-followup', async (rc) => {
     const lead = requireRow(ctx.db.table('leads').get(rc.params.id), 'lead', rc.params.id);
     const result = await startFollowup(ctx, lead.id, rc.actor);
-    const assignment = result.status !== 'blocked' ? getActiveAssignment(ctx, lead.id) : undefined;
+    const assignment = getActiveAssignment(ctx, lead.id);
     const owner = assignment ? ctx.db.table('xhs_accounts').get(assignment.account_id) : undefined;
     return json({
       status: result.status,
