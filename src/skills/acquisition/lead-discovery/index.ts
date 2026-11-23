@@ -835,6 +835,14 @@ export interface DiscoveryProgress extends QueryProgress {
   done: { posts: number; comments: number; qualified: number };
 }
 
+interface NoteRecovery {
+  failed: Set<string>;
+  failureRunId: string;
+  legacyFailureRunId: string | null;
+  missingFailureIds: number;
+  interruptedLegacyRead: boolean;
+}
+
 async function executeSearchQuery(
   ctx: AppContext,
   rawInput: { dealer_id: string; query_id: string; limits?: DiscoveryLimits },
@@ -842,7 +850,7 @@ async function executeSearchQuery(
   searchArea?: TargetArea | null,
   querySnapshot?: SearchQuery,
   isCancelled: () => boolean = () => false,
-  retryNotes: ReadonlySet<string> = new Set(),
+  recovery?: NoteRecovery,
 ): Promise<ExecutedRun> {
   const req = runSearchQueryInputV(rawInput, 'input');
   const dealer = getDealer(ctx, req.dealer_id);
@@ -987,16 +995,52 @@ async function executeSearchQuery(
     'SELECT selection FROM discovery_query_checkpoints WHERE workflow_run_id = ? AND query_id = ? AND data_mode = ?',
     workerRunId, query.id, mode,
   ) : undefined;
-  const evidenceForQuery = () => workerRunId ? ctx.db.all<{ inputs: string; output: string }>(
-    `SELECT d.inputs, d.output FROM search_runs r JOIN agent_decisions d
+  const evidenceForQuery = () => workerRunId ? ctx.db.all<{ inputs: string; output: string; after_failure: number | null; after_legacy_failure: number | null }>(
+    `SELECT d.inputs, d.output, (r.rowid > (SELECT rowid FROM search_runs WHERE id = ?)) AS after_failure,
+            (r.rowid > (SELECT rowid FROM search_runs WHERE id = ?)) AS after_legacy_failure
+     FROM search_runs r JOIN agent_decisions d
        ON json_extract(d.inputs, '$.search_run_id') = r.id AND d.decision_type = 'lead_prefilter'
      WHERE r.workflow_run_id = ? AND r.query_id = ? AND r.dealer_id = ? AND r.data_mode = ?
-     ORDER BY d.rowid`, workerRunId, query.id, dealer.id, mode,
+     ORDER BY d.rowid`, recovery?.failureRunId ?? null, recovery?.legacyFailureRunId ?? null, workerRunId, query.id, dealer.id, mode,
   ) : [];
+  const completedNotes = new Set<string>();
+  const retryNotes = new Set(recovery?.failed);
+  const completedSinceLegacyFailure = new Set<string>();
+  for (const { inputs, output, after_failure, after_legacy_failure } of evidenceForQuery()) {
+    const details = JSON.parse(output) as { screen?: { unstarted?: number } };
+    if (details.screen?.unstarted) continue;
+    const id = String(JSON.parse(inputs).platform_post_id);
+    completedNotes.add(id);
+    // Newer durable work can finish an obligation even if its run stopped before writing its audit.
+    if (after_failure) retryNotes.delete(id);
+    if (after_legacy_failure) completedSinceLegacyFailure.add(id);
+  }
+  // An older run may have saved only five examples and no original note selection.
+  const missingFailureIds = saved ? 0 : recovery?.missingFailureIds ?? 0;
+  const unknownOriginalSelection = !saved && recovery?.interruptedLegacyRead;
+  const legacyLimitation = missingFailureIds || unknownOriginalSelection
+    ? '旧批次未保留完整的失败笔记或原始范围。已尝试恢复可识别的笔记，如需重新搜索请新建任务。'
+    : null;
+  const legacyRefs = new Map<string, SelectedNote>();
+  if (!saved && recovery?.legacyFailureRunId) {
+    for (const id of retryNotes) {
+      if (pendingIds.has(id)) continue;
+      const post = ctx.db.get<SelectedNote>(
+        `SELECT p.platform_post_id, p.xsec_token, p.url FROM public_posts p
+         JOIN search_runs r ON r.id = p.first_search_run_id
+         WHERE p.platform = ? AND p.platform_post_id = ? AND r.workflow_run_id = ?
+           AND r.query_id = ? AND r.dealer_id = ? AND r.data_mode = ?`,
+        PLATFORM, id, workerRunId, query.id, dealer.id, mode,
+      );
+      if (post && (post.xsec_token || mode !== 'live')) legacyRefs.set(id, post);
+    }
+  }
   let selection: SavedSelection;
   let searchFailure: { reason: string; block: Omit<DiscoveryBlock, 'query_id'> | null; transient: boolean } | null = null;
   if (saved) {
     selection = JSON.parse(saved.selection) as SavedSelection;
+  } else if (recovery?.legacyFailureRunId && [...retryNotes].every(id => pendingIds.has(id) || legacyRefs.has(id))) {
+    selection = { notes: [...legacyRefs.values()], read_ids: [...legacyRefs.keys()], search_results: 0, skipped_seller: 0 };
   } else {
     let search = await read(() => provider.searchNotes(query.text, searchOpts, discoveryAccount));
     if (!search || isCancelled()) return stop();
@@ -1009,24 +1053,26 @@ async function executeSearchQuery(
       const transient = search.status === 'UNAVAILABLE' && search.retryable === true;
       const blocking = !transient && (search.status === 'UNAVAILABLE' || search.status === 'REQUIRES_AUTH');
       searchFailure = { reason, block: blocking ? { status: failureStatus(search.status), reason } : null, transient };
-      selection = { notes: [], read_ids: [], search_results: 0, skipped_seller: 0 };
+      selection = { notes: [...legacyRefs.values()], read_ids: [...legacyRefs.keys()], search_results: 0, skipped_seller: 0 };
     } else {
-      const found = selectNotesToRead(search.data, maxPosts);
-      const notes = found.notes.map(n => ({ platform_post_id: n.platform_post_id, xsec_token: n.xsec_token, url: n.url }));
+      const found = recovery?.legacyFailureRunId
+        ? { notes: search.data.filter(note => retryNotes.has(note.platform_post_id)), skipped_seller: 0 }
+        : selectNotesToRead(search.data, maxPosts);
+      const refs = new Map(legacyRefs);
+      for (const n of found.notes) {
+        refs.set(n.platform_post_id, { platform_post_id: n.platform_post_id, xsec_token: n.xsec_token, url: n.url });
+      }
+      const notes = [...refs.values()];
       const refetchCutoff = new Date(ctx.clock.now().getTime() - REFETCH_AFTER_MS).toISOString();
       const readIds = notes.filter(n => pendingIds.has(n.platform_post_id) || retryNotes.has(n.platform_post_id)
         || !ctx.db.get('SELECT 1 FROM public_posts WHERE platform = ? AND platform_post_id = ? AND fetched_at >= ?', PLATFORM, n.platform_post_id, refetchCutoff));
       selection = { notes, read_ids: readIds.map(n => n.platform_post_id), search_results: search.data.length, skipped_seller: found.skipped_seller };
-      if (workerRunId && [...retryNotes].every(id => pendingIds.has(id) || notes.some(n => n.platform_post_id === id))) {
+      if (workerRunId && !legacyLimitation && [...retryNotes].every(id => pendingIds.has(id) || notes.some(n => n.platform_post_id === id))) {
         ctx.db.run('INSERT INTO discovery_query_checkpoints VALUES (?, ?, ?, ?)', workerRunId, query.id, mode, JSON.stringify(selection));
       }
     }
   }
   const found = selection.notes;
-  const completedNotes = new Set(evidenceForQuery().flatMap(({ inputs, output }) => {
-    const details = JSON.parse(output) as { screen?: { unstarted?: number } };
-    return details.screen?.unstarted ? [] : [String(JSON.parse(inputs).platform_post_id)];
-  }));
   const failures: { platform_post_id: string; stage: 'detail' | 'comments'; status: string; reason: string; retryable: boolean }[] = [];
   const selectedIds = new Set(found.map(note => note.platform_post_id));
   for (const id of retryNotes) {
@@ -1037,10 +1083,17 @@ async function executeSearchQuery(
   let authStop: { status: Exclude<CapabilityStatus, 'AVAILABLE'>; reason: string } | null = null;
 
   const readIds = new Set(selection.read_ids);
-  const toRead = found.filter(
-    (n) => readIds.has(n.platform_post_id) && !pendingIds.has(n.platform_post_id) && !completedNotes.has(n.platform_post_id),
-  );
+  const replayLegacySelection = saved && Boolean(recovery?.missingFailureIds);
+  const toRead = found.filter(({ platform_post_id: id }) => !pendingIds.has(id)
+    && (retryNotes.has(id) || (readIds.has(id)
+      && !(replayLegacySelection ? completedSinceLegacyFailure : completedNotes).has(id))));
+
   const commentOpts = { include_replies: true, limit: maxComments };
+  // Keep explicit retry obligations across a cancellation, a shorter search or an ingest failure.
+  const failedIds = (ingested: boolean) => [...new Set([
+    ...failures.map(failure => failure.platform_post_id),
+    ...[...retryNotes].filter(id => !ingested || !collected.some(note => note.platform_post_id === id)),
+  ])];
   // One page load per note when the provider supports it (detail + comments together).
   const combined = maxComments > 0 && typeof provider.getNoteWithComments === 'function';
 
@@ -1102,7 +1155,7 @@ async function executeSearchQuery(
     const message = err instanceof AppError ? `${err.code}: ${err.message}` : ((err as Error)?.message ?? String(err));
     const done = finish(
       { status: 'FAILED', error: truncate(`ingest failed: ${message}`, 1000), posts_discovered: found.length },
-      { stage: 'ingest', notes_failed: failures.length, failures: failures.slice(0, 5) },
+      { stage: 'ingest', notes_failed: failures.length, failures: failures.slice(0, 5), failed_note_ids: failedIds(false) },
     );
     return { run: done, lead_ids: [], block: null, transient: false };
   }
@@ -1137,9 +1190,9 @@ async function executeSearchQuery(
     notes_skipped_recent: found.length - readIds.size,
     search_results: selection.search_results,
     notes_skipped_seller: selection.skipped_seller,
-    notes_failed: failures.length,
+    notes_failed: failedIds(!isCancelled()).length + missingFailureIds,
     failures: failures.slice(0, 5),
-    failed_note_ids: failures.map(failure => failure.platform_post_id),
+    failed_note_ids: failedIds(!isCancelled()),
     lead_ids: leadIds,
     retryable: failures.some(failure => failure.retryable),
     prefilter_rejected: ingest?.prefilter_rejected ?? 0,
@@ -1158,9 +1211,10 @@ async function executeSearchQuery(
   if (authStop) {
     return { run: finish({ ...counters, status: 'UNAVAILABLE', error: authStop.reason }, { stage: 'read', ...details }), lead_ids: leadIds, block: authStop, transient: false };
   }
-  if (failures.length && (ctx.workerScope || collected.length === 0)) {
+  if (legacyLimitation || (failures.length && (ctx.workerScope || collected.length === 0))) {
     const first = failures[0];
-    const error = truncate(`${failures.length} 篇笔记未能完整读取：${first.status}: ${first.reason}`, 1000);
+    const readError = first ? `${failures.length} 篇笔记未能完整读取：${first.status}: ${first.reason}` : null;
+    const error = truncate([legacyLimitation, readError].filter(Boolean).join('；'), 1000);
     return {
       run: finish({ ...counters, status: 'FAILED', error }, { stage: 'read', ...details }),
       lead_ids: leadIds, block: null, transient: false,
@@ -1230,21 +1284,45 @@ export async function runDiscovery(ctx: AppContext, input: DiscoveryInput, onPro
   const runDetails = (runId: string) => ctx.db.table('audit_events').findOne({
     entity_type: 'search_run', entity_id: runId, action: ['search_run.completed', 'search_run.unavailable'],
   })?.details;
-  const failedNotes = new Map<string, Set<string>>();
+  const isComplete = (run: SearchRun | undefined) => run?.status === 'SUCCEEDED' && !runDetails(run.id)?.notes_failed;
+  const noteRecovery = new Map<string, NoteRecovery>();
   for (const run of priorRuns) {
     if (!selected.has(run.query_id)) continue;
     byQuery.set(run.query_id, run);
     const details = runDetails(run.id);
     if (Array.isArray(details?.lead_ids)) for (const id of details.lead_ids) if (typeof id === 'string') touched.add(id);
-    if (Array.isArray(details?.failed_note_ids)) failedNotes.set(run.query_id, new Set(details.failed_note_ids as string[]));
+    const previous = noteRecovery.get(run.query_id);
+    if (Array.isArray(details?.failed_note_ids)) {
+      noteRecovery.set(run.query_id, {
+        failureRunId: run.id,
+        legacyFailureRunId: previous?.legacyFailureRunId ?? null,
+        missingFailureIds: previous?.missingFailureIds ?? 0,
+        interruptedLegacyRead: previous?.interruptedLegacyRead ?? false,
+        failed: new Set(details.failed_note_ids.filter((id): id is string => typeof id === 'string')),
+      });
+    } else if (typeof details?.notes_failed === 'number' && details.notes_failed > 0) {
+      const failed = new Set<string>();
+      if (Array.isArray(details.failures)) {
+        for (const failure of details.failures) {
+          if (typeof failure?.platform_post_id === 'string') failed.add(failure.platform_post_id);
+        }
+      }
+      noteRecovery.set(run.query_id, {
+        failed,
+        failureRunId: run.id,
+        legacyFailureRunId: run.id,
+        missingFailureIds: Math.max(0, details.notes_failed - failed.size),
+        interruptedLegacyRead: run.status === 'UNAVAILABLE' || details.stage === 'ingest' || details.stage === 'cancelled',
+      });
+    }
   }
   const orderedRuns = () => queries.flatMap(q => byQuery.get(q.id) ?? []);
   let blocked: DiscoveryBlock | null = null;
   let transientInARow = 0;
   for (const [index, q] of queries.entries()) {
     if (isCancelled()) break;
-    if (byQuery.get(q.id)?.status === 'SUCCEEDED') continue;
-    const done = orderedRuns().filter(r => r.status === 'SUCCEEDED').reduce((t, r) => ({ posts: t.posts + r.posts_discovered, comments: t.comments + r.comments_scanned, qualified: t.qualified + r.qualified }), {
+    if (isComplete(byQuery.get(q.id))) continue;
+    const done = orderedRuns().filter(isComplete).reduce((t, r) => ({ posts: t.posts + r.posts_discovered, comments: t.comments + r.comments_scanned, qualified: t.qualified + r.qualified }), {
       posts: 0,
       comments: 0,
       qualified: 0,
@@ -1252,7 +1330,7 @@ export async function runDiscovery(ctx: AppContext, input: DiscoveryInput, onPro
     const report = (p: QueryProgress) => onProgress({ ...p, queries_total: queries.length, query_index: index + 1, query_text: q.text, done });
     report({ phase: 'search', notes_total: 0, notes_done: 0 });
     if (isCancelled()) break;
-    const executed = await executeSearchQuery(ctx, { dealer_id: dealer.id, query_id: q.id, limits: req.limits }, report, searchArea, q, isCancelled, failedNotes.get(q.id));
+    const executed = await executeSearchQuery(ctx, { dealer_id: dealer.id, query_id: q.id, limits: req.limits }, report, searchArea, q, isCancelled, noteRecovery.get(q.id));
     byQuery.set(q.id, executed.run);
     for (const id of executed.lead_ids) touched.add(id);
     if (isCancelled()) break;
@@ -1276,7 +1354,7 @@ export async function runDiscovery(ctx: AppContext, input: DiscoveryInput, onPro
   }
   const runs = orderedRuns();
   const cancelled = isCancelled();
-  const completed = runs.filter(run => run.status === 'SUCCEEDED' && !runDetails(run.id)?.notes_failed).length;
+  const completed = runs.filter(isComplete).length;
   const hasResults = touched.size > 0 || runs.some(run => run.status === 'SUCCEEDED' || run.posts_new > 0 || run.comments_scanned > 0);
   const status = cancelled ? 'cancelled' : completed === queries.length ? 'exhausted' : hasResults ? 'partial' : 'blocked';
   const retryable = !cancelled && blocked?.status !== 'REQUIRES_AUTH' && blocked?.status !== 'REQUIRES_REVIEW'

@@ -339,6 +339,81 @@ describe('independent Workers', () => {
     }
     ctx.db.close();
   });
+  for (const scenario of ['saved selection', 'legacy audit only', 'truncated audit'] as const) {
+    it(`recovers pre-v32 successful search runs with incomplete comment reads (${scenario})`, async () => {
+      const { ctx, account, worker } = setup();
+      const provider = SimulationXhsProvider.fromFile(ctx.clock);
+      ctx.xhs = provider;
+      const fixture = await provider.searchNotes('宝马 i3');
+      assert.ok(fixture.ok && fixture.data.length);
+      const fixtureNote = await provider.getNote(fixture.data[0]!);
+      assert.ok(fixtureNote.ok);
+      const count = scenario === 'truncated audit' ? 6 : 1;
+      const originalNotes = Array.from({ length: count + 1 }, (_, i) => ({
+        ...fixtureNote.data, platform_post_id: `legacy-note-${i}`, xsec_token: `legacy-token-${i}`,
+      }));
+      const byId = new Map(originalNotes.map(note => [note.platform_post_id, note]));
+      const queries = generateQueries(ctx, { dealer_id: account.dealer_id, goal: { type: 'lead_generation', models: ['i3'] } });
+      for (const query of queries.slice(1)) ctx.db.table('search_queries').update(query.id, { status: 'paused' });
+      let searches = 0;
+      const commentReads: string[] = [];
+      provider.searchNotes = async () => {
+        searches++;
+        return { ok: true, data: [...originalNotes, ...(searches > 1 ? [{ ...originalNotes[0]!, platform_post_id: 'new-result' }] : [])] };
+      };
+      provider.getNote = async ref => ({ ok: true, data: byId.get(ref.platform_post_id)! });
+      provider.getComments = async ref => {
+        commentReads.push(ref.platform_post_id);
+        return { ok: true, data: [] };
+      };
+      const task = createWorkerTask(ctx, worker.id, { action: 'discovery', account_id: account.id, request_key: 'pre-v32' }, 'operator');
+      await waitForWorkerTasks(ctx);
+      const original = ctx.db.table('worker_tasks').require(task.id);
+      assert.equal(original.status, 'SUCCEEDED');
+      const priorRun = ctx.db.table('search_runs').findOne({ workflow_run_id: original.workflow_run_id! })!;
+      const priorAudit = ctx.db.table('audit_events').findOne({ entity_id: priorRun.id, action: 'search_run.completed' })!;
+      const { failed_note_ids: _ids, ...legacy } = priorAudit.details;
+      const failedNotes = originalNotes.slice(0, Math.min(5, count));
+      ctx.db.table('audit_events').update(priorAudit.id, { details: {
+        ...legacy, notes_failed: count,
+        failures: failedNotes.map(note => ({ platform_post_id: note.platform_post_id, stage: 'comments', status: 'UNAVAILABLE', reason: 'timeout' })),
+      } });
+      if (scenario !== 'saved selection') {
+        ctx.db.run('DELETE FROM discovery_query_checkpoints WHERE workflow_run_id = ?', original.workflow_run_id!);
+      }
+      if (scenario === 'legacy audit only') {
+        // This legacy note had an ingest decision but no reusable reference scoped to this workflow.
+        const post = ctx.db.table('public_posts').findOne({ platform_post_id: failedNotes[0]!.platform_post_id })!;
+        ctx.db.table('public_posts').update(post.id, { first_search_run_id: null });
+      }
+      const step = ctx.db.table('workflow_steps').findOne({ run_id: original.workflow_run_id! })!;
+      ctx.db.table('workflow_steps').update(step.id, { status: 'FAILED' });
+      ctx.db.table('workflow_runs').update(original.workflow_run_id!, { status: 'FAILED' });
+      ctx.db.table('worker_tasks').update(task.id, { status: 'FAILED' });
+
+      commentReads.length = 0;
+      retryWorkerTask(ctx, task.id, 'operator');
+      await waitForWorkerTasks(ctx);
+      const retried = ctx.db.table('worker_tasks').require(task.id);
+      assert.equal(retried.workflow_run_id, original.workflow_run_id);
+      assert.deepEqual(commentReads.sort(), failedNotes.map(note => note.platform_post_id).sort());
+      assert.equal(searches, scenario === 'legacy audit only' ? 2 : 1);
+      if (scenario === 'truncated audit') {
+        assert.equal(retried.status, 'FAILED');
+        assert.match(retried.error!, /旧批次未保留完整.*新建任务/);
+        const { result } = retried.output.result_details as { result: DiscoveryResult };
+        assert.equal(result.batch.completed_queries, 0);
+        assert.equal(result.batch.retryable, false);
+        assert.equal(retryRecoverableWorkerTasks(ctx, true), 0);
+      } else {
+        assert.equal(retried.status, 'SUCCEEDED');
+        const { result } = (retried.output.outputs as { execute: { result: DiscoveryResult } }).execute;
+        assert.equal(result.batch.completed_queries, 1);
+        assert.equal(result.batch.status, 'exhausted');
+      }
+      ctx.db.close();
+    });
+  }
   it('stops automatic follow-up and records cancellation if interrupted during its provider check', async () => {
     const world = createWorld({ send_messages: true, receive_messages: true });
     const { ctx, dealerId, sim } = world;

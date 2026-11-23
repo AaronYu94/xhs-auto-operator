@@ -566,14 +566,14 @@ export async function processInboundMessage(ctx: AppContext, rawInput: InboundMe
   return result;
 }
 
-function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInput): InboundResult {
+function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInput, authorizedPoll = false): InboundResult {
   const input = inboundValidator(rawInput, 'input');
   if (input.provider_sequence && (!/^[1-9][0-9]{0,18}$/.test(input.provider_sequence) || BigInt(input.provider_sequence) > 9223372036854775807n || input.source !== 'provider' || !input.provider_message_id)) throw new ValidationError('input.provider_sequence', 'invalid verified sequence');
   const content = input.content.trim();
   if (!content) throw new ValidationError('input.content', 'expected non-empty text');
   const account = requireAccount(ctx, input.account_id);
-  // Persist feedback already received, even if the account lost its sales grant during the read.
-  if (ctx.workerScope || account.removed_at) requireAccountDuty(ctx, account.id, 'sales');
+  // Only an authorized inbox read can persist its in-flight response after grant revocation.
+  if (!authorizedPoll || ctx.workerScope || account.removed_at) requireAccountDuty(ctx, account.id, 'sales');
   const dealer = getDealer(ctx, account.dealer_id);
   const tz = dealer.settings.timezone;
   const actor = input.actor ?? (input.source === 'manual' ? 'operator:console' : AGENT_ACTOR);
@@ -845,6 +845,13 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
     return finish(ctx, conversation.id, message, lead.id, intents, null, actions, false);
   }
 
+  if (authorizedPoll && !hasSalesAuthorization(ctx, account.id)) {
+    if (conversation.status !== 'closed') setHandoff('账号缺少销售跟进职责，请人工处理这条私信');
+    recordDecision({ reply: null, reason: 'sales_authorization_revoked' }, 1);
+    refreshNextAction(ctx, lead.id);
+    return finish(ctx, conversation.id, message, lead.id, intents, null, actions, false);
+  }
+
   // Receiving fresh provider inbound establishes ownership before any dispatch, atomically with the message.
   // Existing assignments, historical/manual inbound, suppression and terminal leads are never claimed.
   if (ctx.automaticMessaging?.enabled && input.source === 'provider' && !assignment) {
@@ -1085,7 +1092,7 @@ export async function pollInbox(ctx: AppContext, accountId: string, options: { r
     });
     return { status: 'UNAVAILABLE', processed: 0, reason: inboxPollReason('read_failed') };
   }).then(async result => {
-    if (result.status === 'AVAILABLE' && ctx.automaticMessaging?.enabled) {
+    if (result.status === 'AVAILABLE' && ctx.automaticMessaging?.enabled && hasSalesAuthorization(ctx, accountId)) {
       await dispatchAutomaticMessages(ctx, accountId, 10, result.coverage?.checked_peer_ids);
     }
     return result;
@@ -1155,7 +1162,7 @@ async function pollInboxBatch(ctx: AppContext, account: XhsAccount): Promise<Inb
         history_after: m.timestamp_source === 'observed' ? m.history_after : undefined,
         provider_message_id: m.provider_message_id,
         source: 'provider',
-      }));
+      }, true));
       if (!out.duplicate) processed++;
       const observationAt = toIso(m.observed_at, 'inbox.observed_at') ?? sentAt;
       const at = Date.parse(observationAt) > ctx.clock.now().getTime() ? ctx.clock.iso() : observationAt;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolveKnownInboxPeers, resolvePriorityInboxPeers } from '../../../src/app/bootstrap.ts';
 import { it } from 'node:test';
+import { createWorker, updateWorker } from '../../../src/operator/workers.ts';
 import type { XhsProvider } from '../../../src/providers/xhs/types.ts';
 import { assignInboundReceiver, getActiveAssignment } from '../../../src/skills/acquisition/account-assignment/index.ts';
 import { automaticMessageEligibility, dispatchAutomaticMessages } from '../../../src/skills/sales/automatic-messages.ts';
@@ -78,6 +79,63 @@ it('claims once across an unseeded inbox batch and overlap, dispatching only its
   assert.equal(w.sim.sentMessages().length, 1);
 });
 
+it('requires current sales authorization for manual intake and preserves an already-authorized inbox response', async () => {
+  const w = setup();
+  const worker = createWorker(w.ctx, w.dealerId, {
+    name: '接收私信', instructions: '', status: 'active', account_ids: [w.accountId], duties: ['sales'],
+  }, 'operator:test');
+  const lead = seedSignalLead(w, { user: w.input.platform_user_id, owner: 'xhs-hz-sales-wang' });
+  const enteredRead = Promise.withResolvers<void>();
+  const releaseRead = Promise.withResolvers<void>();
+  let reads = 0;
+  let submissions = 0;
+  wrap(w, {
+    listInboundMessages: async () => {
+      reads++;
+      enteredRead.resolve();
+      await releaseRead.promise;
+      return { ok: true, data: [{
+        account_id: w.accountId, from_user_id: w.input.platform_user_id, from_nickname: null,
+        provider_message_id: w.input.provider_message_id, content: QUESTION, sent_at: w.ctx.clock.iso(),
+      }] };
+    },
+    sendMessage: async (accountId, user, content) => {
+      submissions++;
+      return w.sim.sendMessage(accountId, user, content);
+    },
+  });
+  const polling = pollInbox(w.ctx, w.accountId);
+  await enteredRead.promise;
+  try {
+    updateWorker(w.ctx, worker.id, { duties: ['discovery'] }, 'operator:test');
+    const counts = () => [
+      w.ctx.db.table('leads').count(), w.ctx.db.table('lead_signals').count(),
+      w.ctx.db.table('conversations').count(), w.ctx.db.table('conversation_messages').count(),
+      w.ctx.db.table('agent_decisions').count(), w.ctx.db.table('audit_events').count(),
+    ];
+    const before = counts();
+    const originalLead = w.ctx.db.table('leads').require(lead.id);
+    await assert.rejects(processInboundMessage(w.ctx, {
+      ...w.input, source: 'manual', content: '我的微信是 customer_wx。',
+    }), { code: 'account_duty_required' });
+    await assert.rejects(processInboundMessage(w.ctx, w.input), { code: 'account_duty_required' });
+    assert.deepEqual(counts(), before);
+    assert.deepEqual(w.ctx.db.table('leads').require(lead.id), originalLead);
+  } finally {
+    releaseRead.resolve();
+  }
+  const poll = await polling;
+  assert.equal(poll.status, 'AVAILABLE');
+  assert.equal(poll.processed, 1);
+  assert.equal(w.ctx.db.table('conversation_messages').count({ direction: 'inbound' }), 1);
+  assert.equal(w.ctx.db.table('conversation_messages').findOne({ direction: 'inbound' })!.provider_message_id, w.input.provider_message_id);
+  assert.equal((await pollInbox(w.ctx, w.accountId)).status, 'UNAVAILABLE');
+  assert.equal(reads, 1);
+  assert.equal(w.ctx.db.table('conversation_messages').count({ direction: 'outbound' }), 0);
+  assert.equal(submissions, 0);
+  w.ctx.db.close();
+});
+
 it('keeps one receiver under overlapping first inbound and hands the competing receiver off', async () => {
   const w = setup();
   const [first, second] = await Promise.all([
@@ -147,7 +205,7 @@ it('retains DNC, refusal, closed lead/conversation, sales duty, active account a
       status: 'closed', slots: {}, ai_turns: 0, needs_human: false, handoff_reason: null, last_message_at: w.ctx.clock.iso(),
       created_at: w.ctx.clock.iso(), updated_at: w.ctx.clock.iso() });
     const call = processInboundMessage(w.ctx, { ...w.input, ...(scenario === 'refusal' ? { content: '别再联系我了，不感兴趣' } : {}) });
-    if (scenario === 'removed') await assert.rejects(call);
+    if (scenario === 'removed' || scenario === 'duty') await assert.rejects(call, { code: 'account_duty_required' });
     else await call;
     assert.equal(getActiveAssignment(w.ctx, lead.id), undefined, scenario);
     assert.equal(w.sim.sentMessages().length, 0, scenario);

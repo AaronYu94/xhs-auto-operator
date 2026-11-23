@@ -790,6 +790,8 @@ export const skill
 Discovery reports an exhausted, partial, blocked or cancelled batch and records selected, attempted and fully
 completed query counts. Exhaustion describes the selected batch. Empty search results can be complete.
 Failed note or comment reads leave coverage incomplete even when the provider returned search results.
+On retry, historical successful rows with failed reads use the recorded failed-note IDs or legacy audit examples.
+When the remaining original coverage cannot be recovered, the batch reports incomplete coverage and stops automatic retries once recoverable reads finish.
 ### C2 · `src/skills/sales/outreach/index.ts`, `src/skills/sales/follow-up/index.ts`
 ```ts
 export async function prepareOutreach(ctx, leadId: string, opts?: {kind?: OutreachKind; actor?: string}): Promise<Outreach>
@@ -819,6 +821,10 @@ export function confirmAppointment(ctx, appointmentId: string, actor: string, sc
 export function markVisited(ctx, appointmentId: string, actor: string): Appointment
 export function markNoShow(ctx, appointmentId: string, actor: string): Appointment
 ```
+Public inbound intake checks current sales authorization. When an authorized inbox read completes after its sales
+grant is revoked, the response still records inbound evidence and applies contact or refusal handling. New
+qualification, appointments, reply drafts and automatic sends require current authorization.
+
 ### C4 · content production
 ```ts
 export async function generatePost(ctx, postId: string): Promise<Post>                 // PLANNED → DRAFTED
