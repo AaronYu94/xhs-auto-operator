@@ -213,16 +213,26 @@ async function refineWithLlm(
 export interface PrepareOutreachOptions {
   kind?: OutreachKind;
   actor?: string;
-  deferAutomaticDispatch?: boolean;
-  reuseFirstTouch?: boolean;
-  assertAuthorized?: () => void;
 }
 
-export function findFirstTouch(ctx: AppContext, leadId: string): Outreach | undefined {
-  const row = ctx.db.get(`SELECT * FROM outreach WHERE lead_id = ? AND kind = 'first_touch' AND status <> 'CANCELLED'
-    ORDER BY CASE WHEN status IN ('SENT', 'SENT_MANUALLY') THEN 0 WHEN status IN ('DRAFT', 'READY_FOR_REVIEW', 'APPROVED') THEN 1 ELSE 2 END,
-    created_at DESC, id DESC LIMIT 1`, leadId);
-  return row ? ctx.db.table('outreach').decode(row) : undefined;
+function reusableFirstTouch(ctx: AppContext, leadId: string): Outreach | undefined {
+  const touches = ctx.db.table('outreach');
+  const unresolved = ctx.db.get(`SELECT * FROM outreach WHERE lead_id = ? AND blocked_reason LIKE ? LIMIT 1`,
+    leadId, `%${DM_SEND_UNKNOWN_MARK}%`);
+  if (unresolved) requireKnownOutcome(touches.decode(unresolved));
+  const receipt = touches.query("lead_id = ? AND (provider_message_id IS NOT NULL OR sent_at IS NOT NULL OR status IN ('SENT', 'SENT_MANUALLY'))", [leadId], { limit: 1 })[0];
+  if (receipt) return receipt;
+  return touches.findOne({ lead_id: leadId, kind: 'first_touch', status: [...PENDING_STATUSES] }, { orderBy: 'created_at DESC, id DESC' });
+}
+
+/** Explicit first touch rechecks prior receipts and reports whether its transaction created a new record. */
+export function prepareFirstTouch(ctx: AppContext, leadId: string, actor: string, assertAuthorized?: () => void): Promise<PreparedOutreach> {
+  return prepareOutreachResult(ctx, leadId, { actor }, { assertAuthorized });
+}
+
+interface PreparedOutreach {
+  outreach: Outreach;
+  created: boolean;
 }
 
 /**
@@ -231,6 +241,12 @@ export function findFirstTouch(ctx: AppContext, leadId: string): Outreach | unde
  * same kind from the same account is returned unchanged.
  */
 export async function prepareOutreach(ctx: AppContext, leadId: string, opts: PrepareOutreachOptions = {}): Promise<Outreach> {
+  return (await prepareOutreachResult(ctx, leadId, opts)).outreach;
+}
+
+async function prepareOutreachResult(
+  ctx: AppContext, leadId: string, opts: PrepareOutreachOptions, firstTouch?: { assertAuthorized?: () => void },
+): Promise<PreparedOutreach> {
   const kind = opts.kind ?? 'first_touch';
   if (!(OUTREACH_KINDS as readonly string[]).includes(kind)) throw new ValidationError('kind', `expected ${OUTREACH_KINDS.join('|')}`);
   const actor = opts.actor?.trim() || OUTREACH_ACTOR;
@@ -242,16 +258,16 @@ export async function prepareOutreach(ctx: AppContext, leadId: string, opts: Pre
 
   const account = requireAccount(ctx, assignment.account_id);
   requireAccountDuty(ctx, account.id, 'sales');
-  if (opts.reuseFirstTouch && kind === 'first_touch') {
-    const existing = findFirstTouch(ctx, lead.id);
-    if (existing) return existing;
+  if (firstTouch) {
+    const existing = reusableFirstTouch(ctx, lead.id);
+    if (existing) return { outreach: existing, created: false };
   }
   const pending = ctx.db
     .table('outreach')
     .findOne({ lead_id: lead.id, account_id: account.id, kind, status: [...PENDING_STATUSES] }, { orderBy: 'created_at DESC' });
   if (pending) {
-    if (ctx.automaticMessaging?.enabled && !opts.deferAutomaticDispatch) await dispatchAutomaticMessages(ctx, account.id);
-    return requireOutreach(ctx, pending.id);
+    if (ctx.automaticMessaging?.enabled && !firstTouch) await dispatchAutomaticMessages(ctx, account.id);
+    return { outreach: requireOutreach(ctx, pending.id), created: false };
   }
 
   const dealer = getDealer(ctx, account.dealer_id);
@@ -287,11 +303,21 @@ export async function prepareOutreach(ctx: AppContext, leadId: string, opts: Pre
   const now = ctx.clock.iso();
 
   const row = ctx.db.tx(() => {
-    opts.assertAuthorized?.();
+    firstTouch?.assertAuthorized?.();
     requireAccountDuty(ctx, account.id, 'sales');
-    if (opts.reuseFirstTouch && kind === 'first_touch') {
-      const existing = findFirstTouch(ctx, lead.id);
-      if (existing) return existing;
+    if (firstTouch) {
+      const existing = reusableFirstTouch(ctx, lead.id);
+      if (existing) return { outreach: existing, created: false };
+      if (getActiveAssignment(ctx, lead.id)?.id !== assignment.id) {
+        throw new PolicyError('outreach_changed', '负责账号已发生变化，请重新开始跟进');
+      }
+      if (ctx.db.table('conversations').findOne({ lead_id: lead.id })) {
+        throw new PolicyError('outreach_conversation_exists', '已有对话，请在对话中跟进');
+      }
+      if (status === 'BLOCKED') {
+        const sameBlock = ctx.db.table('outreach').findOne({ assignment_id: assignment.id, kind, status, blocked_reason: blockingReason(guards) });
+        if (sameBlock) return { outreach: sameBlock, created: false };
+      }
     }
     const base: Outreach = {
       id: newId('out'),
@@ -369,12 +395,12 @@ export async function prepareOutreach(ctx: AppContext, leadId: string, opts: Pre
     if (inserted.status === 'READY_FOR_REVIEW' || inserted.status === 'APPROVED') {
       advanceLead(ctx, lead.id, 'OUTREACH_READY', inserted.status === 'APPROVED' ? '私信已生成，已通过审核' : '私信已生成，等人审核', actor);
     }
-    return inserted;
+    return { outreach: inserted, created: true };
   });
 
-  refreshNextAction(ctx, lead.id);
-  if (ctx.automaticMessaging?.enabled && !opts.deferAutomaticDispatch) await dispatchAutomaticMessages(ctx, account.id);
-  return requireOutreach(ctx, row.id);
+  if (row.created) refreshNextAction(ctx, lead.id);
+  if (ctx.automaticMessaging?.enabled && !firstTouch) await dispatchAutomaticMessages(ctx, account.id);
+  return { ...row, outreach: requireOutreach(ctx, row.outreach.id) };
 }
 
 /**

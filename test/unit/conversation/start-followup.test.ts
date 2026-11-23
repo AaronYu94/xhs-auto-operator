@@ -6,6 +6,7 @@ import { registerSalesRoutes } from '../../../src/server/api/sales.ts';
 import { Router, type RequestContext } from '../../../src/server/http.ts';
 import type { ServerOptions, ServerRuntime } from '../../../src/server/runtime.ts';
 import { DM_SEND_UNKNOWN_MARK } from '../../../src/providers/xhs/dm-send.ts';
+import { pollInbox, processInboundMessage } from '../../../src/skills/sales/conversation/index.ts';
 import { getActiveAssignment } from '../../../src/skills/acquisition/account-assignment/index.ts';
 import { automaticMessageEligibility, dispatchAutomaticMessages } from '../../../src/skills/sales/automatic-messages.ts';
 import { prepareWorkerDiscoveryFollowup, startFollowup } from '../../../src/skills/sales/start-followup.ts';
@@ -51,7 +52,8 @@ it('prepares one same-dealer first touch on concurrent start, leaving delivery t
     createWorker(ctx, dealerId, { name: '销售', status: 'active', duties: ['sales'], account_ids: [accountId] }, 'operator:test');
     const lead = seedSignalLead(w, { user: 'fresh-explicit-start', stage: 'QUALIFIED' });
     const first = await Promise.all([startFollowup(ctx, lead.id, 'operator:test'), startFollowup(ctx, lead.id, 'operator:test')]);
-    assert.ok(first.every(result => result.has_thread && result.status !== 'blocked'));
+    assert.ok(first.every(result => result.has_thread));
+    assert.deepEqual(first.map(result => result.status).sort(), ['existing', 'started']);
     assert.equal(getActiveAssignment(ctx, lead.id)?.account_id, accountId);
     assert.equal(ctx.db.table('outreach').count({ lead_id: lead.id }), 1);
     assert.equal(w.sim.sentMessages().length, 0);
@@ -147,5 +149,45 @@ it('reports the persisted owner when first-touch preparation is blocked after as
     });
     assert.equal(getActiveAssignment(ctx, lead.id)?.account_id, accountId);
     assert.equal(ctx.db.table('outreach').count({ lead_id: lead.id }), 0);
+  } finally { ctx.db.close(); }
+});
+
+it('revalidates a blocked first touch and prepares again after a confirmed non-send', async () => {
+  const w = setup();
+  const { ctx, accountId, dealerId } = w;
+  try {
+    createWorker(ctx, dealerId, { name: '销售', status: 'active', duties: ['sales'], account_ids: [accountId] }, 'operator:test');
+    const lead = seedSignalLead(w, { user: 'recover-first-touch', stage: 'QUALIFIED' });
+    ctx.db.table('leads').update(lead.id, { evidence: [{ code: 'not_interested', label: '拒绝跟进', quote: '不用' }] });
+    assert.equal((await startFollowup(ctx, lead.id, 'operator:test')).status, 'blocked');
+    assert.equal((await startFollowup(ctx, lead.id, 'operator:test')).status, 'blocked');
+    assert.equal(ctx.db.table('outreach').count({ lead_id: lead.id }), 1);
+    ctx.db.table('leads').update(lead.id, { evidence: [] });
+    assert.equal((await startFollowup(ctx, lead.id, 'operator:test')).status, 'started');
+    const pending = ctx.db.table('outreach').findOne({ lead_id: lead.id, status: 'READY_FOR_REVIEW' })!;
+    ctx.db.table('outreach').update(pending.id, { status: 'FAILED', blocked_reason: '平台已拒绝提交' });
+    const retry = await Promise.all([startFollowup(ctx, lead.id, 'operator:test'), startFollowup(ctx, lead.id, 'operator:test')]);
+    assert.deepEqual(retry.map(result => result.status).sort(), ['existing', 'started']);
+    assert.equal(ctx.db.table('outreach').count({ lead_id: lead.id }), 3);
+    assert.equal(ctx.db.table('outreach').count({ lead_id: lead.id, status: 'READY_FOR_REVIEW' }), 1);
+  } finally { ctx.db.close(); }
+});
+
+it('requires explicit sales authorization to read the private inbox even in manual mode', async () => {
+  const w = setup();
+  const { ctx, accountId, dealerId } = w;
+  try {
+    ctx.automaticMessaging!.enabled = false;
+    let reads = 0;
+    ctx.xhs.listInboundMessages = async () => { reads++; return { ok: true, data: [] }; };
+    assert.equal((await pollInbox(ctx, accountId)).status, 'UNAVAILABLE');
+    assert.equal(reads, 0);
+    const manual = await processInboundMessage(ctx, {
+      account_id: accountId, source: 'manual', platform_user_id: 'manual-existing', content: '宝马i3价格多少？',
+    });
+    assert.ok(manual.conversation.id);
+    createWorker(ctx, dealerId, { name: '销售', status: 'active', duties: ['sales'], account_ids: [accountId] }, 'operator:test');
+    assert.equal((await pollInbox(ctx, accountId)).status, 'AVAILABLE');
+    assert.equal(reads, 1);
   } finally { ctx.db.close(); }
 });

@@ -41,6 +41,7 @@ function setup() {
   const hz = dealerIdByKey(summary, 'hz-bmw');
   const wang = accountIdByPlatformId(summary, 'xhs-hz-sales-wang');
   const li = accountIdByPlatformId(summary, 'xhs-hz-sales-li');
+  ctx.db.table('xhs_accounts').update(wang, { duties: ['sales'] });
   const internalToPlatform = Object.fromEntries(Object.entries(summary.account_ids).map(([p, i]) => [i, p]));
   return { ctx, summary, hz, wang, li, internalToPlatform };
 }

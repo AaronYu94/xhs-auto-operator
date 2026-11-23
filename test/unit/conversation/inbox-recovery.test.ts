@@ -19,6 +19,7 @@ function setup() {
   const fixture = loadDealerFixture(ctx);
   const account = accountIdByPlatformId(fixture, 'xhs-hz-sales-wang');
   const other = accountIdByPlatformId(fixture, 'xhs-hz-sales-li');
+  for (const id of [account, other]) ctx.db.table('xhs_accounts').update(id, { duties: ['sales'] });
   const since: (string | null)[] = [];
   let inbox: XhsInboundMessage[] = [];
   let sends = 0;

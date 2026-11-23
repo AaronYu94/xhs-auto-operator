@@ -1064,7 +1064,7 @@ const activeInboxPolls = new WeakMap<AppContext['db'], Map<string, Promise<Inbox
 
 export async function pollInbox(ctx: AppContext, accountId: string, options: { respectBackoff?: boolean } = {}): Promise<InboxPollResult> {
   const account = requireAccount(ctx, accountId);
-  if (ctx.workerScope || account.status !== 'active' || !hasSalesAuthorization(ctx, accountId, Boolean(ctx.automaticMessaging?.enabled))) {
+  if (ctx.workerScope || account.status !== 'active' || !hasSalesAuthorization(ctx, accountId)) {
     return { status: 'UNAVAILABLE', processed: 0, reason: '账号未启用或缺少销售跟进职责' };
   }
   let polls = activeInboxPolls.get(ctx.db);

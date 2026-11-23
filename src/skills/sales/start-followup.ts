@@ -6,7 +6,7 @@ import { assignLead } from '../acquisition/account-assignment/index.ts';
 import { effectiveOutreachPolicy } from '../operations/account-brain/index.ts';
 import { isSuppressed, STAGE_INDEX } from '../operations/crm/index.ts';
 import { automaticMessageEligibility, automaticOutreachHistoryReason, initializeAutomaticMessaging } from './automatic-messages.ts';
-import { findFirstTouch, prepareOutreach } from './outreach/index.ts';
+import { prepareFirstTouch } from './outreach/index.ts';
 
 interface StartFollowupResult {
   status: 'started' | 'existing' | 'blocked';
@@ -17,7 +17,6 @@ interface StartFollowupResult {
 export async function startFollowup(ctx: AppContext, leadId: string, actor: string, assertAuthorized?: () => void): Promise<StartFollowupResult> {
   const lead = ctx.db.table('leads').require(leadId);
   const conversation = ctx.db.table('conversations').findOne({ lead_id: lead.id });
-  const firstTouch = findFirstTouch(ctx, lead.id);
   const outreachHistory = ctx.db.get(`SELECT 1 FROM outreach WHERE lead_id = ? AND status <> 'CANCELLED' LIMIT 1`, lead.id);
   const hasThread = Boolean(conversation || (!lead.suppressed && outreachHistory));
   const blocked = (reason: string, has_thread = hasThread): StartFollowupResult => ({ status: 'blocked', has_thread, reason });
@@ -55,18 +54,20 @@ export async function startFollowup(ctx: AppContext, leadId: string, actor: stri
   if (ctx.automaticMessaging?.enabled && lead.score < policy.auto_send_min_score) return blocked('线索分数未达到自动触达要求');
 
   try {
-    const outreach = firstTouch ?? await prepareOutreach(ctx, lead.id, {
-      actor, reuseFirstTouch: true, deferAutomaticDispatch: true, assertAuthorized,
-    });
+    const { outreach, created } = await prepareFirstTouch(ctx, lead.id, actor, assertAuthorized);
+    if (outreach.provider_message_id || outreach.sent_at || ['SENT', 'SENT_MANUALLY'].includes(outreach.status)) {
+      return { status: 'existing', has_thread: true, reason: null };
+    }
     if (['BLOCKED', 'FAILED'].includes(outreach.status)) return blocked(outreach.blocked_reason || '当前私信未能发送', true);
     if (ctx.automaticMessaging?.enabled) {
       const eligibility = automaticMessageEligibility(ctx, { kind: 'outreach', id: outreach.id });
       if (['excluded', 'handed_off', 'disabled'].includes(eligibility.status)) return blocked(eligibility.reason, true);
-      return { status: firstTouch ? 'existing' : 'started', has_thread: true, reason: eligibility.status === 'sent' ? null : eligibility.reason };
+      return { status: created ? 'started' : 'existing', has_thread: true, reason: eligibility.status === 'sent' ? null : eligibility.reason };
     }
-    return { status: firstTouch ? 'existing' : 'started', has_thread: true, reason: '私信已准备，待人工审核与发送' };
+    return { status: created ? 'started' : 'existing', has_thread: true, reason: '私信已准备，待人工审核与发送' };
   } catch (error) {
     if (!(error instanceof PolicyError)) throw error;
+    if (error.code === 'outreach_conversation_exists') return { status: 'existing', has_thread: true, reason: null };
     return blocked(error.message);
   }
 }
