@@ -18,7 +18,8 @@ export async function startFollowup(ctx: AppContext, leadId: string, actor: stri
   const lead = ctx.db.table('leads').require(leadId);
   const conversation = ctx.db.table('conversations').findOne({ lead_id: lead.id });
   const firstTouch = findFirstTouch(ctx, lead.id);
-  const hasThread = Boolean(conversation || (!lead.suppressed && firstTouch));
+  const outreachHistory = ctx.db.get(`SELECT 1 FROM outreach WHERE lead_id = ? AND status <> 'CANCELLED' LIMIT 1`, lead.id);
+  const hasThread = Boolean(conversation || (!lead.suppressed && outreachHistory));
   const blocked = (reason: string, has_thread = hasThread): StartFollowupResult => ({ status: 'blocked', has_thread, reason });
   if (ctx.workerScope) return blocked('该任务不能启动私信跟进');
   if (lead.suppressed || isSuppressed(ctx, lead.platform_user_id, lead.platform)) return blocked('客户已设为勿扰，不能开始跟进');
@@ -28,7 +29,8 @@ export async function startFollowup(ctx: AppContext, leadId: string, actor: stri
     'SELECT blocked_reason FROM outreach WHERE lead_id = ? AND blocked_reason LIKE ? LIMIT 1', lead.id, `%${DM_SEND_UNKNOWN_MARK}%`,
   );
   if (unresolved) return blocked(unresolved.blocked_reason === DM_SEND_IN_PROGRESS_MARK ? '正在提交私信，请等待结果' : '发送结果待核实，请先查看对话');
-  if (conversation || firstTouch?.status === 'SENT' || firstTouch?.status === 'SENT_MANUALLY') {
+  const sent = ctx.db.table('outreach').findOne({ lead_id: lead.id, status: ['SENT', 'SENT_MANUALLY'] });
+  if (conversation || sent) {
     return { status: 'existing', has_thread: true, reason: null };
   }
   if (lead.contact.phone || lead.contact.wechat) return blocked('已有客户联系方式，请使用现有记录跟进');
