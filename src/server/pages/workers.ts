@@ -26,7 +26,14 @@ export function workersPage(env: PageEnv, rc: RequestContext): Reply {
   const posts = ctx.db.table('posts').findMany({}).filter(p => p.dealer_id === dealer.id && ['PLANNED', 'DRAFTED', 'CHANGES_REQUIRED'].includes(p.status)).map(p => ({ id: p.id, account_id: p.account_id, name: p.title || p.angle || p.topic }));
   const leads = ctx.db.table('leads').findMany({}).filter(l => l.dealer_id === dealer.id && !l.suppressed && l.stage !== 'LOST').map(l => ({ id: l.id, name: l.username, account_id: assignments.find(a => a.lead_id === l.id)?.account_id ?? null }));
   const historyView = queryString(rc.query, 'view') === 'history';
-  const config = { historyView, timezone: dealerTz(dealer), dealer_id: dealer.id, worker: selected, accounts: accountOptions, duties: DUTY_CATALOG, actions: WORKER_ACTIONS, posts, leads };
+  const duties = DUTY_CATALOG.map(duty => ({
+    id: duty.id,
+    name: duty.name,
+    description: duty.id === 'sales'
+      ? '启用分工后，可使用所选账号评估需求、收取客户回复。门店开启自动跟进后，也可使用这些账号发送符合门店规则的私信。'
+      : WORKER_ACTIONS.filter(action => action.duty === duty.id).map(action => action.label).join(' · '),
+  }));
+  const config = { historyView, timezone: dealerTz(dealer), dealer_id: dealer.id, worker: selected, accounts: accountOptions, duties, actions: WORKER_ACTIONS, posts, leads };
   const url = (id: string) => href(`/workers/${encodeURIComponent(id)}`, { dealer: dealer.id });
   const salesAccounts = accounts.filter(a => a.status === 'active' && hasSalesAuthorization(ctx, a.id));
   const salesSettings = `<section id="sales-authorization" class="sales-authorization" aria-labelledby="sales-authorization-title"><div class="row"><h2 id="sales-authorization-title">销售跟进授权</h2>${hint('选择或新建一个分工，在「编辑与授权」中勾选「销售跟进」与负责账号，然后启用该分工。账号登录和发送条件会在执行时检查。')}</div><p class="small muted">${salesAccounts.length ? `已授权 ${salesAccounts.length} 个账号` : '尚无账号可以执行销售跟进'}</p></section>`;

@@ -81,7 +81,10 @@ describe('Workers console', () => {
       const accountPanel = () => render(ctx, dealerId, undefined, true).split(`id="account-${account.id}"`)[1]!.split('</article>')[0]!;
       assert.match(accountPanel(), /销售跟进已授权/);
       assert.match(accountPanel(), /#sales-authorization">管理销售授权/);
-      assert.match(render(ctx, dealerId, worker.id), /销售跟进已授权/);
+      const settings = render(ctx, dealerId, worker.id);
+      assert.match(settings, /销售跟进已授权/);
+      const sales = config(settings).duties.find((duty: { id: string }) => duty.id === 'sales');
+      assert.match(sales.description, /启用分工后.*收取客户回复.*自动跟进.*私信/);
       updateWorker(ctx, worker.id, { status: 'paused' }, 'test');
       assert.match(accountPanel(), /销售跟进未授权/);
       assert.doesNotMatch(render(ctx, dealerId, worker.id), /销售跟进已授权/);

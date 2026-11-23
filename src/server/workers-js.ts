@@ -33,7 +33,7 @@ export const WORKERS_JS = String.raw`
     if(mode!=='fork'){
       instructions=field(m.form,'工作说明（选填）','textarea',source?.instructions||'');instructions.maxLength=8000;
       m.form.append(el('p','说明供可用的模型参考；任务仍遵循现有技能规则与事实校验。','small muted'));
-      readDuties=checks(m.form,'职责',config.duties.map(d=>({id:d.id,name:d.name,description:config.actions.filter(a=>a.duty===d.id).map(a=>a.label).join(' · ')})),source?.duties||[]);
+      readDuties=checks(m.form,'职责',config.duties,source?.duties||[]);
     }else m.form.append(el('p','复制职责与工作说明。副本保持暂停，拥有独立任务与历史记录；账号只是共享授权，不复制登录态。','small muted'));
     const existing=mode==='edit'?source.account_ids:[],available=config.accounts.filter(a=>a.available||existing.includes(a.id));
     for(const id of existing)if(!available.some(a=>a.id===id))available.push({id,name:'已移除的账号',available:false});
@@ -58,7 +58,7 @@ export const WORKERS_JS = String.raw`
     const target=field(m.form,'任务目标','select'),targetLabel=target.parentElement;
     const guidance=el('p',null,'small muted');m.form.append(guidance);
     const instructions=field(m.form,'本次说明（选填）','textarea');instructions.maxLength=8000;
-    m.form.append(el('p','任务仅执行所选技能，不发送消息或发布笔记。说明供可用模型参考。','small muted'));
+    m.form.append(el('p','本次说明供模型参考。客户跟进按销售授权与门店规则执行。','small muted'));
     const {error,submit}=submitControls(m,'执行任务');let requestKey=null,requestBody=null;
     const sync=()=>{const a=actions.find(a=>a.id===action.value);target.replaceChildren();targetLabel.hidden=!a?.input_label;target.required=Boolean(a?.input_label);
       if(a?.input_label){targetLabel.firstChild.textContent=a.input_label;const items=a.id==='draft'?config.posts.filter(p=>p.account_id===account.value):config.leads.filter(l=>!l.account_id||l.account_id===account.value);items.forEach(item=>target.append(new Option(item.name,item.id)));guidance.textContent=items.length?'':a.id==='draft'?'该账号没有可起草的内容，请先在「内容」中创建计划。':'该账号没有可评估的门店客户。';}else guidance.textContent='';
