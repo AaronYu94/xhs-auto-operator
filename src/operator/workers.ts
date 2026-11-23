@@ -309,8 +309,15 @@ async function executeTask(ctx: AppContext, id: string): Promise<void> {
         const discovery = result as Awaited<ReturnType<typeof runDiscovery>>;
         if (discovery.cancelled) throw new WorkflowStepCancelled(outcome);
         if (discovery.batch.status === 'exhausted' || discovery.batch.status === 'partial') {
-          outcome.followup = await prepareWorkerDiscoveryFollowup(ctx, worker.dealer_id, sc.run.id, () => scoped.workerScope!.assert());
-          scoped.workerScope!.assert();
+          const checkFollowup = () => {
+            if (sc.isCancellationRequested()) {
+              outcome!.result = { ...discovery, cancelled: true, batch: { ...discovery.batch, status: 'cancelled', retryable: false } };
+              throw new WorkflowStepCancelled(outcome!);
+            }
+            scoped.workerScope!.assert();
+          };
+          outcome.followup = await prepareWorkerDiscoveryFollowup(ctx, worker.dealer_id, sc.run.id, checkFollowup);
+          checkFollowup();
         }
         if (discovery.batch.status !== 'exhausted') {
           blockedReason = discovery.blocked?.reason ?? discovery.runs.find(r => r.error)?.error ?? '本批搜索未完成';

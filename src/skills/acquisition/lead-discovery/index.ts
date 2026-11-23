@@ -567,6 +567,7 @@ export async function ingestPublicContent(ctx: AppContext, input: IngestInput, i
     const noteActors = emptyActorCounts();
     const rejectedSamples: Evidence[] = [];
     const noteLeads = new Set<string>();
+    const noteUsers = new Set<string>();
     let noteSignals = 0;
     let noteBelow = 0;
     const noteScreen = { stale: 0, candidates: 0, buyers: 0, rejected: {} as Record<string, number>, unscreened: 0, out_of_area: 0, failures: [] as string[] };
@@ -588,6 +589,7 @@ export async function ingestPublicContent(ctx: AppContext, input: IngestInput, i
         continue;
       }
       users.add(uid);
+      if (ctx.workerScope) noteUsers.add(uid);
 
       if (!item.prefilter.passed) {
         summary.prefilter_rejected++;
@@ -754,6 +756,7 @@ export async function ingestPublicContent(ctx: AppContext, input: IngestInput, i
         below_candidate: noteBelow,
         signals_created: noteSignals,
         lead_ids: [...noteLeads],
+        ...(ctx.workerScope ? { evaluated_user_ids: [...noteUsers] } : {}),
         screen: { by: summary.screened_by, target_area: areaLabel(area), ...noteScreen, unstarted: screen?.unstarted ?? 0 },
       },
       confidence: 1,
@@ -970,27 +973,6 @@ async function executeSearchQuery(
       throw err;
     }
   };
-  let search = await read(() => provider.searchNotes(query.text, searchOpts, discoveryAccount));
-  if (!search || isCancelled()) return stop();
-  // A retryable search failure is usually the search page not being ready (filter panel, slow render): reading is safe
-  // to repeat, so one more attempt before the query counts as failed.
-  if (!search.ok && search.status === 'UNAVAILABLE' && search.retryable === true) {
-    search = await read(() => provider.searchNotes(query.text, searchOpts, discoveryAccount));
-    if (!search || isCancelled()) return stop();
-  }
-  if (!search.ok) {
-    const status = failureStatus(search.status);
-    const reason = `${search.status}: ${search.reason}`;
-    // The capability check just passed and the provider re-verifies the login after a failed read, so a retryable
-    // UNAVAILABLE here is a transient tool failure (timeout) of this query, not an unreachable or logged-out instance.
-    const transient = search.status === 'UNAVAILABLE' && search.retryable === true;
-    const blocking = !transient && (search.status === 'UNAVAILABLE' || search.status === 'REQUIRES_AUTH');
-    const done = finish({ status: blocking ? 'UNAVAILABLE' : 'FAILED', error: reason }, { stage: 'search', retryable: search.retryable === true });
-    return { run: done, lead_ids: [], block: blocking ? { status, reason } : null, transient };
-  }
-
-  const selection = selectNotesToRead(search.data, maxPosts);
-  const found = selection.notes;
   const pending = ctx.runId ? ctx.db.all<{ note: string }>(
     `SELECT p.note FROM discovery_pending_notes p JOIN search_runs r ON r.id = p.search_run_id
      WHERE p.workflow_run_id = ? AND p.query_id = ? AND r.dealer_id = ? AND r.data_mode = ? ORDER BY p.rowid`,
@@ -998,6 +980,53 @@ async function executeSearchQuery(
   ) : [];
   const collected = pending.map(({ note }) => JSON.parse(note) as IngestNote);
   const pendingIds = new Set(collected.map(note => note.platform_post_id));
+  type SelectedNote = Pick<XhsNoteSummary, 'platform_post_id' | 'xsec_token' | 'url'>;
+  type SavedSelection = { notes: SelectedNote[]; read_ids: string[]; search_results: number; skipped_seller: number };
+  const workerRunId = ctx.workerScope ? ctx.runId : null;
+  const saved = workerRunId ? ctx.db.get<{ selection: string }>(
+    'SELECT selection FROM discovery_query_checkpoints WHERE workflow_run_id = ? AND query_id = ? AND data_mode = ?',
+    workerRunId, query.id, mode,
+  ) : undefined;
+  const evidenceForQuery = () => workerRunId ? ctx.db.all<{ inputs: string; output: string }>(
+    `SELECT d.inputs, d.output FROM search_runs r JOIN agent_decisions d
+       ON json_extract(d.inputs, '$.search_run_id') = r.id AND d.decision_type = 'lead_prefilter'
+     WHERE r.workflow_run_id = ? AND r.query_id = ? AND r.dealer_id = ? AND r.data_mode = ?
+     ORDER BY d.rowid`, workerRunId, query.id, dealer.id, mode,
+  ) : [];
+  let selection: SavedSelection;
+  let searchFailure: { reason: string; block: Omit<DiscoveryBlock, 'query_id'> | null; transient: boolean } | null = null;
+  if (saved) {
+    selection = JSON.parse(saved.selection) as SavedSelection;
+  } else {
+    let search = await read(() => provider.searchNotes(query.text, searchOpts, discoveryAccount));
+    if (!search || isCancelled()) return stop();
+    if (!search.ok && search.status === 'UNAVAILABLE' && search.retryable === true) {
+      search = await read(() => provider.searchNotes(query.text, searchOpts, discoveryAccount));
+      if (!search || isCancelled()) return stop();
+    }
+    if (!search.ok) {
+      const reason = `${search.status}: ${search.reason}`;
+      const transient = search.status === 'UNAVAILABLE' && search.retryable === true;
+      const blocking = !transient && (search.status === 'UNAVAILABLE' || search.status === 'REQUIRES_AUTH');
+      searchFailure = { reason, block: blocking ? { status: failureStatus(search.status), reason } : null, transient };
+      selection = { notes: [], read_ids: [], search_results: 0, skipped_seller: 0 };
+    } else {
+      const found = selectNotesToRead(search.data, maxPosts);
+      const notes = found.notes.map(n => ({ platform_post_id: n.platform_post_id, xsec_token: n.xsec_token, url: n.url }));
+      const refetchCutoff = new Date(ctx.clock.now().getTime() - REFETCH_AFTER_MS).toISOString();
+      const readIds = notes.filter(n => pendingIds.has(n.platform_post_id) || retryNotes.has(n.platform_post_id)
+        || !ctx.db.get('SELECT 1 FROM public_posts WHERE platform = ? AND platform_post_id = ? AND fetched_at >= ?', PLATFORM, n.platform_post_id, refetchCutoff));
+      selection = { notes, read_ids: readIds.map(n => n.platform_post_id), search_results: search.data.length, skipped_seller: found.skipped_seller };
+      if (workerRunId && [...retryNotes].every(id => pendingIds.has(id) || notes.some(n => n.platform_post_id === id))) {
+        ctx.db.run('INSERT INTO discovery_query_checkpoints VALUES (?, ?, ?, ?)', workerRunId, query.id, mode, JSON.stringify(selection));
+      }
+    }
+  }
+  const found = selection.notes;
+  const completedNotes = new Set(evidenceForQuery().flatMap(({ inputs, output }) => {
+    const details = JSON.parse(output) as { screen?: { unstarted?: number } };
+    return details.screen?.unstarted ? [] : [String(JSON.parse(inputs).platform_post_id)];
+  }));
   const failures: { platform_post_id: string; stage: 'detail' | 'comments'; status: string; reason: string; retryable: boolean }[] = [];
   const selectedIds = new Set(found.map(note => note.platform_post_id));
   for (const id of retryNotes) {
@@ -1007,9 +1036,9 @@ async function executeSearchQuery(
   }
   let authStop: { status: Exclude<CapabilityStatus, 'AVAILABLE'>; reason: string } | null = null;
 
-  const refetchCutoff = new Date(ctx.clock.now().getTime() - REFETCH_AFTER_MS).toISOString();
+  const readIds = new Set(selection.read_ids);
   const toRead = found.filter(
-    (n) => !pendingIds.has(n.platform_post_id) && (retryNotes.has(n.platform_post_id) || !ctx.db.get('SELECT 1 FROM public_posts WHERE platform = ? AND platform_post_id = ? AND fetched_at >= ?', PLATFORM, n.platform_post_id, refetchCutoff)),
+    (n) => readIds.has(n.platform_post_id) && !pendingIds.has(n.platform_post_id) && !completedNotes.has(n.platform_post_id),
   );
   const commentOpts = { include_replies: true, limit: maxComments };
   // One page load per note when the provider supports it (detail + comments together).
@@ -1044,6 +1073,10 @@ async function executeSearchQuery(
       else {
         failures.push({ platform_post_id: ref.platform_post_id, stage: 'comments', status: res.status, reason: truncate(res.reason, 300), retryable: res.retryable === true });
         if (res.status === 'REQUIRES_AUTH') authStop = { status: 'REQUIRES_AUTH', reason: `REQUIRES_AUTH: ${res.reason}` };
+        if (ctx.workerScope) {
+          if (authStop) break;
+          continue;
+        }
       }
     }
     collected.push({ ...detail.data, url: detail.data.url ?? summary.url ?? null, comments });
@@ -1074,21 +1107,35 @@ async function executeSearchQuery(
     return { run: done, lead_ids: [], block: null, transient: false };
   }
 
-  const leadIds = ingest?.lead_ids ?? [];
+  const evidence = new Map(evidenceForQuery().map(({ inputs, output }) => {
+    const note = JSON.parse(inputs) as { platform_post_id: string; comments: number };
+    return [note.platform_post_id, { comments: note.comments, ...JSON.parse(output) } as { comments: number; lead_ids?: string[]; evaluated_user_ids?: string[] }];
+  }));
+  const observedLeads = workerRunId ? ctx.db.all<{ lead_id: string }>(
+    `SELECT DISTINCT s.lead_id FROM workflow_signal_searches q JOIN lead_signals s ON s.id = q.signal_id
+     JOIN search_runs r ON r.id = s.search_run_id AND r.workflow_run_id = q.workflow_run_id
+     JOIN leads l ON l.id = s.lead_id WHERE q.workflow_run_id = ? AND q.query_id = ?
+       AND l.dealer_id = ? AND r.dealer_id = l.dealer_id AND r.data_mode = ?`, workerRunId, query.id, dealer.id, mode,
+  ) : [];
+  const leadIds = [...new Set([...(ingest?.lead_ids ?? []), ...observedLeads.map(hit => hit.lead_id), ...[...evidence.values()].flatMap(note => note.lead_ids ?? [])])];
+  const newPosts = workerRunId ? ctx.db.get<{ count: number }>(
+    `SELECT COUNT(*) AS count FROM public_posts p JOIN search_runs r ON r.id = p.first_search_run_id
+     WHERE r.workflow_run_id = ? AND r.query_id = ? AND r.dealer_id = ? AND r.data_mode = ?`, workerRunId, query.id, dealer.id, mode,
+  )?.count : undefined;
   const leadRows = leadIds.map((id) => ctx.db.table('leads').get(id)).filter((l) => l !== undefined);
   const counters = {
-    posts_discovered: new Set([...found.map(note => note.platform_post_id), ...pendingIds]).size,
-    posts_new: ingest?.posts_new ?? 0,
-    comments_scanned: ingest?.comments ?? 0,
-    users_evaluated: ingest?.users_evaluated ?? 0,
+    posts_discovered: new Set([...found.map(note => note.platform_post_id), ...pendingIds, ...evidence.keys()]).size,
+    posts_new: newPosts ?? ingest?.posts_new ?? 0,
+    comments_scanned: workerRunId ? [...evidence.values()].reduce((sum, note) => sum + note.comments, 0) : ingest?.comments ?? 0,
+    users_evaluated: workerRunId ? new Set([...evidence.values()].flatMap(note => note.evaluated_user_ids ?? [])).size : ingest?.users_evaluated ?? 0,
     candidates: leadRows.filter((l) => tierAtLeast(l.tier, 'candidate')).length,
     qualified: leadRows.filter((l) => tierAtLeast(l.tier, 'qualified')).length,
     high_intent: leadRows.filter((l) => tierAtLeast(l.tier, 'high_intent')).length,
   };
   const details = {
     notes_fetched: collected.length,
-    notes_skipped_recent: found.filter(note => !pendingIds.has(note.platform_post_id)).length - toRead.length,
-    search_results: search.data.length,
+    notes_skipped_recent: found.length - readIds.size,
+    search_results: selection.search_results,
     notes_skipped_seller: selection.skipped_seller,
     notes_failed: failures.length,
     failures: failures.slice(0, 5),
@@ -1103,6 +1150,11 @@ async function executeSearchQuery(
   };
 
   if (isCancelled()) return stop(counters, leadIds, details);
+  if (searchFailure) {
+    const { reason, block, transient } = searchFailure;
+    const done = finish({ ...counters, status: block ? 'UNAVAILABLE' : 'FAILED', error: reason }, { ...details, stage: 'search', retryable: transient });
+    return { run: done, lead_ids: leadIds, block, transient };
+  }
   if (authStop) {
     return { run: finish({ ...counters, status: 'UNAVAILABLE', error: authStop.reason }, { stage: 'read', ...details }), lead_ids: leadIds, block: authStop, transient: false };
   }

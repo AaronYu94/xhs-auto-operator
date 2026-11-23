@@ -12,6 +12,7 @@ import { DEFAULT_MAX_QUERIES, runDiscovery } from '../../../src/skills/acquisiti
 import type { DiscoveryResult } from '../../../src/skills/acquisition/lead-discovery/index.ts';
 import { SimulationXhsProvider } from '../../../src/providers/xhs/simulation.ts';
 import { MIGRATIONS } from '../../../src/db/schema.ts';
+import { createWorld, seedSignalLead } from '../outreach/helpers.ts';
 
 function setup() {
   const ctx = createTestContext(); loadDealerFixture(ctx);
@@ -266,16 +267,113 @@ describe('independent Workers', () => {
     ctx.db.table('search_runs').update(failedRun.id, { status: 'RUNNING', finished_at: null });
     ctx.db.run('INSERT INTO discovery_pending_notes VALUES (?, ?, ?, ?, ?)', runId, failedRun.query_id, ref.platform_post_id, failedRun.id, JSON.stringify({ ...note.data, comments: [] }));
     calls = 0;
+    provider.searchNotes = async () => { calls++; return { ok: false, status: 'UNAVAILABLE', reason: 'temporary timeout', retryable: true }; };
+    assert.equal(recoverWorkerTasks(ctx), 1);
+    await waitForWorkerTasks(ctx);
+    assert.equal(ctx.db.table('worker_tasks').require(task.id).status, 'QUEUED');
+    assert.equal(calls, 2);
+    assert.ok(ctx.db.table('public_posts').findOne({ platform_post_id: ref.platform_post_id }));
+    assert.equal(ctx.db.all('SELECT * FROM discovery_pending_notes').length, 0);
     provider.searchNotes = async () => { calls++; return { ok: true, data: [] }; };
+    assert.equal(retryRecoverableWorkerTasks(ctx, true), 1);
+    await waitForWorkerTasks(ctx);
+    const recovered = ctx.db.table('worker_tasks').require(task.id);
+    assert.equal(recovered.status, 'SUCCEEDED');
+    assert.equal(recovered.workflow_run_id, runId);
+    assert.equal(calls, 3);
+    assert.equal(ctx.db.table('search_runs').require(failedRun.id).status, 'FAILED');
+    ctx.db.close();
+  });
+  it('reuses saved note references and durable ingest evidence across read failures and crashes', async () => {
+    const { ctx, account, worker } = setup();
+    const provider = SimulationXhsProvider.fromFile(ctx.clock);
+    ctx.xhs = provider;
+    const fixture = await provider.searchNotes('宝马 i3');
+    assert.ok(fixture.ok && fixture.data.length);
+    const queries = generateQueries(ctx, { dealer_id: account.dealer_id, goal: { type: 'lead_generation', models: ['i3'] } });
+    for (const query of queries.slice(1)) ctx.db.table('search_queries').update(query.id, { status: 'paused' });
+    let searches = 0;
+    provider.searchNotes = async () => { searches++; return searches === 1 ? fixture : { ok: true, data: [] }; };
+    const read = provider.getNote.bind(provider);
+    let reads = 0;
+    let ready = false;
+    provider.getNote = async (ref, id) => {
+      reads++;
+      return ready ? read(ref, id) : { ok: false, status: 'UNAVAILABLE', reason: 'temporary timeout', retryable: true };
+    };
+    const task = createWorkerTask(ctx, worker.id, { action: 'discovery', account_id: account.id, request_key: 'durable-note-results' }, 'operator');
+    await waitForWorkerTasks(ctx);
+    assert.equal(ctx.db.table('worker_tasks').require(task.id).status, 'QUEUED');
+    assert.ok(reads > 0);
+    ready = true;
+    assert.equal(retryRecoverableWorkerTasks(ctx, true), 1);
+    await waitForWorkerTasks(ctx);
+    const done = ctx.db.table('worker_tasks').require(task.id);
+    assert.equal(done.status, 'SUCCEEDED');
+    assert.equal(searches, 1);
+    const resultOf = (output: typeof done.output) => (output.outputs as { execute: { result: DiscoveryResult } }).execute.result;
+    const expected = resultOf(done.output);
+    assert.ok(expected.leads_touched.length > 0);
+    assert.ok(expected.runs[0]!.comments_scanned > 0);
+
+    const runId = done.workflow_run_id!;
+    const executed = expected.runs[0]!;
+    const step = ctx.db.table('workflow_steps').findOne({ run_id: runId })!;
+    ctx.db.table('audit_events').delete(ctx.db.table('audit_events').findOne({ entity_id: executed.id, action: 'search_run.completed' })!.id);
+    ctx.db.table('search_runs').update(executed.id, { status: 'RUNNING', finished_at: null });
+    ctx.db.table('workflow_steps').update(step.id, { status: 'RUNNING', finished_at: null, output: {} });
+    ctx.db.table('workflow_runs').update(runId, { status: 'RUNNING', finished_at: null, output: {} });
+    ctx.db.table('worker_tasks').update(task.id, { status: 'RUNNING', output: {} });
+    const readsBeforeRecovery = reads;
     assert.equal(recoverWorkerTasks(ctx), 1);
     await waitForWorkerTasks(ctx);
     const recovered = ctx.db.table('worker_tasks').require(task.id);
     assert.equal(recovered.status, 'SUCCEEDED');
     assert.equal(recovered.workflow_run_id, runId);
-    assert.equal(calls, 1);
-    assert.ok(ctx.db.table('public_posts').findOne({ platform_post_id: ref.platform_post_id }));
-    assert.equal(ctx.db.all('SELECT * FROM discovery_pending_notes').length, 0);
-    assert.equal(ctx.db.table('search_runs').require(failedRun.id).status, 'FAILED');
+    assert.equal(searches, 1);
+    assert.equal(reads, readsBeforeRecovery);
+    const actual = resultOf(recovered.output);
+    assert.deepEqual(actual.leads_touched, expected.leads_touched);
+    for (const field of ['posts_discovered', 'posts_new', 'comments_scanned', 'users_evaluated', 'candidates', 'qualified'] as const) {
+      assert.equal(actual.runs[0]![field], executed[field], field);
+    }
+    ctx.db.close();
+  });
+  it('stops automatic follow-up and records cancellation if interrupted during its provider check', async () => {
+    const world = createWorld({ send_messages: true, receive_messages: true });
+    const { ctx, dealerId, sim } = world;
+    ctx.automaticMessaging = { enabled: true, cutover_at: '2026-09-12T01:59:59.000Z' };
+    const accountId = world.account('xhs-hz-sales-wang');
+    const worker = createWorker(ctx, dealerId, { name: '找客户', duties: ['discovery', 'sales'], account_ids: [accountId], status: 'active' }, 'operator');
+    const queries = generateQueries(ctx, { dealer_id: dealerId, goal: { type: 'lead_generation', models: ['i3'] } });
+    for (const query of queries.slice(1)) ctx.db.table('search_queries').update(query.id, { status: 'paused' });
+    const leads = ['cancel-handoff-a', 'cancel-handoff-b'].map(user => seedSignalLead(world, { user, stage: 'QUALIFIED' }));
+    sim.searchNotes = async () => {
+      const active = ctx.db.table('search_runs').findOne({ dealer_id: dealerId, status: 'RUNNING' })!;
+      for (const lead of leads) {
+        const signalId = lead.primary_signal_id!;
+        ctx.db.table('lead_signals').update(signalId, { search_run_id: active.id });
+        ctx.db.table('workflow_signal_hits').insert({ id: `${active.workflow_run_id}:${signalId}`, workflow_run_id: active.workflow_run_id!, signal_id: signalId, dealer_id: dealerId, is_new: 1, observed_at: ctx.clock.iso() });
+      }
+      return { ok: true, data: [] };
+    };
+    const check = sim.capabilities.bind(sim);
+    let capabilities = 0;
+    sim.capabilities = async account => {
+      if (++capabilities === 2) {
+        const run = ctx.db.table('workflow_runs').findOne({ status: 'RUNNING', workflow: 'worker_manual_task' })!;
+        ctx.db.table('workflow_runs').update(run.id, { cancel_request: { actor: 'operator', reason: 'stop', requested_at: ctx.clock.iso() } });
+      }
+      return check(account);
+    };
+    const task = createWorkerTask(ctx, worker.id, { action: 'discovery', account_id: accountId, request_key: 'cancel-handoff' }, 'operator');
+    await waitForWorkerTasks(ctx);
+    const done = ctx.db.table('worker_tasks').require(task.id);
+    assert.equal(capabilities, 2);
+    assert.equal(ctx.db.table('workflow_runs').require(done.workflow_run_id!).status, 'CANCELLED');
+    assert.equal((done.output.result_details as { result: DiscoveryResult }).result.batch.status, 'cancelled');
+    assert.equal(ctx.db.table('outreach').count(), 0);
+    assert.equal(ctx.db.table('lead_assignments').count(), 1);
     ctx.db.close();
   });
   it('learns voice from the selected account’s full profile when login status has no notes', async () => {

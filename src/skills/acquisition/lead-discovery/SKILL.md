@@ -59,7 +59,9 @@ operator workflow, not here.
   `lead_prefilter` decision. Without a decision model the rules decide (`screened_by: 'rules'`). Area: `targetAreaFor(goal)`.
 - Progress: `runDiscovery(ctx, input, onProgress)` reports query i/n, phase and note j/m (workflow step `progress`).
 - Worker discovery selects up to eight queries. Retries reuse the same workflow, query texts and search area, retain
-  completed query evidence and replay pending notes. The task remains retryable after partial or blocked completion,
+  the original bounded selection of provider note references, and replay pending notes. Finished note decisions
+  and durable signal attribution preserve coverage and lead results if the process stops before a query closes.
+  The task remains retryable after partial or blocked completion,
   with up to three total automatic attempts for transient failures or restarts. A blocked empty scope can be selected
   again after search terms have been configured.
 - An optional fourth cancellation predicate stops before another query, account probe, provider read, search retry or

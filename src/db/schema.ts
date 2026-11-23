@@ -1125,4 +1125,15 @@ CREATE TABLE discovery_pending_notes (
  PRIMARY KEY(workflow_run_id, query_id, platform_post_id)
 );
 ` },
+  { version: 32, name: 'discovery_query_checkpoints', sql: `
+CREATE TABLE discovery_query_checkpoints (
+ workflow_run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+ query_id TEXT NOT NULL REFERENCES search_queries(id) ON DELETE CASCADE,
+ data_mode TEXT NOT NULL,
+ selection TEXT NOT NULL,
+ PRIMARY KEY(workflow_run_id, query_id, data_mode)
+);
+CREATE INDEX idx_discovery_decision_run ON agent_decisions(json_extract(inputs, '$.search_run_id'))
+ WHERE decision_type = 'lead_prefilter';
+` },
 ];
