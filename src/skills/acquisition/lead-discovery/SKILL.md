@@ -32,7 +32,9 @@ operator workflow, not here.
 - `IngestSummary` {data_mode, posts, posts_new, comments, users_evaluated, prefilter_rejected, by_actor_type,
   below_candidate, signals_created, leads_created, leads_merged, lead_ids, public_post_ids, skipped_managed,
   skipped_anonymous, rejected_by_policy}.
-- `DiscoveryResult` {runs, leads_touched, blocked: {status, reason, query_id} | null}.
+- `DiscoveryResult` includes runs, leads touched, an optional block reason and batch coverage. The batch records
+  selected, attempted and fully completed queries with an exhausted, partial, blocked or cancelled outcome.
+  A zero-result query can complete normally. A query with unread notes or comments is incomplete.
 - Decision `lead_prefilter` per ingested note (counts by prefilter reason and actor type, verbatim samples of rejected
   texts); audit events `search_run.completed`, `search_run.unavailable`, `discovery.blocked`, `public_content.ingested`.
 
@@ -56,6 +58,10 @@ operator workflow, not here.
   excerpt stored as `llm_screen` evidence, label 「AI 复核：购车意向 N%」); `screen` stats per note are in the
   `lead_prefilter` decision. Without a decision model the rules decide (`screened_by: 'rules'`). Area: `targetAreaFor(goal)`.
 - Progress: `runDiscovery(ctx, input, onProgress)` reports query i/n, phase and note j/m (workflow step `progress`).
+- Worker discovery selects up to eight queries. Retries reuse the same workflow, query texts and search area, retain
+  completed query evidence and replay pending notes. The task remains retryable after partial or blocked completion,
+  with up to three total automatic attempts for transient failures or restarts. A blocked empty scope can be selected
+  again after search terms have been configured.
 - An optional fourth cancellation predicate stops before another query, account probe, provider read, search retry or
   buyer screen. In-flight provider and screen work settles normally. A stopped search row closes as FAILED with a
   cancellation reason; already stored evidence and completed query summaries are retained. The discovery batch returns

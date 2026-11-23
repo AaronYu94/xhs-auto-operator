@@ -361,13 +361,13 @@ export function discoverStep(): WorkflowStepDef {
       }),
       { posts: 0, comments: 0, users: 0, candidates: 0, qualified: 0, high_intent: 0 },
     );
-    const details = { provider: ctx.xhs.name, mode: ctx.xhs.mode, runs, totals, leads_touched: result.leads_touched, blocked: result.blocked };
+    const details = { provider: ctx.xhs.name, mode: ctx.xhs.mode, runs, totals, leads_touched: result.leads_touched, blocked: result.blocked, batch: result.batch };
     if (result.cancelled) throw new WorkflowStepCancelled(details);
-    if (result.blocked && !runs.some((r) => r.status === 'SUCCEEDED')) {
+    if (result.blocked && result.batch.status === 'blocked') {
       return skipStep(`公开内容搜索被阻断（${result.blocked.status}）：${result.blocked.reason}`, details);
     }
     // Every query failed without a block (e.g. one query that timed out): nothing was searched, so this is not done.
-    if (runs.length > 0 && !runs.some((r) => r.status === 'SUCCEEDED')) {
+    if (runs.length > 0 && result.batch.status === 'blocked') {
       return skipStep(`${runs.length} 个搜索词都没有搜索成功：${runs[0]?.error ?? ''}`, details);
     }
     return details;

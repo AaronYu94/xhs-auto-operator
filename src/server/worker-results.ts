@@ -12,9 +12,20 @@ export function workerResultLines(action: string, output: Record<string, unknown
     const counts = result.source_counts;
     if (counts) lines.push(`依据 ${Number(counts.posts ?? 0)} 篇笔记、${Number(counts.comments ?? 0)} 条评论；执行 ${Number(counts.provider_searches ?? 0)} 次搜索。`);
   } else if (action === 'discovery') {
+    const batch = result.batch;
+    if (batch) {
+      const state = batch.status === 'exhausted' ? '本批搜索已完成' : batch.status === 'partial' ? '本批搜索部分完成'
+        : batch.status === 'cancelled' ? '本批搜索已取消' : '本批搜索受阻';
+      const coverage = batch.selected_queries > 0 ? `，完成 ${batch.completed_queries}/${batch.selected_queries} 个搜索词` : '';
+      const leads = Array.isArray(result.leads_touched) ? result.leads_touched.length : 0;
+      lines.push(`${state}${coverage}，命中 ${leads} 条客户线索。`);
+    }
     if (result.blocked?.reason) lines.push(workerDisplayError(String(result.blocked.reason))!);
-    if (Array.isArray(result.runs)) lines.push(`执行 ${result.runs.length} 次搜索，更新 ${Array.isArray(result.leads_touched) ? result.leads_touched.length : 0} 条客户线索。`);
-    for (const run of result.runs ?? []) if (run.error && !lines.includes(run.error)) lines.push(workerDisplayError(String(run.error))!);
+    if (!batch && Array.isArray(result.runs)) lines.push(`执行 ${result.runs.length} 次搜索，更新 ${Array.isArray(result.leads_touched) ? result.leads_touched.length : 0} 条客户线索。`);
+    for (const run of result.runs ?? []) {
+      const reason = run.error ? workerDisplayError(String(run.error)) : null;
+      if (reason && !lines.includes(reason)) lines.push(reason);
+    }
   } else if (action === 'voice') {
     if (result.reason) lines.push(workerDisplayError(String(result.reason))!);
     if (result.status === 'AVAILABLE' && result.profile) lines.push(`已学习账号风格，依据 ${Number(result.profile.sample_count ?? result.used ?? 0)} 篇笔记。`);
@@ -31,7 +42,7 @@ export function workerResultLines(action: string, output: Record<string, unknown
   return lines.length ? lines.map(line => scrubInternals(line)).filter(Boolean) : ['已记录任务结果，请查看执行明细。'];
 }
 
-/** Worker tasks never retry themselves: correct generic advice at this presentation boundary. */
+/** Deferred retry is shown separately from the recorded failure reason. */
 export function workerDisplayError(raw: string | null | undefined): string | null {
   const normalized = raw?.replace(/^(?:step\s+["'][^"']+["']\s+failed:\s*)?(?:(?:[A-Za-z]+Error|Error):\s*)*/i, '')
     .replace(/\bsimulation\b/gi, '演示模式')

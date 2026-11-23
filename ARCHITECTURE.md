@@ -781,11 +781,15 @@ are assigned; everything else returns `assignment:null` with a reason.
 export interface DiscoveryLimits { max_posts?: number; max_comments_per_post?: number }
 export async function runSearchQuery(ctx, input: {dealer_id: string; query_id: string; limits?: DiscoveryLimits}): Promise<SearchRun>
 export async function runDiscovery(ctx, input: {dealer_id: string; goal_id?: string|null; query_ids?: string[]; search_area?: {city: string|null; province: string|null}|null; max_queries?: number; limits?: DiscoveryLimits}):
-  Promise<{ runs: SearchRun[]; leads_touched: string[] }>
+  Promise<DiscoveryResult>
 export function ingestPublicContent(ctx, input: {dealer_id: string; notes: (XhsNoteDetail & {comments: XhsComment[]})[];
   search_run_id?: string|null; query_id?: string|null}): Promise<IngestSummary>     // also the manual JSON import path
 export const skill
 ```
+
+Discovery reports an exhausted, partial, blocked or cancelled batch and records selected, attempted and fully
+completed query counts. Exhaustion describes the selected batch. Empty search results can be complete.
+Failed note or comment reads leave coverage incomplete even when the provider returned search results.
 ### C2 · `src/skills/sales/outreach/index.ts`, `src/skills/sales/follow-up/index.ts`
 ```ts
 export async function prepareOutreach(ctx, leadId: string, opts?: {kind?: OutreachKind; actor?: string}): Promise<Outreach>
@@ -1038,7 +1042,11 @@ Management API: GET/POST `/api/dealers/:id/workers`, PATCH `/api/workers/:id`, P
 
 Global task tray: authenticated GET `/api/dealers/:id/task-progress` is a read-only presentation projection of that dealer's Workers. It includes active tasks plus terminal results from the previous 24 hours (up to 50 rows), sanitized worker/account names, recorded result summaries, timing, recovery state and dealer-scoped task/result links. It never schedules, retries, sends or publishes. Queue/running/result stages reflect persisted task status only; no synthetic percentage or invented provider sub-stage is exposed. The shared header component preserves the last snapshot during network failure, uses a bounded request timeout and pauses polling in hidden pages. Task links use `view=history#task-<id>`; the Worker history opens that exact record. Draft results link to the existing draft review page and never imply publication.
 
-V1 allows only manual `research`, `discovery`, `voice`, `draft` and `qualification` actions, mapped to existing skills. Duties select eligible actions; grants select eligible accounts. Draft/qualification targets must belong to the same dealer and selected account where applicable. Jobs run serially and persist workflow evidence. Failed or restart-interrupted jobs require explicit retry; creating, activating or forking a worker starts no task.
+V1 allows only manual `research`, `discovery`, `voice`, `draft` and `qualification` actions, mapped to existing skills. Duties select eligible actions; grants select eligible accounts. Draft/qualification targets must belong to the same dealer and selected account where applicable. Jobs run serially and persist workflow evidence. Eligible transient or restart-interrupted tasks can resume automatically for up to three total attempts. Creating, activating or forking a worker starts no task.
+
+Worker discovery selects up to eight queries. Retries resume the original run with the saved query membership, texts
+and area. Completed queries and pending note checkpoints are carried forward. An empty scope can be selected again
+after configuration. Cancellation or lost Worker authorization stops subsequent operations.
 
 The scoped provider allows selected-account reads and denies platform writes, including messages, publication, comments, likes and session mutation. Runtime authorization is rechecked around provider calls and before local mutations. Removing grants, pausing a worker or deactivating an account blocks subsequent operations, without pretending to undo already completed work. Ordinary non-worker business interfaces retain their existing review/capability protections. A configured responsibility does not imply platform availability or permission to send.
 

@@ -174,6 +174,13 @@ export interface DiscoveryResult {
   leads_touched: string[];
   blocked: DiscoveryBlock | null;
   cancelled?: true;
+  batch: {
+    status: 'exhausted' | 'partial' | 'blocked' | 'cancelled';
+    selected_queries: number;
+    attempted_queries: number;
+    completed_queries: number;
+    retryable: boolean;
+  };
 }
 
 /** Provenance of rows produced through a provider (ARCHITECTURE §10.1). */
@@ -832,6 +839,7 @@ async function executeSearchQuery(
   searchArea?: TargetArea | null,
   querySnapshot?: SearchQuery,
   isCancelled: () => boolean = () => false,
+  retryNotes: ReadonlySet<string> = new Set(),
 ): Promise<ExecutedRun> {
   const req = runSearchQueryInputV(rawInput, 'input');
   const dealer = getDealer(ctx, req.dealer_id);
@@ -874,30 +882,32 @@ async function executeSearchQuery(
   });
 
   const finish = (patch: Partial<SearchRun>, details: Record<string, unknown>): SearchRun => {
-    const done = runs.update(run.id, { ...patch, finished_at: ctx.clock.iso() });
-    ctx.audit.event({
-      actor: ACTOR,
-      action: done.status === 'UNAVAILABLE' ? 'search_run.unavailable' : 'search_run.completed',
-      entity_type: 'search_run',
-      entity_id: run.id,
-      details: {
-        query_id: query.id,
-        query_text: query.text,
-        provider: provider.name,
-        data_mode: mode,
-        status: done.status,
-        error: done.error,
-        posts_discovered: done.posts_discovered,
-        posts_new: done.posts_new,
-        comments_scanned: done.comments_scanned,
-        users_evaluated: done.users_evaluated,
-        candidates: done.candidates,
-        qualified: done.qualified,
-        high_intent: done.high_intent,
-        ...details,
-      },
+    return ctx.db.tx(() => {
+      const done = runs.update(run.id, { ...patch, finished_at: ctx.clock.iso() });
+      ctx.audit.event({
+        actor: ACTOR,
+        action: done.status === 'UNAVAILABLE' ? 'search_run.unavailable' : 'search_run.completed',
+        entity_type: 'search_run',
+        entity_id: run.id,
+        details: {
+          query_id: query.id,
+          query_text: query.text,
+          provider: provider.name,
+          data_mode: mode,
+          status: done.status,
+          error: done.error,
+          posts_discovered: done.posts_discovered,
+          posts_new: done.posts_new,
+          comments_scanned: done.comments_scanned,
+          users_evaluated: done.users_evaluated,
+          candidates: done.candidates,
+          qualified: done.qualified,
+          high_intent: done.high_intent,
+          ...details,
+        },
+      });
+      return done;
     });
-    return done;
   };
 
   const stop = (counters: Partial<SearchRun> = {}, lead_ids: string[] = [], details: Record<string, unknown> = {}): ExecutedRun => ({
@@ -907,12 +917,13 @@ async function executeSearchQuery(
 
   // Probe each candidate sequentially on its own instance. A cached database login does
   // not establish readiness; auth.status refreshes the live provider's capability state.
-  const check = async (accountId: string | null): Promise<{ status: CapabilityStatus; reason: string }> => {
+  type Readiness = { status: CapabilityStatus; reason: string; retryable?: boolean };
+  const check = async (accountId: string | null): Promise<Readiness> => {
     try {
       if (provider.mode === 'live' && provider.auth) {
         const auth = await provider.auth.status(accountId, { freshIdentity: true });
         if (isCancelled()) return { status: 'UNAVAILABLE', reason: 'cancelled' };
-        if (!auth.ok) return { status: auth.status, reason: auth.reason };
+        if (!auth.ok) return { status: auth.status, reason: auth.reason, retryable: auth.retryable };
         if (!auth.data.logged_in) return { status: 'REQUIRES_AUTH', reason: auth.data.detail || '账号登录已失效，请重新登录' };
       }
       return (await provider.capabilities(accountId)).capabilities.search_public_content;
@@ -920,7 +931,7 @@ async function executeSearchQuery(
       return { status: 'UNAVAILABLE', reason: `账号连接检查失败：${(err as Error)?.message ?? String(err)}` };
     }
   };
-  let capability: { status: CapabilityStatus; reason: string } = { status: 'UNAVAILABLE', reason: '寻找客户账号不可用，请检查账号连接和登录状态' };
+  let capability: Readiness = { status: 'UNAVAILABLE', reason: '寻找客户账号不可用，请检查账号连接和登录状态' };
   const failuresByAccount: string[] = [];
   for (const candidate of candidates) {
     if (isCancelled()) return stop();
@@ -946,7 +957,7 @@ async function executeSearchQuery(
   if (capability.status !== 'AVAILABLE') {
     const status = failureStatus(capability.status);
     const reason = `${capability.status}: ${capability.reason}`;
-    return { run: finish({ status: 'UNAVAILABLE', error: reason }, { stage: 'capability' }), lead_ids: [], block: { status, reason }, transient: false };
+    return { run: finish({ status: 'UNAVAILABLE', error: reason }, { stage: 'capability', retryable: capability.retryable === true }), lead_ids: [], block: { status, reason }, transient: false };
   }
 
   const searchOpts = { sort: SEARCH_SORT, limit: Math.max(maxPosts, SEARCH_RESULTS_CONSIDERED), published_within_days: LEAD_FRESH_DAYS } as const;
@@ -987,12 +998,18 @@ async function executeSearchQuery(
   ) : [];
   const collected = pending.map(({ note }) => JSON.parse(note) as IngestNote);
   const pendingIds = new Set(collected.map(note => note.platform_post_id));
-  const failures: { platform_post_id: string; stage: 'detail' | 'comments'; status: string; reason: string }[] = [];
+  const failures: { platform_post_id: string; stage: 'detail' | 'comments'; status: string; reason: string; retryable: boolean }[] = [];
+  const selectedIds = new Set(found.map(note => note.platform_post_id));
+  for (const id of retryNotes) {
+    if (!selectedIds.has(id) && !pendingIds.has(id)) {
+      failures.push({ platform_post_id: id, stage: 'detail', status: 'UNAVAILABLE', reason: '先前未完整读取的笔记未出现在本次搜索结果中', retryable: false });
+    }
+  }
   let authStop: { status: Exclude<CapabilityStatus, 'AVAILABLE'>; reason: string } | null = null;
 
   const refetchCutoff = new Date(ctx.clock.now().getTime() - REFETCH_AFTER_MS).toISOString();
   const toRead = found.filter(
-    (n) => !pendingIds.has(n.platform_post_id) && !ctx.db.get('SELECT 1 FROM public_posts WHERE platform = ? AND platform_post_id = ? AND fetched_at >= ?', PLATFORM, n.platform_post_id, refetchCutoff),
+    (n) => !pendingIds.has(n.platform_post_id) && (retryNotes.has(n.platform_post_id) || !ctx.db.get('SELECT 1 FROM public_posts WHERE platform = ? AND platform_post_id = ? AND fetched_at >= ?', PLATFORM, n.platform_post_id, refetchCutoff)),
   );
   const commentOpts = { include_replies: true, limit: maxComments };
   // One page load per note when the provider supports it (detail + comments together).
@@ -1008,7 +1025,7 @@ async function executeSearchQuery(
     const detail: ProviderResult<XhsNoteDetail> | null = both ? (both.ok ? { ok: true, data: both.data.note } : both) : await read(() => provider.getNote(ref, discoveryAccount));
     if (!detail || isCancelled()) break;
     if (!detail.ok) {
-      failures.push({ platform_post_id: ref.platform_post_id, stage: 'detail', status: detail.status, reason: truncate(detail.reason, 300) });
+      failures.push({ platform_post_id: ref.platform_post_id, stage: 'detail', status: detail.status, reason: truncate(detail.reason, 300), retryable: detail.retryable === true });
       if (detail.status === 'REQUIRES_AUTH') {
         authStop = { status: 'REQUIRES_AUTH', reason: `REQUIRES_AUTH: ${detail.reason}` };
         break;
@@ -1025,7 +1042,7 @@ async function executeSearchQuery(
       if (!res || isCancelled()) break;
       if (res.ok) comments = res.data;
       else {
-        failures.push({ platform_post_id: ref.platform_post_id, stage: 'comments', status: res.status, reason: truncate(res.reason, 300) });
+        failures.push({ platform_post_id: ref.platform_post_id, stage: 'comments', status: res.status, reason: truncate(res.reason, 300), retryable: res.retryable === true });
         if (res.status === 'REQUIRES_AUTH') authStop = { status: 'REQUIRES_AUTH', reason: `REQUIRES_AUTH: ${res.reason}` };
       }
     }
@@ -1075,6 +1092,9 @@ async function executeSearchQuery(
     notes_skipped_seller: selection.skipped_seller,
     notes_failed: failures.length,
     failures: failures.slice(0, 5),
+    failed_note_ids: failures.map(failure => failure.platform_post_id),
+    lead_ids: leadIds,
+    retryable: failures.some(failure => failure.retryable),
     prefilter_rejected: ingest?.prefilter_rejected ?? 0,
     by_actor_type: ingest?.by_actor_type ?? emptyActorCounts(),
     signals_created: ingest?.signals_created ?? 0,
@@ -1086,10 +1106,13 @@ async function executeSearchQuery(
   if (authStop) {
     return { run: finish({ ...counters, status: 'UNAVAILABLE', error: authStop.reason }, { stage: 'read', ...details }), lead_ids: leadIds, block: authStop, transient: false };
   }
-  if (toRead.length > 0 && collected.length === 0) {
+  if (failures.length && (ctx.workerScope || collected.length === 0)) {
     const first = failures[0];
-    const error = truncate(`${toRead.length} 篇笔记均读取失败：${first ? `${first.status}: ${first.reason}` : 'unknown'}`, 1000);
-    return { run: finish({ ...counters, status: 'FAILED', error }, { stage: 'read', ...details }), lead_ids: [], block: null, transient: false };
+    const error = truncate(`${failures.length} 篇笔记未能完整读取：${first.status}: ${first.reason}`, 1000);
+    return {
+      run: finish({ ...counters, status: 'FAILED', error }, { stage: 'read', ...details }),
+      lead_ids: leadIds, block: null, transient: false,
+    };
   }
   return { run: finish({ ...counters, status: 'SUCCEEDED', error: null }, { stage: 'done', ...details }), lead_ids: leadIds, block: null, transient: false };
 }
@@ -1120,34 +1143,65 @@ export async function runDiscovery(ctx: AppContext, input: DiscoveryInput, onPro
   for (const id of queryIds ?? []) {
     if (ctx.db.table('search_queries').get(id)?.dealer_id !== dealer.id) throw new ValidationError('query_ids', 'query does not belong to dealer');
   }
-  const searchArea = req.search_area === undefined ? targetAreaFor(ctx, dealer, req.goal_id ?? null) : req.search_area;
-  const queries = selectQueriesToRun(ctx, dealer.id, req.max_queries ?? DEFAULT_MAX_QUERIES, req.goal_id ?? null, queryIds);
+  // Worker retries use the same workflow ID. An empty scope can be selected again after setup.
+  const checkpointRunId = ctx.workerScope ? ctx.runId : null;
+  const snapshot = checkpointRunId ? ctx.db.get<{ details: string }>(
+    `SELECT details FROM audit_events WHERE action = 'discovery.scope_selected' AND entity_type = 'dealer'
+     AND entity_id = ? AND json_extract(details, '$.workflow_run_id') = ?
+     AND json_array_length(details, '$.queries') > 0 ORDER BY rowid DESC LIMIT 1`,
+    dealer.id, checkpointRunId,
+  ) : undefined;
+  const scope = snapshot ? JSON.parse(snapshot.details) as { search_area: TargetArea | null; queries: { query_id: string; text: string }[] } : null;
+  const searchArea = scope ? scope.search_area : req.search_area === undefined ? targetAreaFor(ctx, dealer, req.goal_id ?? null) : req.search_area;
+  const queries = scope ? scope.queries.map(saved => {
+    const query = ctx.db.table('search_queries').get(saved.query_id);
+    if (query?.dealer_id !== dealer.id) throw new ValidationError('query_ids', 'saved query does not belong to dealer');
+    return { ...query, text: saved.text };
+  }) : selectQueriesToRun(ctx, dealer.id, req.max_queries ?? DEFAULT_MAX_QUERIES, req.goal_id ?? null, queryIds);
   // Persist before the first provider call: later edits to goals, catalog or query rows cannot rewrite this run's scope.
-  ctx.audit.event({ actor: ACTOR, action: 'discovery.scope_selected', entity_type: 'dealer', entity_id: dealer.id,
+  if (!scope) ctx.audit.event({ actor: ACTOR, action: 'discovery.scope_selected', entity_type: 'dealer', entity_id: dealer.id,
     details: { workflow_run_id: ctx.runId, goal_id: req.goal_id ?? null, search_area: searchArea,
       query_ids: queries.map((q) => q.id), queries: queries.map((q) => ({ query_id: q.id, text: q.text })) } });
   if (queries.length === 0) {
     const blocked: DiscoveryBlock = { status: 'UNAVAILABLE', reason: NO_QUERIES_REASON, query_id: null };
     ctx.audit.event({ actor: ACTOR, action: 'discovery.blocked', entity_type: 'dealer', entity_id: dealer.id, details: { ...blocked, goal_id: req.goal_id ?? null } });
-    return { runs: [], leads_touched: [], blocked };
+    return { runs: [], leads_touched: [], blocked, batch: { status: 'blocked', selected_queries: 0, attempted_queries: 0, completed_queries: 0, retryable: false } };
   }
 
-  const runs: SearchRun[] = [];
+  const byQuery = new Map<string, SearchRun>();
   const touched = new Set<string>();
+  const priorRuns = checkpointRunId ? ctx.db.all<SearchRun>(
+    'SELECT * FROM search_runs WHERE workflow_run_id = ? AND dealer_id = ? AND data_mode = ? ORDER BY rowid',
+    checkpointRunId, dealer.id, dataModeForProvider(ctx.xhs.mode),
+  ) : [];
+  const selected = new Set(queries.map(query => query.id));
+  const runDetails = (runId: string) => ctx.db.table('audit_events').findOne({
+    entity_type: 'search_run', entity_id: runId, action: ['search_run.completed', 'search_run.unavailable'],
+  })?.details;
+  const failedNotes = new Map<string, Set<string>>();
+  for (const run of priorRuns) {
+    if (!selected.has(run.query_id)) continue;
+    byQuery.set(run.query_id, run);
+    const details = runDetails(run.id);
+    if (Array.isArray(details?.lead_ids)) for (const id of details.lead_ids) if (typeof id === 'string') touched.add(id);
+    if (Array.isArray(details?.failed_note_ids)) failedNotes.set(run.query_id, new Set(details.failed_note_ids as string[]));
+  }
+  const orderedRuns = () => queries.flatMap(q => byQuery.get(q.id) ?? []);
   let blocked: DiscoveryBlock | null = null;
   let transientInARow = 0;
-  for (const q of queries) {
+  for (const [index, q] of queries.entries()) {
     if (isCancelled()) break;
-    const done = runs.reduce((t, r) => ({ posts: t.posts + r.posts_discovered, comments: t.comments + r.comments_scanned, qualified: t.qualified + r.qualified }), {
+    if (byQuery.get(q.id)?.status === 'SUCCEEDED') continue;
+    const done = orderedRuns().filter(r => r.status === 'SUCCEEDED').reduce((t, r) => ({ posts: t.posts + r.posts_discovered, comments: t.comments + r.comments_scanned, qualified: t.qualified + r.qualified }), {
       posts: 0,
       comments: 0,
       qualified: 0,
     });
-    const report = (p: QueryProgress) => onProgress({ ...p, queries_total: queries.length, query_index: runs.length + 1, query_text: q.text, done });
+    const report = (p: QueryProgress) => onProgress({ ...p, queries_total: queries.length, query_index: index + 1, query_text: q.text, done });
     report({ phase: 'search', notes_total: 0, notes_done: 0 });
     if (isCancelled()) break;
-    const executed = await executeSearchQuery(ctx, { dealer_id: dealer.id, query_id: q.id, limits: req.limits }, report, searchArea, q, isCancelled);
-    runs.push(executed.run);
+    const executed = await executeSearchQuery(ctx, { dealer_id: dealer.id, query_id: q.id, limits: req.limits }, report, searchArea, q, isCancelled, failedNotes.get(q.id));
+    byQuery.set(q.id, executed.run);
     for (const id of executed.lead_ids) touched.add(id);
     if (isCancelled()) break;
     transientInARow = executed.transient ? transientInARow + 1 : 0;
@@ -1163,12 +1217,22 @@ export async function runDiscovery(ctx: AppContext, input: DiscoveryInput, onPro
         action: 'discovery.blocked',
         entity_type: 'dealer',
         entity_id: dealer.id,
-        details: { ...blocked, runs_completed: runs.length, queries_skipped: queries.length - runs.length, goal_id: req.goal_id ?? null },
+        details: { ...blocked, runs_completed: byQuery.size, queries_skipped: queries.length - byQuery.size, goal_id: req.goal_id ?? null },
       });
       break;
     }
   }
-  return { runs, leads_touched: [...touched], blocked, ...(isCancelled() ? { cancelled: true as const } : {}) };
+  const runs = orderedRuns();
+  const cancelled = isCancelled();
+  const completed = runs.filter(run => run.status === 'SUCCEEDED' && !runDetails(run.id)?.notes_failed).length;
+  const hasResults = touched.size > 0 || runs.some(run => run.status === 'SUCCEEDED' || run.posts_new > 0 || run.comments_scanned > 0);
+  const status = cancelled ? 'cancelled' : completed === queries.length ? 'exhausted' : hasResults ? 'partial' : 'blocked';
+  const retryable = !cancelled && blocked?.status !== 'REQUIRES_AUTH' && blocked?.status !== 'REQUIRES_REVIEW'
+    && runs.some(run => runDetails(run.id)?.retryable === true);
+  return {
+    runs, leads_touched: [...touched], blocked, ...(cancelled ? { cancelled: true as const } : {}),
+    batch: { status, selected_queries: queries.length, attempted_queries: runs.length, completed_queries: completed, retryable },
+  };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

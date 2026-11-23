@@ -3,12 +3,13 @@ import type { WorkerRecord, WorkerTask, AccountDuty } from '../core/types.ts';
 import { PolicyError, ValidationError } from '../core/errors.ts';
 import { newId } from '../core/ids.ts';
 import { parseDuties } from './account-duties.ts';
-import { WorkflowEngine } from './workflow-engine.ts';
+import { WorkflowEngine, WorkflowStepCancelled } from './workflow-engine.ts';
 import { runXhsResearch } from '../skills/research/xhs-research/index.ts';
 import { runDiscovery } from '../skills/acquisition/lead-discovery/index.ts';
 import { learnAccountVoice } from '../skills/content/account-voice/index.ts';
 import { generatePost } from '../skills/content/post-generation/index.ts';
 import { qualifyLead } from '../skills/sales/qualification/index.ts';
+import { prepareWorkerDiscoveryFollowup } from '../skills/sales/start-followup.ts';
 import type { XhsAuthApi, XhsProvider } from '../providers/xhs/types.ts';
 
 export type Worker = WorkerRecord & { account_ids: string[] };
@@ -151,7 +152,7 @@ export function scopedWorkerProvider(ctx: AppContext, task: WorkerTask): XhsProv
   const auth = source.auth;
   if (auth) {
     const scopedAuth: XhsAuthApi = {
-      status: id => read(id, () => auth.status(task.account_id)),
+      status: (id, options) => read(id, () => auth.status(task.account_id, options)),
       loginQrcode: deny,
       logout: deny,
     };
@@ -181,6 +182,7 @@ function scopedContext(ctx: AppContext, task: WorkerTask, delivery: InstructionD
       } });
     };
     if (key === 'tx') return <T>(fn: () => T) => { assert(); return target.tx(fn); };
+    if (key === 'run') return (...args: Parameters<typeof target.run>) => { assert(); return target.run(...args); };
     const member = Reflect.get(target, key, target);
     return typeof member === 'function' ? member.bind(target) : member;
   } });
@@ -201,16 +203,51 @@ function scopedContext(ctx: AppContext, task: WorkerTask, delivery: InstructionD
 }
 const queues = new WeakMap<AppContext['db'], Promise<void>>();
 const stopped = new WeakSet<AppContext['db']>();
+const RETRYABLE_FAILURE = /服务恢复中|timeout|timed out|超时|ECONN|网络|连接暂|temporar|fetch failed|503|502/i;
+const RETRY_ADVICE = '；处理后可手动重试';
+const retryableAction = (task: WorkerTask) => task.action !== 'draft' || task.attempts === 0;
+function canRetryAutomatically(task: WorkerTask): boolean {
+  if (!retryableAction(task) || task.attempts >= 3) return false;
+  if (task.error?.includes('服务恢复中')) return true;
+  if (task.action === 'discovery' && task.error?.endsWith(RETRY_ADVICE)) {
+    const details = task.output.result_details as { result?: { batch?: { retryable: boolean } } } | undefined;
+    const retryable = details?.result?.batch?.retryable;
+    if (retryable !== undefined) return retryable;
+  }
+  return RETRYABLE_FAILURE.test(task.error ?? '');
+}
+
+function closeInterruptedSearches(ctx: AppContext, runId: string, taskId: string, error: string | null): void {
+  ctx.db.run(
+    `UPDATE search_runs SET status = 'FAILED', error = ?, finished_at = ?
+     WHERE workflow_run_id = ? AND status = 'RUNNING' AND dealer_id = (
+       SELECT dealer_id FROM workflow_runs WHERE id = ? AND workflow = 'worker_manual_task' AND json_extract(input, '$.task_id') = ?
+     )`,
+    error, ctx.clock.iso(), runId, runId, taskId,
+  );
+}
+
 export function recoverWorkerTasks(ctx: AppContext): number {
   const interrupted = ctx.db.table('worker_tasks').findMany({ status: ['QUEUED', 'RUNNING'] });
   for (const task of interrupted) {
     const run = task.workflow_run_id ? ctx.db.table('workflow_runs').get(task.workflow_run_id) : null;
+    if (task.action === 'discovery' && run) closeInterruptedSearches(ctx, run.id, task.id, '服务重启时搜索中断');
     if (run?.status === 'SUCCEEDED') {
       ctx.db.table('worker_tasks').update(task.id, { status: 'SUCCEEDED', output: run.output, error: null });
       continue;
     }
-    const safe = task.status === 'QUEUED' || ['research', 'discovery', 'voice', 'qualification'].includes(task.action);
-    ctx.db.table('worker_tasks').update(task.id, { status: 'FAILED', error: safe ? '服务恢复中，系统将自动续跑' : '草稿生成已中断，已保留当前内容；请查看草稿再决定是否重新生成' });
+    if (run?.cancel_request || run?.status === 'CANCELLED') {
+      ctx.db.table('worker_tasks').update(task.id, { status: 'FAILED', error: '任务已取消' });
+      continue;
+    }
+    if (task.status === 'QUEUED' && task.error) {
+      ctx.db.table('worker_tasks').update(task.id, { status: 'FAILED' });
+      continue;
+    }
+    const error = !retryableAction(task) ? '草稿生成已中断，已保留当前内容；请查看草稿再决定是否重新生成'
+      : task.attempts >= 3 ? '服务重启时任务中断，已达到自动重试上限；可以手动重试'
+      : '服务恢复中，系统将自动续跑';
+    ctx.db.table('worker_tasks').update(task.id, { status: 'FAILED', error });
   }
   retryRecoverableWorkerTasks(ctx, true);
   return interrupted.length;
@@ -220,12 +257,19 @@ export function retryRecoverableWorkerTasks(ctx: AppContext, immediate = false):
   if (stopped.has(ctx.db)) return 0;
   let count = 0;
   for (const task of ctx.db.table('worker_tasks').findMany({ status: ['FAILED', 'QUEUED'] })) {
-    if ((!['research', 'discovery', 'voice', 'qualification'].includes(task.action) && !(task.action === 'draft' && task.attempts === 0)) || task.attempts >= 3) continue;
-    if (!/服务恢复中|timeout|timed out|超时|ECONN|网络|连接暂|temporar|fetch failed|503|502/i.test(task.error ?? '')) continue;
+    if (!task.error || !canRetryAutomatically(task)) continue;
     if (!immediate && ctx.clock.now().getTime() - Date.parse(task.updated_at) < Math.max(1, task.attempts) * 60_000) continue;
-    try { assertWorkerTask(ctx, task); } catch { continue; }
+    try { assertWorkerTask(ctx, task); } catch (err) {
+      ctx.db.table('worker_tasks').update(task.id, { status: 'FAILED', error: err instanceof Error ? err.message : String(err) });
+      continue;
+    }
+    const previous = task.workflow_run_id ? ctx.db.table('workflow_runs').get(task.workflow_run_id) : null;
+    if (previous?.cancel_request || previous?.status === 'CANCELLED') continue;
     const account = ctx.db.table('xhs_accounts').require(task.account_id);
-    if (account.auth_state !== 'authenticated' && ctx.xhs.mode === 'live') continue;
+    if (account.auth_state !== 'authenticated' && ctx.xhs.mode === 'live') {
+      if (task.status === 'QUEUED') ctx.db.table('worker_tasks').update(task.id, { status: 'FAILED' });
+      continue;
+    }
     ctx.db.table('worker_tasks').update(task.id, { status: 'QUEUED', error: null });
     ctx.audit.event({ actor: 'system:recovery', action: 'worker.task_recovered', entity_type: 'worker_task', entity_id: task.id, details: { attempt: task.attempts + 1 } });
     enqueue(ctx, task.id); count++;
@@ -249,7 +293,7 @@ async function executeTask(ctx: AppContext, id: string): Promise<void> {
       let result: unknown;
       switch (task.action) {
         case 'research': result = await runXhsResearch(scoped, { dealer_id: worker.dealer_id }); break;
-        case 'discovery': result = await runDiscovery(scoped, { dealer_id: worker.dealer_id, max_queries: 3 }); break;
+        case 'discovery': result = await runDiscovery(scoped, { dealer_id: worker.dealer_id }, p => sc.progress({ ...p }), sc.isCancellationRequested); break;
         case 'voice': result = await learnAccountVoice(scoped, task.account_id, task.actor); break;
         case 'draft': result = await generatePost(scoped, task.target_id!); break;
         case 'qualification': result = qualifyLead(scoped, task.target_id!); break;
@@ -263,25 +307,45 @@ async function executeTask(ctx: AppContext, id: string): Promise<void> {
       let blockedReason: string | null = null;
       if (task.action === 'discovery') {
         const discovery = result as Awaited<ReturnType<typeof runDiscovery>>;
-        blockedReason = discovery.blocked?.reason ?? (discovery.runs.length > 0 && discovery.runs.every(r => r.status !== 'SUCCEEDED') ? discovery.runs.find(r => r.error)?.error ?? '搜索未成功完成，请检查账号连接后重试' : null);
+        if (discovery.cancelled) throw new WorkflowStepCancelled(outcome);
+        if (discovery.batch.status === 'exhausted' || discovery.batch.status === 'partial') {
+          outcome.followup = await prepareWorkerDiscoveryFollowup(ctx, worker.dealer_id, sc.run.id, () => scoped.workerScope!.assert());
+          scoped.workerScope!.assert();
+        }
+        if (discovery.batch.status !== 'exhausted') {
+          blockedReason = discovery.blocked?.reason ?? discovery.runs.find(r => r.error)?.error ?? '本批搜索未完成';
+        }
       } else if (task.action === 'voice') {
         const voice = result as Awaited<ReturnType<typeof learnAccountVoice>>;
         if (voice.status !== 'AVAILABLE') blockedReason = voice.reason || '无法学习账号风格，请检查登录和可用笔记后重试';
       }
       if (blockedReason) {
         sc.progress({ result_details: outcome });
-        throw new PolicyError('worker_skill_blocked', `${blockedReason}；处理后可手动重试`);
+        throw new PolicyError('worker_skill_blocked', `${blockedReason}${RETRY_ADVICE}`);
       }
       return outcome;
     } }] }]);
-    const run = await engine.start(ctx, 'worker_manual_task', { task_id: id, worker_id: worker.id, action: task.action, account_id: task.account_id, target_id: task.target_id, instructions: worker.instructions, task_instructions: task.instructions }, { dealer_id: worker.dealer_id, actor: task.actor, trigger: 'api', onStarted: run => { table.update(id, { workflow_run_id: run.id }); } });
-    table.update(id, { status: run.status === 'SUCCEEDED' ? 'SUCCEEDED' : 'FAILED', output: outcome && run.status !== 'SUCCEEDED' ? { ...run.output, result_details: outcome } : run.output, error: run.error });
+    const prior = task.action === 'discovery' && task.workflow_run_id ? ctx.db.table('workflow_runs').get(task.workflow_run_id) : null;
+    const run = prior && prior.workflow === 'worker_manual_task' && prior.dealer_id === worker.dealer_id
+      && prior.input.task_id === id && prior.input.account_id === task.account_id && prior.input.action === task.action
+      ? await engine.resume(ctx, prior.id, { actor: task.actor })
+      : await engine.start(ctx, 'worker_manual_task', { task_id: id, worker_id: worker.id, action: task.action, account_id: task.account_id, target_id: task.target_id, instructions: worker.instructions, task_instructions: task.instructions }, { dealer_id: worker.dealer_id, actor: task.actor, trigger: 'api', onStarted: run => { table.update(id, { workflow_run_id: run.id }); } });
+    const output = run.status === 'SUCCEEDED' ? run.output : { ...task.output, ...run.output, ...(outcome ? { result_details: outcome } : {}) };
+    table.update(id, { status: run.status === 'SUCCEEDED' ? 'SUCCEEDED' : 'FAILED', output, error: run.error });
   } catch (err) {
     table.update(id, { status: 'FAILED', error: err instanceof Error ? err.message : String(err) });
   } finally {
     const latest = table.require(id);
-    if (latest.status === 'FAILED' && latest.attempts < 3 && ['research', 'discovery', 'voice', 'qualification'].includes(latest.action) && /timeout|timed out|超时|ECONN|网络|连接暂|temporar|fetch failed|503|502/i.test(latest.error ?? '')) {
-      table.update(id, { status: 'QUEUED' });
+    if (latest.action === 'discovery' && latest.workflow_run_id && latest.status === 'FAILED') {
+      closeInterruptedSearches(ctx, latest.workflow_run_id, latest.id, latest.error);
+    }
+    if (latest.status === 'FAILED' && canRetryAutomatically(latest)) {
+      try {
+        assertWorkerTask(ctx, latest);
+        table.update(id, { status: 'QUEUED' });
+      } catch (err) {
+        if (!(err instanceof PolicyError)) throw err;
+      }
     }
   }
 }
@@ -319,8 +383,10 @@ export function retryWorkerTask(ctx: AppContext, id: string, actor: string): Wor
   const task = ctx.db.table('worker_tasks').require(id);
   if (task.status !== 'FAILED') throw new PolicyError('worker_task_not_failed', '只有失败任务可以手动重试');
   assertWorkerTask(ctx, task);
+  const run = task.workflow_run_id ? ctx.db.table('workflow_runs').get(task.workflow_run_id) : null;
+  if (run?.cancel_request || run?.status === 'CANCELLED') throw new PolicyError('worker_task_cancelled', '已取消的任务无法重试，请新建任务');
   const retried = ctx.db.tx(() => {
-    const row = ctx.db.table('worker_tasks').update(id, { status: 'QUEUED', error: null, output: {}, actor });
+    const row = ctx.db.table('worker_tasks').update(id, { status: 'QUEUED', error: null, ...(task.action === 'discovery' ? {} : { output: {} }), actor });
     ctx.audit.event({ actor, action: 'worker.task_retried', entity_type: 'worker_task', entity_id: id, details: { previous_workflow_run_id: task.workflow_run_id, attempt: task.attempts + 1 } });
     return row;
   });

@@ -83,13 +83,22 @@ describe('run view: what an operator sees instead of the raw run record', () => 
   it('summaries come only from real output fields', () => {
     assert.equal(
       summarizeStep('discover', { runs: [{ status: 'SUCCEEDED', posts_discovered: 2, comments_scanned: 14, users_evaluated: 10, qualified: 4 }, { status: 'FAILED', posts_discovered: 0, comments_scanned: 0, users_evaluated: 0, qualified: 0 }] }),
-      '搜了 2 次，读了 2 篇笔记、14 条评论，看了 10 个人，找到 4 位像要买车的（有 1 次没搜成）',
+      '搜了 2 次，选中 2 篇候选笔记，扫描 14 条评论，评估 10 人，找到 4 位像要买车的（有 1 次没搜成）',
     );
     assert.equal(summarizeStep('prepare_outreach', { prepared: 11, by_status: { READY_FOR_REVIEW: 9, BLOCKED: 2 } }), '写好 11 条私信草稿，9 条待审核，2 条发之前被拦下了');
     assert.equal(summarizeStep('assign_leads', {}), null);
     assert.equal(explainProblem('ECONNREFUSED 127.0.0.1:18060'), '这台机器上的账号服务没在运行，去「账号」页点「重新连接」。');
     assert.equal(explainProblem('本次没有发现或更新的线索需要研究'), '本次没有发现或更新的线索需要研究');
     assert.equal(explainProblem('TypeError: x is undefined'), '这一步没执行成功，已记录下来。');
+  });
+  it('goal history treats a batch with incomplete reads as partial even when every search returned results', () => {
+    const view = buildRunView({ status: 'SUCCEEDED', error: null, trigger: 'goal' }, [step('discover', 'SUCCEEDED', {
+      runs: [{ status: 'SUCCEEDED', posts_discovered: 4, comments_scanned: 2, users_evaluated: 1, qualified: 0 }],
+      batch: { status: 'partial', selected_queries: 1, completed_queries: 0 },
+    })], DEFS, false);
+    assert.equal(view.outcome, 'partial');
+    assert.equal(view.tone, 'warn');
+    assert.match(view.steps[0].summary!, /本批完成 0\/1 个搜索词，选中 4 篇候选笔记/);
   });
 
   it('a running discovery step says where it is, from its live progress', () => {

@@ -107,7 +107,12 @@ export function summarizeStep(key: string, output: Obj): string | null {
       const users = sum(runs, 'users_evaluated');
       const qualified = sum(runs, 'qualified');
       const failed = runs.filter((r) => obj(r).status && obj(r).status !== 'SUCCEEDED').length;
-      return `搜了 ${runs.length} 次，读了 ${posts} 篇笔记、${comments} 条评论，看了 ${users} 个人，找到 ${qualified} 位像要买车的${failed ? `（有 ${failed} 次没搜成）` : ''}`;
+      const batch = obj(o.batch);
+      const selected = num(batch.selected_queries);
+      const completed = num(batch.completed_queries);
+      const coverage = selected !== null && completed !== null
+        ? `本批完成 ${completed}/${selected} 个搜索词` : `搜了 ${runs.length} 次`;
+      return `${coverage}，选中 ${posts} 篇候选笔记，扫描 ${comments} 条评论，评估 ${users} 人，找到 ${qualified} 位像要买车的${selected === null && failed ? `（有 ${failed} 次没搜成）` : ''}`;
     }
     case 'research_leads':
       return num(o.researched) === null ? null : `研究了 ${o.researched} 位线索的公开主页`;
@@ -251,18 +256,21 @@ export function buildRunView(
   }
   // Preparatory checks alone do not mean that the requested business work happened.
   const preparation = new Set(['ensure_queries', 'check_dealer_facts', 'account_health', 'account_sessions', 'capability_snapshot', 'update_goal_progress']);
-  const discoveryRuns = arr(obj(steps.find(s => s.step_key === 'discover')?.output).runs);
+  const discovery = obj(steps.find(s => s.step_key === 'discover')?.output);
+  const discoveryRuns = arr(discovery.runs);
+  const discoveryBatch = obj(discovery.batch).status;
   const didBusinessWork = views.some(v => {
     if (v.state !== 'done' || preparation.has(v.key)) return false;
     const recorded = steps.find(s => s.step_key === v.key);
-    return recorded?.status === 'SUCCEEDED' && (v.key !== 'discover' || discoveryRuns.some(r => obj(r).status === 'SUCCEEDED'));
+    return recorded?.status === 'SUCCEEDED' && (v.key !== 'discover' || discoveryBatch === 'partial' || discoveryRuns.some(r => obj(r).status === 'SUCCEEDED'));
   });
   const discoveryFailures = discoveryRuns.filter(r => obj(r).status && obj(r).status !== 'SUCCEEDED');
-  const incomplete = skippedCount > 0 || views.some(v => ['failed', 'running', 'waiting'].includes(v.state)) || discoveryFailures.length > 0;
+  const incompleteSearch = discoveryBatch === 'partial' || discoveryBatch === 'blocked' || discoveryFailures.length > 0;
+  const incomplete = skippedCount > 0 || views.some(v => ['failed', 'running', 'waiting'].includes(v.state)) || incompleteSearch;
   const outcome: RunOutcome = status === 'PENDING' ? 'pending' : status === 'RUNNING' ? 'running'
     : status === 'CANCELLED' ? 'cancelled' : status === 'FAILED' ? 'failed'
       : status === 'PARTIAL' ? 'partial' : incomplete ? (didBusinessWork ? 'partial' : 'blocked') : 'completed';
-  if (['blocked', 'partial'].includes(outcome) && discoveryFailures.length && !skippedCount) {
+  if (['blocked', 'partial'].includes(outcome) && incompleteSearch && !skippedCount) {
     tone = 'warn';
     advice = '部分搜索没有成功，请查看搜索步骤后重试。';
   }

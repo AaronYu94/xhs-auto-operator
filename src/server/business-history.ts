@@ -25,7 +25,7 @@ function keyOutcomes(steps: WorkflowStep[]): string | null {
     const runs = discovery.runs as Record<string, unknown>[];
     const total = (key: string) => runs.every(r => typeof r[key] === 'number') ? runs.reduce((n,r) => n + (r[key] as number), 0) : null;
     const posts = total('posts_discovered');
-    const facts = [runs.some(r=>typeof r.qualified === 'number') ? '历史客户去重结果未记录' : null, posts === null ? null : `读取 ${posts} 篇公开笔记（含搜索间重复）`].filter(Boolean);
+    const facts = [runs.some(r=>typeof r.qualified === 'number') ? '历史客户去重结果未记录' : null, posts === null ? null : `选中 ${posts} 篇候选笔记（含搜索间重复）`].filter(Boolean);
     return facts.join(' · ');
   }
   const assignments = output('assign_leads');

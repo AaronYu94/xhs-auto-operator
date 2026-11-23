@@ -24,6 +24,14 @@ describe('Worker recorded result summaries', () => {
     assert.match(workerDisplayError('timeout')!, /点击「重新执行」/);
     assert.doesNotMatch(workerDisplayError('timeout')!, /自动重试/);
   });
+  it('distinguishes exhausted, partial and blocked batches from the recorded coverage', () => {
+    const summarize = (status: string, completed_queries: number) => workerResultLines('discovery', output({
+      batch: { status, selected_queries: 8, completed_queries }, runs: [], leads_touched: [],
+    }))[0];
+    assert.equal(summarize('exhausted', 8), '本批搜索已完成，完成 8/8 个搜索词，命中 0 条客户线索。');
+    assert.equal(summarize('partial', 5), '本批搜索部分完成，完成 5/8 个搜索词，命中 0 条客户线索。');
+    assert.equal(summarize('blocked', 0), '本批搜索受阻，完成 0/8 个搜索词，命中 0 条客户线索。');
+  });
   it('normalizes the actual failed voice envelope and prefers its original reason', () => {
     const reason = '当前数据源（simulation）读不到账号自己的历史笔记';
     const raw = 'step "execute" failed: PolicyError: ' + reason;

@@ -83,6 +83,6 @@ it('auth blockers select a scoped account repair and legacy query overlaps never
   const legacy=items.find(r=>r.id==='legacy')!;
   assert.match(legacy.summary??'',/历史客户去重结果未记录/);
   assert.doesNotMatch(legacy.summary??'',/2 位|新增 2|重复命中 2|达到线索筛选条件/);
-  assert.match(legacy.summary??'',/读取 4 篇公开笔记（含搜索间重复）/);
+  assert.match(legacy.summary??'',/选中 4 篇候选笔记（含搜索间重复）/);
   ctx.db.close();
 });
