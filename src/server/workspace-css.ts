@@ -76,6 +76,6 @@ body.app{height:100dvh;min-height:0;overflow:hidden;grid-template-rows:minmax(0,
 .lead-list .lead-followup>.btn,.lead-action>.btn{align-self:flex-start;width:max-content;max-width:100%}
 .lead-action [data-follow-up-status]{margin:6px 0 0;overflow-wrap:anywhere}
 .lead-action [data-follow-up-status]:empty{margin:0}
-[data-follow-up-stale][hidden]{display:none}
+:is([data-follow-up-stale],[data-follow-up-unassigned])[hidden]{display:none}
 @media(max-width:900px){.unified-console .lead-action>.btn,.unified-console .lead-followup>.btn,.unified-console .lead-primary-action>.btn{min-height:44px}}
 `;

@@ -957,39 +957,45 @@ export const CONSOLE_JS = `(() => {
     if (!button || button.disabled) return;
     const action = button.closest('[data-lead-follow-up]');
     const status = action.querySelector('[data-follow-up-status]');
+    const restoreFocus = document.activeElement === button;
+    let focusTarget = button;
     button.disabled = true;
     status.textContent = '正在准备跟进…';
     try {
       const result = await call(button.dataset.startFollowUp, 'POST', {});
       const blocked = result?.status === 'blocked';
       if (!blocked && result?.status !== 'started' && result?.status !== 'existing') throw new Error();
-      const message = result.reason || (blocked ? '暂时无法开始跟进，请查看客户状态。'
-        : result.status === 'started' ? '跟进已建立，打开对话查看进度。' : '已有跟进记录。');
-      if (typeof result.conversation_url !== 'string' || !result.conversation_url.startsWith('/conversations?')) {
-        if (!blocked) throw new Error();
-        status.textContent = message;
-        return;
-      }
-      const link = document.createElement('a');
-      link.href = result.conversation_url;
-      link.className = button.className;
-      link.textContent = '查看对话';
-      button.replaceWith(link);
-      status.textContent = message;
+      const conversationUrl = typeof result.conversation_url === 'string' && result.conversation_url.startsWith('/conversations?')
+        ? result.conversation_url : null;
+      if (!blocked && !conversationUrl) throw new Error();
+
       const context = action.closest('[data-follow-up-context]');
-      if (context) {
-        for (const stale of context.querySelectorAll('[data-follow-up-stale]')) {
-          if (stale.hasAttribute('data-follow-up-owner') && result.account_name) {
-            stale.textContent = stale.dataset.followUpOwner + result.account_name;
-          } else stale.hidden = true;
+      if (context && result.account_name) {
+        const owner = context.querySelector('[data-follow-up-owner]');
+        if (owner && owner.dataset.followUpName !== result.account_name) {
+          owner.textContent = owner.dataset.followUpOwner + result.account_name;
+          owner.dataset.followUpName = result.account_name;
         }
+        for (const stale of context.querySelectorAll('[data-follow-up-unassigned]')) stale.hidden = true;
       }
-      // Focus the replacement only if the operator stayed on this action.
-      if (action.matches(':focus-within') || document.activeElement === document.body) link.focus({ preventScroll: true });
+      if (conversationUrl) {
+        const link = document.createElement('a');
+        link.href = conversationUrl;
+        link.className = button.className;
+        link.textContent = '查看对话';
+        button.replaceWith(link);
+        focusTarget = link;
+        for (const stale of context?.querySelectorAll('[data-follow-up-stale]') ?? []) stale.hidden = true;
+      }
+      status.textContent = result.reason || (blocked ? '暂时无法开始跟进，请查看客户状态。'
+        : result.status === 'started' ? '跟进已建立，打开对话查看进度。' : '已有跟进记录。');
     } catch {
       status.textContent = '未能确认跟进状态，请重试。';
     } finally {
       button.disabled = false;
+      if (restoreFocus && (document.activeElement === document.body || document.activeElement === button)) {
+        focusTarget.focus({ preventScroll: true });
+      }
     }
   });
   function setPath(obj, path, value) {
