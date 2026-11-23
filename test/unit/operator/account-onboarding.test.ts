@@ -6,6 +6,7 @@ import { createTestContext } from '../../helpers/context.ts';
 import { loadDealerFixture, dealerIdByKey } from '../../helpers/fixtures.ts';
 import { beginAccountOnboarding, getAccountOnboarding, confirmAccountOnboarding, cancelAccountOnboarding, cleanAccountOnboarding } from '../../../src/operator/account-onboarding.ts';
 import { hasAccountDuty, setAccountDuties, requireAccountDuty } from '../../../src/operator/account-duties.ts';
+import { updateWorker } from '../../../src/operator/workers.ts';
 import type { XhsVisibleLoginJob, XhsLoginStatus } from '../../../src/providers/xhs/types.ts';
 import { startAccountInstance } from '../../../src/skills/operations/account-sessions/index.ts';
 
@@ -119,10 +120,12 @@ describe('scan-first account binding',()=>{
   });
   it('legacy duties are validated metadata and create a paused worker',async()=>{
     const s=setup();const id=await verified(s);const a=await confirmAccountOnboarding(s.ctx,id,{...confirmBody,duties:[]},'op');
-    assert.equal(hasAccountDuty(s.ctx,a.id,'content'),true);assert.doesNotThrow(()=>requireAccountDuty(s.ctx,a.id,'sales'));
+    assert.equal(hasAccountDuty(s.ctx,a.id,'content'),true);assert.throws(()=>requireAccountDuty(s.ctx,a.id,'sales'),/销售跟进/);
     assert.equal(s.ctx.db.table('workers').require(`wrk_legacy_${a.id}`).status,'paused');
     assert.throws(()=>setAccountDuties(s.ctx,a.id,['made_up'],'op'),/有效/);
-    setAccountDuties(s.ctx,a.id,['sales'],'op');assert.equal(hasAccountDuty(s.ctx,a.id,'sales'),true);assert.equal(hasAccountDuty(s.ctx,a.id,'content'),true);
+    setAccountDuties(s.ctx,a.id,['sales'],'op');assert.equal(hasAccountDuty(s.ctx,a.id,'sales'),false);assert.equal(hasAccountDuty(s.ctx,a.id,'content'),true);
+    updateWorker(s.ctx,`wrk_legacy_${a.id}`,{status:'active'},'op');
+    assert.doesNotThrow(()=>requireAccountDuty(s.ctx,a.id,'sales'));
   });
   it('confirms fresh identity without account-level duties',async()=>{
     const s=setup();const id=await verified(s);const a=await confirmAccountOnboarding(s.ctx,id,{salesperson_name:'负责人'},'op');
