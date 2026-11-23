@@ -298,7 +298,7 @@ it('privileged inbox keeps active and newly discovered reads with >5000 known pe
     const ctx = runtime.ctx;
     const fixture = loadDealerFixture(ctx);
     const accountId = accountIdByPlatformId(fixture, 'xhs-hz-sales-wang');
-    const account = ctx.db.table('xhs_accounts').update(accountId, { mcp_endpoint_url: endpoint });
+    const account = ctx.db.table('xhs_accounts').update(accountId, { mcp_endpoint_url: endpoint, duties: ['sales'] });
     await processInboundMessage(ctx, { account_id: accountId, platform_user_id: active, content: 'fixture inquiry',
       provider_message_id: 'active-fixture', received_at: clock.iso(), source: 'provider' }, { deferAutomaticDispatch: true });
     ctx.db.tx(() => {
