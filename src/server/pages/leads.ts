@@ -270,6 +270,21 @@ function followUpLabel(c: Pick<LeadCardView, 'suppressed' | 'stage' | 'tier'>): 
   return '先观察';
 }
 
+function leadFollowUpAction(
+  lead: Pick<LeadCardView, 'lead_id' | 'suppressed' | 'stage' | 'has_phone' | 'has_wechat'>,
+  dealerId: string,
+  hasConversation: boolean,
+  primary = false,
+): string {
+  const cls = 'btn btn-sm ' + (primary ? 'btn-primary' : 'btn-ghost');
+  if (hasConversation) {
+    return `<a class="${cls}" href="${esc(href('/conversations', { dealer: dealerId, lead: lead.lead_id, record: '1' }))}">查看对话</a>`;
+  }
+  const eligible = ['QUALIFIED', 'ASSIGNED', 'OUTREACH_READY'].includes(lead.stage);
+  if (lead.suppressed || lead.has_phone || lead.has_wechat || !eligible) return '';
+  return `<div class="lead-action" data-lead-follow-up><button class="${cls}" type="button" data-start-follow-up="${esc(href(`/api/leads/${lead.lead_id}/start-followup`, { dealer: dealerId }))}">开始跟进</button><p class="small muted" data-follow-up-status role="status"></p></div>`;
+}
+
 const ROW_COLUMNS = ['客户与意向', '搜索词与来源任务', '跟进与操作'] as const;
 
 /**
@@ -277,11 +292,12 @@ const ROW_COLUMNS = ['客户与意向', '搜索词与来源任务', '跟进与�
  * (`/media/xhs-image`, xhscdn only); when the platform never showed an avatar the circle keeps the first character of
  * the name, so an unknown face never looks like a stock photo.
  */
-function leadRow(c: LeadCardView, dealerId: string, nowMs: number, tz: string, returnTo = '', taskScoped = false, automatic: AutomaticMessageView | null = null, automaticEnabled = false): string {
+function leadRow(c: LeadCardView, dealerId: string, nowMs: number, tz: string, returnTo = '', taskScoped = false, automatic: AutomaticMessageView | null = null, automaticEnabled = false, hasConversation = false): string {
   const hot = c.tier === 'high_intent' || c.tier === 'immediate';
   const status = automatic ? {text: automatic.title, tone: automatic.bucket === 'needs_human' ? 'stop' : 'wait'} : rowStatus(c);
   const nextLabel = c.suppressed || ['LOST', 'WON'].includes(c.stage) ? '查看记录' : c.stage === 'APPOINTMENT' ? '查看预约' : ['REPLIED', 'SALES_QUALIFIED', 'CONTACT_ACQUIRED', 'VISITED', 'NEGOTIATING'].includes(c.stage) ? '跟进客户' : c.outreach_status === 'READY_FOR_REVIEW' && !automaticEnabled ? '审核私信' : c.stage === 'OUTREACH_READY' && !c.outreach_status ? '核对记录' : !c.assigned_account ? '查看并分配' : '查看跟进';
   const actionAnchor = c.stage === 'APPOINTMENT' ? '#appointments' : c.outreach_status ? '#outreach' : '';
+  const action = leadFollowUpAction(c, dealerId, hasConversation);
 
   const facts = [shortPlace(c.location_label), namesModel(c.model_label) ? zhModelLabel(c.model_label) : '', ago(c.source.signal_at, nowMs)].filter(Boolean);
   const chips = c.intent_chips.slice(0, 2).map(sayHuman);
@@ -292,7 +308,7 @@ function leadRow(c: LeadCardView, dealerId: string, nowMs: number, tz: string, r
   const title = c.source.post_title && !quote.includes(c.source.post_title) ? c.source.post_title : '';
   const post = title ? `${esc(sourceType)}《${esc(title)}》` : esc(sourceType);
   const originLine = (o: LeadCardView['origins'][number]) => `<div class="lead-origin-match"><strong>${o.query_text ? `搜索词「${esc(o.query_text)}」` : '未记录搜索词'}</strong>${taskScoped ? '' : `<div>${o.workflow_run_id ? `<a class="link" href="${esc(href('/leads', { ...Object.fromEntries(new URLSearchParams(returnTo.split('?')[1] ?? '')), dealer: dealerId, workflow_run_id: o.workflow_run_id, goal_id:undefined, search_term: undefined, offset: undefined }))}">${esc(sayHuman(o.task_title))}</a><span class="tiny muted"> · ${esc(fmtTime(o.task_started_at, tz, true))}</span>` : '未记录任务'}</div>`}</div>`;
-  return `<div class="lead-row${hot ? ' is-hot' : ''}">
+  return `<div class="lead-row${hot ? ' is-hot' : ''}" data-follow-up-context>
   <div class="lead-customer">
     <div class="lead-identity">${avatar(c.username, c.avatar_url)}<a class="lead-open primary" aria-label="${esc(`查看${c.username}的线索`)}" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}">${esc(c.username)}</a><span class="small">${esc(followUpLabel(c))}</span></div>
     <a class="lead-row-quote" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}">${esc(chips.join('；') || quote || '（还没有保存该范围的客户原话）')}</a>
@@ -300,7 +316,7 @@ function leadRow(c: LeadCardView, dealerId: string, nowMs: number, tz: string, r
     <details class="lead-reason-details"><summary>意向 ${esc(Math.round(c.score))} · ${esc(TIER[c.tier][0])} · 查看依据与完整原话</summary><p>${esc(c.original_signal)}</p><p>${esc([...chips, ...restChips].join('；') || '暂无更多依据')}</p></details>
   </div>
   <div class="lead-col-origin">${c.origins[0] ? originLine(c.origins[0]) : `<strong>未记录搜索词</strong>${taskScoped ? '' : '<div>未记录任务</div>'}`}${c.origins.length > 1 ? `<details><summary>更多匹配（${c.origins.length - 1}）</summary>${c.origins.slice(1).map(originLine).join('')}</details>` : ''}<div class="tiny muted">${post}${c.source.url ? ` · ${sourceLink(c.source.url, '原帖')}` : ''}</div></div>
-  <div class="lead-followup"><strong class="is-${status.tone}">${esc(status.text)}</strong><span class="small muted">${esc(LEAD_STAGE[c.stage][0])}</span><span class="lead-account small muted">${c.assigned_account ? `${avatar(c.assigned_account.nickname,c.assigned_account.avatar_url,'avatar-sm')}${esc(c.assigned_account.nickname)}` : '未分配'}</span><a class="link small" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}${actionAnchor}">${nextLabel}</a></div>
+  <div class="lead-followup"><strong class="is-${status.tone}" data-follow-up-stale>${esc(status.text)}</strong><span class="small muted" data-follow-up-stale>${esc(LEAD_STAGE[c.stage][0])}</span><span class="lead-account small muted"${!c.assigned_account ? ' data-follow-up-stale data-follow-up-owner' : ''}>${c.assigned_account ? `${avatar(c.assigned_account.nickname,c.assigned_account.avatar_url,'avatar-sm')}${esc(c.assigned_account.nickname)}` : '未分配'}</span>${action || `<a class="link small" href="${esc(href(`/leads/${c.lead_id}`, { dealer: dealerId, return: returnTo || undefined }))}${actionAnchor}">${nextLabel}</a>`}</div>
 </div>`;
 }
 
@@ -391,6 +407,14 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
   const emptyResults = selectedTask?.customer_count === 0
     ? `<div class="empty-state"><p>本次任务未关联客户。${selectedTask.problem ? ` ${esc(selectedTask.problem)}` : ''}</p><a class="link" href="${esc(selectedTask.next_action.href.startsWith('/leads') ? selectedTask.href : selectedTask.next_action.href)}">${esc(selectedTask.next_action.href.startsWith('/leads') ? '查看执行记录' : selectedTask.next_action.label)}</a></div>`
     : emptyState(taskMode && q.workflow_run_id ? '本次任务没有符合当前筛选的客户。可清除筛选，或显示已流失 / 已成交。' : '没有符合条件的线索。');
+  const conversationLeads = new Set(ctx.db.all<{ id: string }>(
+    `SELECT l.id FROM leads l JOIN json_each(?) visible ON visible.value = l.id
+      WHERE l.dealer_id = ? AND (
+        EXISTS (SELECT 1 FROM conversations c WHERE c.lead_id = l.id)
+        OR (l.suppressed = 0 AND EXISTS (SELECT 1 FROM outreach o WHERE o.lead_id = l.id AND o.status <> 'CANCELLED'))
+      )`,
+    JSON.stringify(cards.map(c => c.lead_id)), dealer.id,
+  ).map(row => row.id));
   const resultsBody = `${sectionHead(q.workflow_run_id || q.goal_id ? '任务线索' : '全部任务的线索池', {
     live: false,
     help: ['每条线索都留着他自己说过的原话、原帖链接，和判断的依据。', '关掉的线索不会删掉，点「显示已流失 / 已成交」还能看到。'],
@@ -399,7 +423,7 @@ export function leadsPage(env: PageEnv, rc: RequestContext): Reply {
 ${scopeNotice}
 ${taskMode ? `<details class="task-result-filters"${customerKeys.some(key => originalQuery.has(key)) ? ' open' : ''}><summary>筛选本次客户</summary>${filters}</details>` : filters}
 <p class="small muted lead-count-summary">${q.workflow_run_id || q.goal_id ? '当前任务范围（按当前开闭与筛选条件）' : '全部任务池'}${q.search_term ? ` · 搜索词「${esc(q.search_term)}」` : ''} · 筛选结果 ${counts.total} 位 · 本页 ${cards.length} 条</p>
-${cards.length ? `<div class="lead-list"><div class="lead-head">${(taskMode ? ['客户与意向','搜索词与出处','跟进与操作'] : ROW_COLUMNS).map((h) => `<span>${esc(h)}</span>`).join('')}</div>${cards.map((c) => leadRow(c, dealer.id, nowMs, tz, href('/leads', Object.fromEntries(rc.query)),taskMode, (() => { const row = ctx.db.table('outreach').findOne({lead_id:c.lead_id},{orderBy:'created_at DESC'}); return row ? automaticMessageView(ctx,{kind:'outreach',id:row.id}) : null; })(), Boolean(ctx.automaticMessaging?.enabled))).join('')}</div>` : emptyResults}
+${cards.length ? `<div class="lead-list"><div class="lead-head">${(taskMode ? ['客户与意向','搜索词与出处','跟进与操作'] : ROW_COLUMNS).map((h) => `<span>${esc(h)}</span>`).join('')}</div>${cards.map((c) => leadRow(c, dealer.id, nowMs, tz, href('/leads', Object.fromEntries(rc.query)),taskMode, (() => { const row = ctx.db.table('outreach').findOne({lead_id:c.lead_id},{orderBy:'created_at DESC'}); return row ? automaticMessageView(ctx,{kind:'outreach',id:row.id}) : null; })(), Boolean(ctx.automaticMessaging?.enabled), conversationLeads.has(c.lead_id))).join('')}</div>` : emptyResults}
 <div class="pager">${prev}${next}</div><style>.lead-list .lead-head,.lead-list .lead-row{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(140px,.55fr);gap:24px}.lead-list .lead-head span{display:block}.lead-list .lead-row{padding:18px 12px;align-items:start}.lead-list .lead-col-origin{display:block;min-width:0;overflow-wrap:anywhere}.lead-list .lead-identity{display:flex;align-items:center;gap:8px;margin-bottom:8px}.lead-list .lead-row-quote{display:block;white-space:normal;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;margin-bottom:6px}.lead-list .lead-followup{display:flex;flex-direction:column;gap:8px}.lead-list details{position:relative;z-index:2;margin-top:8px;font-size:var(--st-fs-meta)}.lead-list details p{white-space:pre-wrap;overflow-wrap:anywhere}.lead-list .lead-origin-match{line-height:1.7;margin-bottom:8px}.lead-list .lead-origin-match strong{font-size:var(--st-fs-body);color:var(--st-text)}.lead-account{display:flex;align-items:center;gap:6px}.lead-followup .is-stop{color:var(--st-bad)}.lead-followup .is-wait{color:var(--st-gold-ink)}.lead-customer{min-width:0}.lead-list .lead-open::after{display:none}.filters label{display:flex;flex-direction:column;gap:4px;font-size:var(--st-fs-meta)}.filters label select{max-width:360px;width:100%}@media(max-width:900px){.lead-list .lead-head{display:none}.lead-list .lead-row{grid-template-columns:minmax(0,1fr);gap:14px;padding:18px 0}.lead-list .lead-col-origin{display:block;grid-column:auto;grid-row:auto}.lead-list .lead-followup{padding-top:10px;border-top:1px solid var(--st-line)}.lead-list .lead-followup a{display:inline-flex;min-height:36px;align-items:center}.filters label{width:100%}.filters label select{max-width:none}}</style>`;
   const allLink = href('/leads',{dealer:dealer.id,view:'all'});
   const taskLink = (id?: string, collapsed = false, taskOffset?: number) => href('/leads',{...Object.fromEntries(originalQuery),dealer:dealer.id,view:'tasks',task_offset:taskOffset ?? originalQuery.get('task_offset') ?? undefined,workflow_run_id:id,goal_id:undefined,search_term:undefined,offset:undefined,collapsed:collapsed ? '1' : undefined});
@@ -601,11 +625,15 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
   const automaticState = detail.outreach.find(o => !['CANCELLED','SENT','SENT_MANUALLY'].includes(o.status));
   const automaticView = automaticState ? automaticMessageView(ctx,{kind:'outreach',id:automaticState.id}) : null;
   const currentStatus = automaticView ? {text:automaticView.title,tone:automaticView.bucket === 'needs_human' ? 'stop' : 'wait'} : rowStatus(detail.card);
-  const header = `<div class="panel stack">
+  const followUpAction = leadFollowUpAction({
+    ...detail.card, has_phone: Boolean(lead.contact.phone?.trim()), has_wechat: Boolean(lead.contact.wechat?.trim()),
+  }, lead.dealer_id, Boolean(detail.conversation || (!lead.suppressed && detail.outreach.some(o => o.status !== 'CANCELLED'))), true);
+  const header = `<div class="panel stack" data-follow-up-context>
   <div class="lead-top"><strong class="lead-recommendation">${esc(unresolvedSend ? unresolvedSend.blocked_reason === DM_SEND_IN_PROGRESS_MARK ? '正在提交，等待结果' : '发送结果待核实，勿重发' : followUpLabel(detail.card))}</strong> ${pill(unresolvedSend ? '请勿重发' : currentStatus.text, currentStatus.tone === 'stop' ? 'red' : currentStatus.tone === 'wait' ? 'amber' : 'neutral')} ${sourceBadge} ${lead.suppressed ? pill('勿扰', 'red', lead.suppression_reason ?? '') : ''}
-    <span class="lead-owner">${detail.assignment ? `负责账号：${esc(accountName.get(detail.assignment.account_id) ?? detail.assignment.account_id)}` : '<span class="muted">未分配</span>'}</span></div>
+    <span class="lead-owner"${!detail.assignment ? ' data-follow-up-stale data-follow-up-owner="负责账号："' : ''}>${detail.assignment ? `负责账号：${esc(accountName.get(detail.assignment.account_id) ?? detail.assignment.account_id)}` : '<span class="muted">未分配</span>'}</span></div>
   <div class="primary lead-client-name">${esc(lead.username)} ${sourceLink(lead.profile_url, '查看主页')}</div>
-  <div class="small"><b>下一步：</b>${esc(sendNextAction ?? (automaticView ? automaticView.description : ctx.automaticMessaging?.enabled && !lead.contact.phone && !lead.contact.wechat ? '查看客户对话与自动跟进状态。' : lead.stage === 'OUTREACH_READY' && !detail.outreach.some(o => ['READY_FOR_REVIEW', 'APPROVED', 'FAILED', 'BLOCKED'].includes(o.status)) ? '未找到当前有效私信草稿，请核对跟进记录，或重新起草。' : sayHuman(detail.card.next_action)))}</div>${detail.conversation?.needs_human ? `<div class="notice"><strong>需要人工跟进</strong><p>${esc(scrubInternals(detail.conversation.handoff_reason) || '请查看客户对话，确认需要人工处理的问题。')}</p><a href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id }))}">查看客户对话</a></div>` : ''}
+  ${followUpAction ? `<div class="row lead-primary-action">${followUpAction}</div>` : ''}
+  <div class="small" data-follow-up-stale><b>下一步：</b>${esc(sendNextAction ?? (automaticView ? automaticView.description : ctx.automaticMessaging?.enabled && !lead.contact.phone && !lead.contact.wechat ? '查看客户对话与自动跟进状态。' : lead.stage === 'OUTREACH_READY' && !detail.outreach.some(o => ['READY_FOR_REVIEW', 'APPROVED', 'FAILED', 'BLOCKED'].includes(o.status)) ? '未找到当前有效私信草稿，请核对跟进记录，或重新起草。' : sayHuman(detail.card.next_action)))}</div>${detail.conversation?.needs_human ? `<div class="notice"><strong>需要人工跟进</strong><p>${esc(scrubInternals(detail.conversation.handoff_reason) || '请查看客户对话，确认需要人工处理的问题。')}</p></div>` : ''}
   <p class="small muted">${esc(detail.card.intent_chips.slice(0, 2).map(sayHuman).join('；') || '购车需求尚待确认，先查看客户原话。')}</p>
   <details><summary>客户需求与判断依据</summary>${intentKv(lead, detail)}${evidenceBlock(lead.evidence, 12)}</details>
 </div>`;
@@ -639,7 +667,7 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
     .map((m) => {
       const inbound = m.direction === 'inbound';
       const draftActions = m.status === 'draft'
-        ? ctx.automaticMessaging?.enabled ? `<p>${esc(m.content)}</p><p class="small muted">${esc(automaticMessageView(ctx,{kind:'reply',id:m.id})?.title)} · ${esc(automaticMessageView(ctx,{kind:'reply',id:m.id})?.description)}</p><a href="${esc(href('/conversations',{dealer:lead.dealer_id,lead:lead.id}))}">查看跟进状态</a>` : `<p>${esc(m.content)}</p><a class="btn btn-ink btn-sm" href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id }))}">查看并处理回复</a><p class="small muted">草稿尚未发送。在对话页核对发送状态、编辑或登记人工发送。</p>`
+        ? ctx.automaticMessaging?.enabled ? `<p>${esc(m.content)}</p><p class="small muted">${esc(automaticMessageView(ctx,{kind:'reply',id:m.id})?.title)} · ${esc(automaticMessageView(ctx,{kind:'reply',id:m.id})?.description)}</p><a href="${esc(href('/conversations',{dealer:lead.dealer_id,lead:lead.id,record:'1'}))}">查看跟进状态</a>` : `<p>${esc(m.content)}</p><a class="btn btn-ink btn-sm" href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id, record: '1' }))}">查看并处理回复</a><p class="small muted">草稿尚未发送。在对话页核对发送状态、编辑或登记人工发送。</p>`
         : '';
       return `<div class="msg ${inbound ? 'msg-in' : 'msg-out'}">${m.status === 'draft' ? '' : esc(m.content)}${draftActions}<div class="msg-meta">${inbound ? '客户' : '我方'} · ${messageStatusPill(m.status)} · ${esc(fmtTime(m.created_at, tz))}${m.intents?.length ? ` · ${esc(m.intents.join('/'))}` : ''}${m.sent_by ? ` · ${esc(humanActor(m.sent_by))}` : ''}</div></div>`;
     })
@@ -699,8 +727,8 @@ export function leadDetailPage(env: PageEnv, rc: RequestContext): Reply {
   };
   const lastCustomerMessage = [...detail.messages].reverse().find(m => m.direction === 'inbound');
   const nextAppointment = detail.appointments.find(a => ['proposed', 'confirmed'].includes(a.status));
-  const mobileBrief = `<details class="lead-mobile-brief"><summary><strong>${esc(lead.username)}</strong><span>${esc(zhModelLabel(detail.card.model_label))}</span></summary><div><p>客户原话：${esc(previewText(lastCustomerMessage?.content || detail.card.original_signal || '尚未保存客户原话'))}</p><p>预约：${esc(nextAppointment ? nextAppointment.scheduled_for ? fmtTime(nextAppointment.scheduled_for, tz) : nextAppointment.time_text || '时间待确认' : '暂无有效预约')}</p><a href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id }))}">打开对话</a></div></details>`;
-  const body = `${mobileBrief}<nav class="toolbar" aria-label="线索导航"><a class="btn btn-ghost btn-sm" href="${esc(returnUrl)}">返回线索列表</a>${adjacent(-1, '上一条')}${adjacent(1, '下一条')}<a class="btn btn-ghost btn-sm" href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id }))}">打开对话</a></nav><div class="detail-grid lead-profile">
+  const mobileBrief = `<details class="lead-mobile-brief"><summary><strong>${esc(lead.username)}</strong><span>${esc(zhModelLabel(detail.card.model_label))}</span></summary><div><p>客户原话：${esc(previewText(lastCustomerMessage?.content || detail.card.original_signal || '尚未保存客户原话'))}</p><p>预约：${esc(nextAppointment ? nextAppointment.scheduled_for ? fmtTime(nextAppointment.scheduled_for, tz) : nextAppointment.time_text || '时间待确认' : '暂无有效预约')}</p><a href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id, record: '1' }))}">打开对话</a></div></details>`;
+  const body = `${mobileBrief}<nav class="toolbar" aria-label="线索导航"><a class="btn btn-ghost btn-sm" href="${esc(returnUrl)}">返回线索列表</a>${adjacent(-1, '上一条')}${adjacent(1, '下一条')}<a class="btn btn-ghost btn-sm" href="${esc(href('/conversations', { dealer: lead.dealer_id, lead: lead.id, record: '1' }))}">打开对话</a></nav><div class="detail-grid lead-profile">
   <div class="stack">
     ${header}
     ${outreachPanel(ctx, env, detail, queue, channel, tz)}

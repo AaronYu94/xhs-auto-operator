@@ -19,4 +19,8 @@ export const WORKERS_CSS = `
 .worker-progress-item[data-state=FAILED] progress{accent-color:var(--st-bad)}
 @keyframes worker-progress-slide{to{background-position:-200% 0}}
 @media(prefers-reduced-motion:reduce){.worker-progress progress:indeterminate{animation:none}}
+
+.sales-authorization{padding:0 0 16px;margin-bottom:16px;border-bottom:1px solid var(--st-line);scroll-margin-top:12px}
+.sales-authorization h2{margin:0;font-size:var(--st-fs-head);font-weight:600}
+.sales-authorization p{margin:4px 0 0}
 `;

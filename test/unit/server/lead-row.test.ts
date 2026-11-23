@@ -6,13 +6,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { leadInbox } from '../../../src/server/api/leads.ts';
-import { leadsPage } from '../../../src/server/pages/leads.ts';
+import { leadDetailPage, leadsPage } from '../../../src/server/pages/leads.ts';
 import type { PageEnv } from '../../../src/server/pages/shell.ts';
 import type { RequestContext } from '../../../src/server/http.ts';
 import { assignLead } from '../../../src/skills/acquisition/account-assignment/index.ts';
 import { transitionLead } from '../../../src/skills/operations/crm/index.ts';
 import { createTestContext, type TestContext } from '../../helpers/context.ts';
-import { accountIdByPlatformId, dealerIdByKey, loadDealerFixture, seedLead, seedOutreach } from '../../helpers/fixtures.ts';
+import { accountIdByPlatformId, dealerIdByKey, loadDealerFixture, seedAssignment, seedLead, seedOutreach } from '../../helpers/fixtures.ts';
 
 /** just the list markup: the filter bar mentions every label, the row is what this test is about */
 function rows(ctx: TestContext, dealerId: string): string {
@@ -56,6 +56,31 @@ describe('lead inbox row', () => {
     assert.doesNotMatch(list.replace(/<details[\s\S]*?<\/details>/g, ''), /哭惹R/, 'emoji codes are not shown in the row');
     assert.equal(ctx.db.table('lead_signals').require(`sig_${lead.id}`).content, raw, 'the stored signal is untouched');
     assert.equal(leadInbox(ctx, { dealer_id: dealerId, filters: { dealer_id: dealerId }, limit: 10, offset: 0 })[0].original_signal, raw);
+  });
+
+  it('offers to start eligible follow-up or open the existing conversation in record mode', () => {
+    const ctx = createTestContext();
+    const summary = loadDealerFixture(ctx);
+    const dealerId = dealerIdByKey(summary, 'hz-bmw');
+    const accountId = accountIdByPlatformId(summary, 'xhs-hz-official');
+    const lead = seedLead(ctx, { dealer_id: dealerId, platform_user_id: 'new-buyer' });
+    const suppressed = seedLead(ctx, { dealer_id: dealerId, platform_user_id: 'opted-out', suppressed: true });
+    const renderDetail = (id: string) => String(leadDetailPage(
+      { runtime: { ctx, config: { warnings: [] } }, options: { auth_enabled: true } } as unknown as PageEnv,
+      { query: new URLSearchParams({ dealer: dealerId }), params: { id }, req: { headers: {} }, operator: 'op' } as unknown as RequestContext,
+    ).html);
+    const start = new RegExp(`data-start-follow-up="/api/leads/${lead.id}/start-followup\\?dealer=${dealerId}"`);
+    assert.match(rows(ctx, dealerId), start);
+    assert.match(renderDetail(lead.id), start);
+    assert.doesNotMatch(renderDetail(suppressed.id), /data-start-follow-up/);
+
+    const assignment = seedAssignment(ctx, { lead_id: lead.id, account_id: accountId });
+    seedOutreach(ctx, { lead_id: lead.id, account_id: accountId, assignment_id: assignment.id, status: 'READY_FOR_REVIEW' });
+    const view = new RegExp(`href="/conversations\\?dealer=${dealerId}&amp;lead=${lead.id}&amp;record=1">查看对话</a>`);
+    for (const html of [rows(ctx, dealerId), renderDetail(lead.id)]) {
+      assert.match(html, view);
+      assert.doesNotMatch(html, start);
+    }
   });
 
   it('the status column says what the lead waits for', () => {

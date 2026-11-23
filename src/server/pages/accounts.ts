@@ -1,3 +1,4 @@
+import { hasSalesAuthorization } from '../../operator/account-duties.ts';
 import { avatarFallbackSvg } from './components.ts';
 import { accountNotesStatus } from '../../operator/account-profile-sync.ts';
 import { isRecentCheck } from './connection-state.ts';
@@ -12,7 +13,7 @@ import { listFleet } from '../../skills/operations/account-brain/index.ts';
 import { getAccountSessions } from '../../skills/operations/account-sessions/index.ts';
 import { getAccountsOverview } from '../../skills/operations/analytics/index.ts';
 import type { Reply, RequestContext } from '../http.ts';
-import { ACCOUNT_TYPE, ago, capabilityPill, dataBody, esc, fmtTime, healthPill, hint, pct, pill, sectionHead, unfinishedButton, unfinishedTag } from '../render.ts';
+import { ACCOUNT_TYPE, ago, capabilityPill, dataBody, esc, fmtTime, healthPill, hint, href, pct, pill, sectionHead, unfinishedButton, unfinishedTag } from '../render.ts';
 import { CAPABILITY_NAME, humanCapability, humanProblem, scrubInternals } from '../humanize.ts';
 import { xhsImageSrc } from '../api/media.ts';
 import { dealerTz, noDealerBody, renderPage, resolveDealer, type PageEnv } from './shell.ts';
@@ -84,7 +85,7 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
       const account = brain?.account;
       // Never present an imported / assumed login as fact: until a live probe has run, the state is "not checked".
       const recent = isRecentCheck(s.auth_checked_at, nowMs);
-      const sales = account?.status === 'active' && account.duties?.includes('sales');
+      const sales = s.status === 'active' && hasSalesAuthorization(ctx, s.account_id);
       const inbox = sales ? inboxPollHealth(ctx, s.account_id) : undefined;
       const readStatus = sales ? inboxReadStatus(ctx, s.account_id, tz, undefined, dmReader) : '';
       const authJob = s.status === 'active' && s.auth_state === 'unknown' ? maintenanceJob(ctx, 'auth:' + s.account_id) : undefined;
@@ -164,6 +165,7 @@ export function accountsPage(env: PageEnv, rc: RequestContext): Reply {
       return `<article class="acct" id="account-${esc(s.account_id)}" data-account-panel="${esc(s.account_id)}">
   <div class="acct-top">${avatar}<div><div class="primary">${esc(profile?.nickname ?? s.nickname)}</div><div class="secondary">${esc(ACCOUNT_TYPE[s.account_type])}${account?.salesperson_name ? ` · ${esc(account.salesperson_name)}` : ''} · ${esc(account?.city ?? '')}</div>${profile?.nickname && profile.nickname !== s.nickname ? `<div class="tiny muted">已保存昵称：${esc(s.nickname)}</div>` : ''}</div></div>
   <div class="row">${pill(authLabel, authTone)}<span class="small muted">${s.auth_checked_at ? `上次检测：${esc(ago(s.auth_checked_at, nowMs))}` : '尚未检测'} · 操作前会再次校验</span></div>
+  <div class="row">${pill(sales ? '销售跟进已授权' : paused ? '账号暂停跟进' : '销售跟进未授权', sales ? 'green' : 'neutral')}<a class="link small" href="${esc(href('/workers', { dealer: dealer.id }))}#sales-authorization">管理销售授权</a></div>
   ${inboxHold ? `<p class="small">${esc(inboxHold)}。</p>` : ''}
   <div class="acct-foot">
     ${needsLogin || needsEndpoint || recent && s.auth_state === 'requires_auth' ? loginButtons.replace('btn-ghost', 'btn-primary') : `<span class="small muted">${recent && s.auth_state === 'authenticated' ? '账号已连接，系统会自动维护连接状态' : '操作前会自动校验连接状态'}</span>`}

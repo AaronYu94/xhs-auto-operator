@@ -952,6 +952,46 @@ export const CONSOLE_JS = `(() => {
     if (!res.ok) throw new Error(data && data.error ? data.error.message : '请求失败（' + res.status + '）');
     return data;
   }
+  document.addEventListener('click', async event => {
+    const button = event.target.closest('button[data-start-follow-up]');
+    if (!button || button.disabled) return;
+    const action = button.closest('[data-lead-follow-up]');
+    const status = action.querySelector('[data-follow-up-status]');
+    button.disabled = true;
+    status.textContent = '正在准备跟进…';
+    try {
+      const result = await call(button.dataset.startFollowUp, 'POST', {});
+      const blocked = result?.status === 'blocked';
+      if (!blocked && result?.status !== 'started' && result?.status !== 'existing') throw new Error();
+      const message = result.reason || (blocked ? '暂时无法开始跟进，请查看客户状态。'
+        : result.status === 'started' ? '跟进已建立，打开对话查看进度。' : '已有跟进记录。');
+      if (typeof result.conversation_url !== 'string' || !result.conversation_url.startsWith('/conversations?')) {
+        if (!blocked) throw new Error();
+        status.textContent = message;
+        return;
+      }
+      const link = document.createElement('a');
+      link.href = result.conversation_url;
+      link.className = button.className;
+      link.textContent = '查看对话';
+      button.replaceWith(link);
+      status.textContent = message;
+      const context = action.closest('[data-follow-up-context]');
+      if (context) {
+        for (const stale of context.querySelectorAll('[data-follow-up-stale]')) {
+          if (stale.hasAttribute('data-follow-up-owner') && result.account_name) {
+            stale.textContent = stale.dataset.followUpOwner + result.account_name;
+          } else stale.hidden = true;
+        }
+      }
+      // Focus the replacement only if the operator stayed on this action.
+      if (action.matches(':focus-within') || document.activeElement === document.body) link.focus({ preventScroll: true });
+    } catch {
+      status.textContent = '未能确认跟进状态，请重试。';
+    } finally {
+      button.disabled = false;
+    }
+  });
   function setPath(obj, path, value) {
     const parts = path.split('.');
     let cur = obj;

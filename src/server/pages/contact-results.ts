@@ -1,3 +1,4 @@
+import { hasSalesAuthorization } from '../../operator/account-duties.ts';
 import type { AppContext } from '../../app/context.ts';
 import type { Banner } from '../render.ts';
 import type { Dealer } from '../../core/types.ts';
@@ -51,7 +52,7 @@ export function contactResultsPage(env: PageEnv, rc: RequestContext, dealer: Dea
   const tz = dealerTz(dealer);
   const accounts = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealer.id });
   const accountsById = new Map(accounts.map(account => [account.id, account]));
-  const inboxProblems = new Map(accounts.filter(account => !account.removed_at && account.status === 'active' && account.duties?.includes('sales')).flatMap(account => {
+  const inboxProblems = new Map(accounts.filter(account => account.status === 'active' && hasSalesAuthorization(ctx, account.id)).flatMap(account => {
     const health = inboxPollHealth(ctx, account.id);
     const message = inboxPollHoldReason(health);
     return message ? [[account.id, { reason: health?.reason, message }] as const] : [];

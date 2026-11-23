@@ -3,7 +3,7 @@ import { Script } from 'node:vm';
 import { describe, it } from 'node:test';
 import { createTestContext, type TestContext } from '../../helpers/context.ts';
 import { dealerIdByKey, loadDealerFixture } from '../../helpers/fixtures.ts';
-import { createWorker, forkWorker } from '../../../src/operator/workers.ts';
+import { createWorker, forkWorker, updateWorker } from '../../../src/operator/workers.ts';
 import { workersPage } from '../../../src/server/pages/workers.ts';
 import { accountsPage } from '../../../src/server/pages/accounts.ts';
 import { WORKERS_JS } from '../../../src/server/workers-js.ts';
@@ -70,6 +70,21 @@ describe('Workers console', () => {
       assert.match(html, /账号已暂停/);
       assert.deepEqual(data.worker.account_ids, [account.id]);
       assert.equal(data.accounts.find((a: { id: string }) => a.id === account.id).available, false);
+    } finally { ctx.db.close(); }
+  });
+  it('shows the same active worker sales grant in account settings and execution settings', () => {
+    const { ctx, dealerId } = setup();
+    try {
+      const account = ctx.db.table('xhs_accounts').findMany({ dealer_id: dealerId })[0]!;
+      ctx.db.table('xhs_accounts').update(account.id, { duties: [] });
+      const worker = createWorker(ctx, dealerId, { name: '销售顾问', duties: ['sales'], account_ids: [account.id], status: 'active' }, 'test');
+      const accountPanel = () => render(ctx, dealerId, undefined, true).split(`id="account-${account.id}"`)[1]!.split('</article>')[0]!;
+      assert.match(accountPanel(), /销售跟进已授权/);
+      assert.match(accountPanel(), /#sales-authorization">管理销售授权/);
+      assert.match(render(ctx, dealerId, worker.id), /销售跟进已授权/);
+      updateWorker(ctx, worker.id, { status: 'paused' }, 'test');
+      assert.match(accountPanel(), /销售跟进未授权/);
+      assert.doesNotMatch(render(ctx, dealerId, worker.id), /销售跟进已授权/);
     } finally { ctx.db.close(); }
   });
   it('rejects a worker from a different selected dealer', () => {
