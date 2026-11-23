@@ -3,6 +3,7 @@ import { pollInbox } from '../skills/sales/conversation/index.ts';
 import { recoverCreations, closeCreations } from '../operator/content-creation.ts';
 import { createSceneImages } from '../providers/scene-images/index.ts';
 import { createContentImages } from '../providers/content-images/index.ts';
+import { hasSalesAuthorization } from '../operator/account-duties.ts';
 import { recoverWorkerTasks, closeWorkerTasks } from '../operator/workers.ts';
 /**
  * Process bootstrap (ARCHITECTURE §10.5): one call wires the persistent database, providers, skills, workflows,
@@ -207,8 +208,8 @@ export async function createRuntime(config: AppConfig, opts: CreateRuntimeOption
     const inboxInterval = config.dm_poll_interval_ms ?? (ctx.automaticMessaging?.enabled ? 60_000 : null);
     if ((ctx.automaticMessaging?.enabled || (config.xhs.kind === 'mcp' && config.xhs.mcp.dm_reader)) && inboxInterval !== null && inboxInterval !== undefined) {
       if (!Number.isSafeInteger(inboxInterval) || inboxInterval < 1_000 || inboxInterval > 86_400_000) throw new Error('Invalid inbox polling interval');
-      const isEligible = (account: { status: string; removed_at?: string | null; duties?: string[] | null }): boolean =>
-        account.status === 'active' && !account.removed_at && Boolean(account.duties?.includes('sales'));
+      const isEligible = (account: { id: string; status: string }): boolean =>
+        account.status === 'active' && hasSalesAuthorization(ctx, account.id);
       inboxScheduler = createInboxScheduler({
         list: () => ctx.db.table('xhs_accounts').findMany({ status: 'active' }).filter(isEligible).map(account => account.id),
         now: () => ctx.clock.now().getTime(),

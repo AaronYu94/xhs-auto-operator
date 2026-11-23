@@ -213,6 +213,16 @@ async function refineWithLlm(
 export interface PrepareOutreachOptions {
   kind?: OutreachKind;
   actor?: string;
+  deferAutomaticDispatch?: boolean;
+  reuseFirstTouch?: boolean;
+  assertAuthorized?: () => void;
+}
+
+export function findFirstTouch(ctx: AppContext, leadId: string): Outreach | undefined {
+  const row = ctx.db.get(`SELECT * FROM outreach WHERE lead_id = ? AND kind = 'first_touch' AND status <> 'CANCELLED'
+    ORDER BY CASE WHEN status IN ('SENT', 'SENT_MANUALLY') THEN 0 WHEN status IN ('DRAFT', 'READY_FOR_REVIEW', 'APPROVED') THEN 1 ELSE 2 END,
+    created_at DESC, id DESC LIMIT 1`, leadId);
+  return row ? ctx.db.table('outreach').decode(row) : undefined;
 }
 
 /**
@@ -232,11 +242,15 @@ export async function prepareOutreach(ctx: AppContext, leadId: string, opts: Pre
 
   const account = requireAccount(ctx, assignment.account_id);
   requireAccountDuty(ctx, account.id, 'sales');
+  if (opts.reuseFirstTouch && kind === 'first_touch') {
+    const existing = findFirstTouch(ctx, lead.id);
+    if (existing) return existing;
+  }
   const pending = ctx.db
     .table('outreach')
     .findOne({ lead_id: lead.id, account_id: account.id, kind, status: [...PENDING_STATUSES] }, { orderBy: 'created_at DESC' });
   if (pending) {
-    if (ctx.automaticMessaging?.enabled) await dispatchAutomaticMessages(ctx, account.id);
+    if (ctx.automaticMessaging?.enabled && !opts.deferAutomaticDispatch) await dispatchAutomaticMessages(ctx, account.id);
     return requireOutreach(ctx, pending.id);
   }
 
@@ -273,6 +287,12 @@ export async function prepareOutreach(ctx: AppContext, leadId: string, opts: Pre
   const now = ctx.clock.iso();
 
   const row = ctx.db.tx(() => {
+    opts.assertAuthorized?.();
+    requireAccountDuty(ctx, account.id, 'sales');
+    if (opts.reuseFirstTouch && kind === 'first_touch') {
+      const existing = findFirstTouch(ctx, lead.id);
+      if (existing) return existing;
+    }
     const base: Outreach = {
       id: newId('out'),
       lead_id: lead.id,
@@ -353,7 +373,7 @@ export async function prepareOutreach(ctx: AppContext, leadId: string, opts: Pre
   });
 
   refreshNextAction(ctx, lead.id);
-  if (ctx.automaticMessaging?.enabled) await dispatchAutomaticMessages(ctx, account.id);
+  if (ctx.automaticMessaging?.enabled && !opts.deferAutomaticDispatch) await dispatchAutomaticMessages(ctx, account.id);
   return requireOutreach(ctx, row.id);
 }
 
@@ -444,6 +464,7 @@ export async function sendAutomaticOutreach(ctx: AppContext, outreachId: string)
 }
 
 async function deliverOutreach(ctx: AppContext, outreachId: string, automatic: boolean): Promise<Outreach> {
+  if (ctx.workerScope) throw new PolicyError('worker_external_write_denied', '该任务不能发送私信');
   const o = requireOutreach(ctx, outreachId);
   requireKnownOutcome(o);
   if (o.status === 'SENT' || o.status === 'SENT_MANUALLY') return o;
@@ -500,6 +521,7 @@ async function deliverOutreach(ctx: AppContext, outreachId: string, automatic: b
   // Durable reservation is committed before the external side effect. A crash cannot make this retryable.
   ctx.db.tx(() => {
     requireUnchanged(ctx, o);
+    requireAccountDuty(ctx, o.account_id, 'sales');
     requireAccountSendIdle(ctx, o.account_id);
     if (automatic) {
       requireAutomaticMessage(ctx, { kind: 'outreach', id: o.id });

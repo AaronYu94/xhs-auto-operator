@@ -1,4 +1,6 @@
 import type { AppContext } from '../../app/context.ts';
+import type { Lead } from '../../core/types.ts';
+import { hasSalesAuthorization } from '../../operator/account-duties.ts';
 import { PolicyError } from '../../core/errors.ts';
 import { addDays, startOfLocalDay } from '../../core/time.ts';
 import { DM_SEND_IN_PROGRESS_MARK, DM_SEND_UNKNOWN_MARK } from '../../providers/xhs/dm-send.ts';
@@ -21,6 +23,14 @@ export interface AutomaticEligibility {
   status: 'eligible' | 'waiting' | 'handed_off' | 'sent' | 'disabled' | 'excluded' | 'unavailable';
   reason: string;
   account_id: string | null;
+}
+
+export function automaticOutreachHistoryReason(ctx: AppContext, lead: Lead): string | null {
+  const cutoff = ctx.automaticMessaging?.cutover_at;
+  const signal = lead.primary_signal_id ? ctx.db.table('lead_signals').get(lead.primary_signal_id) : null;
+  if (!cutoff || !signal || signal.signal_at <= cutoff || signal.created_at <= cutoff) return '启用前的历史线索不自动触达';
+  if (ctx.db.get(`SELECT id FROM audit_events WHERE action='conversation.message_received' AND json_extract(details,'$.signal_id')=? AND (json_extract(details,'$.history_baseline')=1 OR json_extract(details,'$.history_after')<=?) LIMIT 1`, signal.id, cutoff)) return '首次读取的历史来信不自动触达';
+  return null;
 }
 
 /** Persist and bind the configured epoch. A restart cannot silently move it or replay a backlog. */
@@ -64,7 +74,7 @@ export function automaticMessageEligibility(ctx: AppContext, item: AutomaticMess
   if (['SENT','SENT_MANUALLY','sent','sent_manually'].includes(row.status)) return result('sent', '已有确认送达记录');
   if (row.created_at <= cutoff) return result('excluded', '启用前的历史草稿保留人工处理', false);
   const account = ctx.db.table('xhs_accounts').get(accountId);
-  if (!account || account.removed_at || !account.duties?.includes('sales') || ctx.workerScope) return result('handed_off', '账号缺少销售职责或不允许自动发送');
+  if (!account || ctx.workerScope || !hasSalesAuthorization(ctx, account.id)) return result('handed_off', '账号缺少销售职责或不允许自动发送');
   const leadId = 'lead_id' in row ? row.lead_id : conv?.lead_id;
   const lead = leadId ? ctx.db.table('leads').get(leadId) : null;
   if (!lead || lead.dealer_id !== account.dealer_id || getActiveAssignment(ctx, lead.id)?.account_id !== accountId) return result('handed_off', '仅负责账号可以自动跟进');
@@ -80,9 +90,8 @@ export function automaticMessageEligibility(ctx: AppContext, item: AutomaticMess
   if (unknown) return result('handed_off', '发送结果待核实，自动跟进已暂停');
   if (item.kind === 'outreach' && 'message' in row) {
     if (!['DRAFT','READY_FOR_REVIEW','APPROVED'].includes(row.status)) return result('handed_off', '私信当前不能发送');
-    const signal = lead.primary_signal_id ? ctx.db.table('lead_signals').get(lead.primary_signal_id) : null;
-    if (!signal || signal.signal_at <= cutoff || signal.created_at <= cutoff) return result('excluded', '启用前的历史线索不自动触达', false);
-    if (ctx.db.get(`SELECT id FROM audit_events WHERE action='conversation.message_received' AND json_extract(details,'$.signal_id')=? AND (json_extract(details,'$.history_baseline')=1 OR json_extract(details,'$.history_after')<=?) LIMIT 1`, signal.id, cutoff)) return result('excluded', '首次读取的历史来信不自动触达', false);
+    const historyReason = automaticOutreachHistoryReason(ctx, lead);
+    if (historyReason) return result('excluded', historyReason, false);
     if (row.engine === 'human') return result('handed_off', '人工修改的私信保留人工处理');
     const failed = runSendGuards(ctx, { lead, account_id: accountId, message: row.message, fact_refs: row.fact_refs, kind: row.kind, capability: 'AVAILABLE', automatic_authorized: true, outreach_id: row.id }).find(g => !g.passed);
     if (failed) return result(failed.blocking ? 'handed_off' : 'waiting', failed.detail);
@@ -118,7 +127,7 @@ export function requireAutomaticMessage(ctx: AppContext, item: AutomaticMessage)
 
 /** One bounded snapshot, sequential submissions, durable reservations provide overlap/restart exclusion. */
 export async function dispatchAutomaticMessages(ctx: AppContext, accountId: string, limit = 10, checkedPeers?: string[]): Promise<Array<AutomaticMessage & AutomaticEligibility>> {
-  if (!ctx.automaticMessaging?.enabled) return [];
+  if (!ctx.automaticMessaging?.enabled || ctx.workerScope) return [];
   if (checkedPeers?.length === 0) return [];
   initializeAutomaticMessaging(ctx);
   const bound = Math.max(1, Math.min(25, Math.floor(limit) || 10));

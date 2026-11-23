@@ -123,3 +123,8 @@ is read-only; automatic eligible work is follow-up work rather than a human appr
 politely ask once whether a customer wants adviser follow-up through the existing conversation; no
 unsupported contact card is promised. A durable semantic grounding marker counts only delivered invitations
 and survives 你/您 wording. Customer contact/refusal stops invitations while later questions continue. Missing/conflicting sources and non-question handoff reasons still require a human.
+
+`startFollowup` uses guarded first-touch preparation with a final transactional
+prior-record check. It returns an existing thread or a blocked reason where
+appropriate. New automated drafts wait for normal guarded dispatch. The explicit
+action leaves pre-cutover outreach and unknown receipts excluded.

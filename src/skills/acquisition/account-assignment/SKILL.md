@@ -144,3 +144,7 @@ exclusive index/recheck, orphan-outreach cancellation, `lead.assigned` audit and
 Mode `inbound` and actor `machine:automatic-messaging` identify this route; decision inputs bind the message,
 conversation and cutover. It creates no human approval or delivery evidence. Ingestion failure rolls ownership
 back with the message; dispatch and receipt handling remain outside the transaction.
+
+Automatic mode and explicit first-touch initiation rank same-dealer accounts only.
+Ordinary manual assignment retains its documented group fallback. Active sales
+authority comes from the shared resolver in `src/operator/account-duties.ts`.

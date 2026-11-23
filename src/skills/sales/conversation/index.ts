@@ -5,7 +5,7 @@ export { getConversationMemory, resolveConversationHandoff, reopenConversationHa
 export type { ConversationMemory, ConversationQuestion, ConversationReplyGrounding, ConversationRetrievalEvidence } from './memory.ts';
 import { requireAccountSendIdle } from '../send-lock.ts';
 import { updateLeadContact } from '../../operations/crm/contact.ts';
-import { requireAccountDuty } from '../../../operator/account-duties.ts';
+import { hasSalesAuthorization, requireAccountDuty } from '../../../operator/account-duties.ts';
 /**
  * Conversation agent (spec §13, ARCHITECTURE §6 / §8 C3 / §10.4).
  *
@@ -473,6 +473,7 @@ export async function sendAutomaticReply(ctx: AppContext, messageId: string): Pr
 }
 
 async function deliverReply(ctx: AppContext, messageId: string, actor: string, automatic: boolean): Promise<ConversationMessage> {
+  if (ctx.workerScope) throw new PolicyError('worker_external_write_denied', '该任务不能发送私信');
   const who = requireText(actor, 'actor');
   requireReplyKnown(ctx, messageId);
   const original = pendingDraft(ctx, messageId);
@@ -504,6 +505,7 @@ async function deliverReply(ctx: AppContext, messageId: string, actor: string, a
   }
   ctx.db.tx(() => {
     requireReplyKnown(ctx, messageId);
+    requireAccountDuty(ctx, current.account.id, 'sales');
     requireAccountSendIdle(ctx, current.account.id);
     if (automatic) {
       requireAutomaticMessage(ctx, { kind: 'reply', id: messageId });
@@ -570,7 +572,8 @@ function processInboundMessageSync(ctx: AppContext, rawInput: InboundMessageInpu
   const content = input.content.trim();
   if (!content) throw new ValidationError('input.content', 'expected non-empty text');
   const account = requireAccount(ctx, input.account_id);
-  requireAccountDuty(ctx, account.id, 'sales');
+  // Persist feedback already received, even if the account lost its sales grant during the read.
+  if (ctx.workerScope || account.removed_at) requireAccountDuty(ctx, account.id, 'sales');
   const dealer = getDealer(ctx, account.dealer_id);
   const tz = dealer.settings.timezone;
   const actor = input.actor ?? (input.source === 'manual' ? 'operator:console' : AGENT_ACTOR);
@@ -1061,6 +1064,9 @@ const activeInboxPolls = new WeakMap<AppContext['db'], Map<string, Promise<Inbox
 
 export async function pollInbox(ctx: AppContext, accountId: string, options: { respectBackoff?: boolean } = {}): Promise<InboxPollResult> {
   const account = requireAccount(ctx, accountId);
+  if (ctx.workerScope || account.status !== 'active' || !hasSalesAuthorization(ctx, accountId, Boolean(ctx.automaticMessaging?.enabled))) {
+    return { status: 'UNAVAILABLE', processed: 0, reason: '账号未启用或缺少销售跟进职责' };
+  }
   let polls = activeInboxPolls.get(ctx.db);
   if (!polls) {
     polls = new Map();

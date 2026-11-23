@@ -1712,3 +1712,32 @@ five-minute overlap. Failed ingestion does not acknowledge that peer. A freshly 
 that was previously sent as a seed still uses its last supplied seed floor when it is outside the current
 window. This keeps older pending cache observations in scope without treating replay as fresh coverage.
 All receipt, identity, complete-history, cutover, DNC and per-peer freshness checks continue to apply.
+
+### Sales grants and explicit lead follow-up
+
+`hasSalesAuthorization(ctx, accountId)` is the shared explicit authority used by inbox
+scheduling, inbound ownership, automatic delivery and console projections. A current
+sales Worker must be active, belong to the account's dealer, and hold the account
+grant. Accounts with no Worker configuration may retain explicit pre-Worker sales
+duties. A paused migration Worker, deleted grant or changed duty cannot reactivate
+stale metadata. Existing manual workflows can still use unmanaged accounts without
+legacy duty metadata when automatic messaging is disabled. Scoped Worker calls
+are checked against their specific account and task, and cannot read the private
+inbox or send platform messages. Automatic assignment considers same-dealer
+accounts only and retains already assigned ownership until an operator changes it.
+
+Authenticated, CSRF-protected `POST /api/leads/:id/start-followup` returns
+`{status, conversation_url, reason, account_name}`. The status is `started` after
+preparation, `existing` for a reusable first touch or prior conversation, or
+`blocked` when the action cannot proceed. The internal conversation URL is present
+only when a thread or relevant outreach history exists. The action reuses same-dealer
+assignment and first-touch guards, and rechecks prior first-touch records within the
+write transaction. It does not submit a message, retry an unknown delivery or make
+historical lead evidence eligible. Existing inbox dispatch handles any eligible new
+draft under the same receipt requirement and account budgets.
+
+A completed or partially completed Worker discovery run can hand off newly created,
+post-cutover, same-dealer search signal hits for qualified leads to the ordinary sales
+runtime. Authority is rechecked before each lead and before draft persistence.
+Handoff uses the same idempotent preparation and selects an explicitly authorized
+sales account independently of the discovery account.

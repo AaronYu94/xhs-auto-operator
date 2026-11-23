@@ -47,6 +47,7 @@ import {
   processInboundMessage,
 } from '../../skills/sales/conversation/index.ts';
 import { planFollowUps } from '../../skills/sales/follow-up/index.ts';
+import { startFollowup } from '../../skills/sales/start-followup.ts';
 import {
   approveOutreach,
   cancelOutreach,
@@ -58,6 +59,7 @@ import {
 import { safeEqual } from '../auth.ts';
 import { humanProblem, loginWaitMessage, scrubInternals } from '../humanize.ts';
 import { queryString, type Router } from '../http.ts';
+import { href } from '../render.ts';
 import type { ServerOptions, ServerRuntime } from '../runtime.ts';
 import { dealerFromQuery, json, paging, readBody, requireDealer, requireRow } from './common.ts';
 
@@ -294,6 +296,19 @@ export function registerSalesRoutes(router: Router, runtime: ServerRuntime, opti
     requireRow(ctx.db.table('leads').get(rc.params.id), 'lead', rc.params.id);
     const { kind } = await readBody(rc, prepareBody);
     return json({ outreach: await prepareOutreach(ctx, rc.params.id, { kind, actor: rc.actor }) }, 201);
+  });
+
+  router.post('/api/leads/:id/start-followup', async (rc) => {
+    const lead = requireRow(ctx.db.table('leads').get(rc.params.id), 'lead', rc.params.id);
+    const result = await startFollowup(ctx, lead.id, rc.actor);
+    const assignment = result.status !== 'blocked' ? getActiveAssignment(ctx, lead.id) : undefined;
+    const owner = assignment ? ctx.db.table('xhs_accounts').get(assignment.account_id) : undefined;
+    return json({
+      status: result.status,
+      reason: result.reason ? humanProblem(result.reason) : null,
+      conversation_url: result.has_thread ? href('/conversations', { dealer: lead.dealer_id, lead: lead.id, record: '1' }) : null,
+      account_name: owner?.dealer_id === lead.dealer_id ? owner.nickname : null,
+    });
   });
 
   router.post('/api/outreach/:id/approve', async (rc) => {

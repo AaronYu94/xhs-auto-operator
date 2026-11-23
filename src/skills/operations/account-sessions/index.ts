@@ -17,6 +17,7 @@
  */
 import { queueAccountNotes } from '../../../operator/account-profile-sync.ts';
 import { inboxPollHealth, recordInboxPollFailure, resumeInboxAfterLogin } from '../../sales/conversation/inbox-health.ts';
+import { hasSalesAuthorization } from '../../../operator/account-duties.ts';
 import type { AppContext } from '../../../app/context.ts';
 import { NotFoundError, PolicyError, ValidationError } from '../../../core/errors.ts';
 import { newId } from '../../../core/ids.ts';
@@ -336,7 +337,7 @@ export async function logoutAccount(ctx: AppContext, accountId: string, actor: s
       auth_checked_at: ctx.clock.iso(),
       auth_detail: detail,
     });
-    if (inboxPollHealth(ctx, account.id) || account.duties?.includes('sales')) {
+    if (inboxPollHealth(ctx, account.id) || hasSalesAuthorization(ctx, account.id)) {
       recordInboxPollFailure(ctx, account.id, 'REQUIRES_AUTH', 'requires_auth');
     }
     ctx.audit.event({ actor, action: 'account.logged_out', entity_type: 'xhs_account', entity_id: account.id, details: { detail } });

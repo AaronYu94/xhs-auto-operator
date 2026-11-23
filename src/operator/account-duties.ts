@@ -13,7 +13,30 @@ export function parseDuties(value: unknown): AccountDuty[] {
   return [...new Set(value)] as AccountDuty[];
 }
 
+/** Explicit sales authority for inbox/automatic work, with a compatibility path for manual legacy work. */
+export function hasSalesAuthorization(ctx: AppContext, accountId: string, explicit = true): boolean {
+  const account = ctx.db.table('xhs_accounts').get(accountId);
+  if (!account || account.removed_at) return false;
+  if (ctx.workerScope) {
+    try { ctx.workerScope.assert('sales', accountId); return true; } catch { return false; }
+  }
+  const grants = ctx.db.all<{ status: string; sales: number }>(`
+    SELECT w.status, EXISTS (SELECT 1 FROM json_each(w.duties) WHERE value = 'sales') AS sales
+    FROM worker_account_grants g JOIN workers w ON w.id = g.worker_id
+    WHERE g.account_id = ? AND w.dealer_id = ?`, accountId, account.dealer_id);
+  if (grants.some(grant => grant.status === 'active' && grant.sales)) return true;
+  if (grants.length) return false;
+  const wasManaged = ctx.db.table('workers').get(`wrk_legacy_${accountId}`) ||
+    ctx.db.get(`SELECT 1 FROM audit_events e JOIN workers w ON w.id = e.entity_id
+      WHERE w.dealer_id = ? AND e.entity_type = 'worker' AND e.action IN ('worker.created', 'worker.updated')
+        AND EXISTS (SELECT 1 FROM json_each(e.details, '$.account_ids') WHERE value = ?) LIMIT 1`, account.dealer_id, account.id);
+  if (wasManaged) return false;
+  // Retain pre-Worker permissions for accounts with no Worker configuration.
+  return account.duties?.includes('sales') ?? !explicit;
+}
+
 export function hasAccountDuty(ctx: AppContext, accountId: string, duty: AccountDuty): boolean {
+  if (duty === 'sales') return hasSalesAuthorization(ctx, accountId, Boolean(ctx.automaticMessaging?.enabled));
   if (ctx.workerScope) {
     try { ctx.workerScope.assert(duty, accountId); return true; } catch { return false; }
   }
@@ -23,7 +46,7 @@ export function hasAccountDuty(ctx: AppContext, accountId: string, duty: Account
 
 export function requireAccountDuty(ctx: AppContext, accountId: string, duty: AccountDuty): void {
   if (ctx.workerScope) { ctx.workerScope.assert(duty, accountId); return; }
-  if (!hasAccountDuty(ctx, accountId, duty)) throw new PolicyError('account_duty_required', `账号不可用，无法执行「${DUTY_CATALOG.find(d => d.id === duty)!.name}」`);
+  if (!hasAccountDuty(ctx, accountId, duty)) throw new PolicyError('account_duty_required', `账号不可用或缺少「${DUTY_CATALOG.find(d => d.id === duty)!.name}」职责`);
 }
 
 export function setAccountDuties(ctx: AppContext, accountId: string, value: unknown, actor: string) {

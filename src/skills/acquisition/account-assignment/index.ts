@@ -1,4 +1,4 @@
-import { hasAccountDuty } from '../../../operator/account-duties.ts';
+import { hasAccountDuty, hasSalesAuthorization } from '../../../operator/account-duties.ts';
 /**
  * Fleet Controller (spec §11, ARCHITECTURE §5.3 + §8 B5): exclusive, explainable lead-to-account assignment.
  *
@@ -505,11 +505,11 @@ interface Ranking {
   fallback_used: boolean;
 }
 
-function rankInternal(ctx: AppContext, lead: Lead): Ranking {
+function rankInternal(ctx: AppContext, lead: Lead, sameDealerOnly = Boolean(ctx.automaticMessaging?.enabled)): Ranking {
   const lc = buildLeadContext(ctx, lead);
   let order = 0;
   const primary = accountsOrdered(ctx, 'dealer_id = ?', lead.dealer_id).map((a) => evaluateAccount(ctx, lc, a, order++, false));
-  if (primary.some((e) => e.candidate.eligible)) return { lc, evaluated: sortEvaluated(primary), fallback_used: false };
+  if (sameDealerOnly || primary.some((e) => e.candidate.eligible)) return { lc, evaluated: sortEvaluated(primary), fallback_used: false };
   const others = accountsOrdered(ctx, 'group_id = ? AND dealer_id <> ?', lead.group_id, lead.dealer_id).map((a) =>
     evaluateAccount(ctx, lc, a, order++, true),
   );
@@ -526,6 +526,7 @@ export function rankAccountsForLead(ctx: AppContext, lead: Lead): AssignmentCand
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface AssignLeadOptions {
+  same_dealer_only?: boolean;
   reassign_to?: string;
   actor?: string;
   reason?: string;
@@ -922,7 +923,7 @@ export function assignInboundReceiver(ctx: AppContext, messageId: string): LeadA
     if (getActiveAssignment(ctx, lead.id) || guardLead(ctx, lead)) return null;
     const account = ctx.db.table('xhs_accounts').require(conversation.account_id);
     if (account.dealer_id !== lead.dealer_id || account.group_id !== lead.group_id || account.status !== 'active'
-      || account.removed_at || !account.duties?.includes('sales')) return null;
+      || !hasSalesAuthorization(ctx, account.id)) return null;
     const dealer = requireDealer(ctx, lead.dealer_id);
     if (dealer.settings.outreach_approval_policy === 'DISABLED' || effectiveOutreachPolicy(ctx, account.id).policy === 'DISABLED') return null;
     const lc = buildLeadContext(ctx, lead);
@@ -950,7 +951,8 @@ export function assignLead(ctx: AppContext, leadId: string, opts: AssignLeadOpti
   const guard = guardLead(ctx, lead);
   if (guard) return { assignment: null, candidates: [], changed: false, reason: guard };
 
-  const ranking = rankInternal(ctx, lead);
+  const sameDealerOnly = Boolean(opts.same_dealer_only || ctx.automaticMessaging?.enabled);
+  const ranking = rankInternal(ctx, lead, sameDealerOnly);
 
   if (opts.reassign_to !== undefined) {
     const target = ctx.db.table('xhs_accounts').get(opts.reassign_to);
@@ -960,6 +962,8 @@ export function assignLead(ctx: AppContext, leadId: string, opts: AssignLeadOpti
         lead_id: lead.id,
         account_id: target.id,
       });
+    if (sameDealerOnly && target.dealer_id !== lead.dealer_id)
+      throw new PolicyError('account_not_in_dealer', '请为客户选择本门店的销售账号');
     const chosen = addCandidate(ctx, ranking, target);
     if (!chosen.candidate.eligible)
       throw new PolicyError('account_ineligible', `不能重新分配给「${target.nickname}」：${chosen.candidate.excluded_reason}`, {
@@ -998,6 +1002,9 @@ export function assignLead(ctx: AppContext, leadId: string, opts: AssignLeadOpti
   const stickyGone = stickyId !== null && isGoneAccount(ctx, stickyId);
   if (stickyId && !stickyGone) {
     const account = ctx.db.table('xhs_accounts').get(stickyId);
+    if (account && sameDealerOnly && account.dealer_id !== lead.dealer_id) {
+      return failAssignment(ctx, ranking, '原负责账号属于其他门店，请人工确认本门店的负责账号', actor);
+    }
     const sticky = account ? addCandidate(ctx, ranking, account) : null;
     if (!sticky || !sticky.candidate.eligible) {
       const detail = sticky ? `（「${sticky.candidate.nickname}」${sticky.candidate.excluded_reason ?? '不可用'}）` : '（账号已不存在）';
